@@ -1,0 +1,301 @@
+import { useId, useState } from 'react'
+import { Button, Checkbox, Dialog, Flash, FormControl, Spinner, Text, Textarea } from '@primer/react'
+import { CopyIcon, CheckIcon, AlertIcon, XCircleFillIcon, CheckCircleFillIcon, SparklesFillIcon } from '@primer/octicons-react'
+import { Link } from 'react-router-dom'
+import { api2, type AssetSuggestion, type SceneSuggestion } from '../api.ts'
+import { ASSET_META, type AssetKind } from '../../../shared/fields.ts'
+import type { ValidationResult } from '../../../shared/validate.ts'
+import type { Data } from '../../../shared/types.ts'
+
+const show = (v: unknown) => (v == null ? '' : Array.isArray(v) ? v.join(', ') : String(v))
+const fieldLabel = (kind: AssetKind, key: string) =>
+  ASSET_META[kind].fields.flatMap((g) => g.fields).find((f) => f.key === key)?.label ?? key
+
+function AiError({ message }: { message: string }) {
+  const needsLogin = /ChatGPT|ตั้งค่า|โมเดลแชต/.test(message)
+  return (
+    <Flash variant="danger">
+      {message}
+      {needsLogin && (
+        <>
+          {' '}
+          — <Link to="/settings#chat">ไปหน้าตั้งค่า</Link>
+        </>
+      )}
+    </Flash>
+  )
+}
+
+/** Ask the AI for field values + sheet prompt; the user ticks what to keep. */
+export function SuggestAssetDialog({
+  assetId, kind, existingLandmarks, current, onApply, onClose,
+}: {
+  assetId: string
+  kind: AssetKind
+  existingLandmarks: string[]
+  /** the asset's current field values, shown next to each suggestion */
+  current: Data
+  onApply: (patch: Data) => void
+  onClose: () => void
+}) {
+  const [mode, setMode] = useState<'follow' | 'fresh'>('follow')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [res, setRes] = useState<AssetSuggestion | null>(null)
+  const [pick, setPick] = useState<Record<string, boolean>>({})
+  const [prompt, setPrompt] = useState('')
+  const [landmarks, setLandmarks] = useState<Record<string, boolean>>({})
+
+  const run = async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      const r = await api2.suggestAsset(assetId, note.trim() || undefined, mode)
+      setRes(r)
+      setPrompt(r.prompt)
+      setPick(Object.fromEntries(Object.keys(r.fields).map((k) => [k, true])))
+      setLandmarks(Object.fromEntries((r.landmarks ?? []).filter((l) => mode === 'fresh' || !existingLandmarks.includes(l)).map((l) => [l, true])))
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const apply = () => {
+    const patch: Data = { sheetPrompt: prompt }
+    for (const [k, on] of Object.entries(pick)) if (on && res) patch[k] = res.fields[k]
+    const newLm = Object.entries(landmarks).filter(([, on]) => on).map(([l]) => l)
+    // follow: add to the user's landmarks · fresh: the ticked set replaces them
+    if (mode === 'fresh' && Object.keys(landmarks).length) patch.landmarks = newLm
+    else if (newLm.length) patch.landmarks = [...existingLandmarks, ...newLm]
+    onApply(patch)
+    onClose()
+  }
+
+  return (
+    <Dialog
+      title={<><SparklesFillIcon /> สร้าง prompt แนะนำ</>}
+      width="xlarge"
+      onClose={onClose}
+      footerButtons={
+        res
+          ? [
+              { content: 'ยกเลิก', onClick: onClose },
+              { content: 'ถามใหม่', onClick: run, disabled: busy },
+              { content: 'ใช้ที่เลือก', buttonType: 'primary', onClick: apply, disabled: busy },
+            ]
+          : [
+              { content: 'ยกเลิก', onClick: onClose },
+              { content: busy ? 'AI กำลังคิด…' : 'ให้ AI แนะนำ', buttonType: 'primary', onClick: run, disabled: busy },
+            ]
+      }
+    >
+      <div className="dialog-stack">
+        <fieldset className="mode-pick">
+          <legend>แบบไหน</legend>
+          {([
+            ['follow', 'ตามข้อมูลที่กรอก', 'ทุกช่องที่คุณกรอกไว้ใช้ตามเดิม (เช่น ผมดำ ก็ผมดำ) AI เติมเฉพาะช่องที่ว่าง แล้วเขียน prompt ตามข้อมูลนั้น'],
+            ['fresh', 'แนะนำใหม่ทั้งหมด', 'AI ออกแบบใหม่ทุกช่องโดยไม่ยึดค่าที่กรอกไว้ คุณเลือกเองว่าจะแทนช่องไหน'],
+          ] as const).map(([m, title, desc]) => (
+            <label key={m} className={`mode-card${mode === m ? ' on' : ''}`}>
+              <input
+                type="radio"
+                name="suggest-mode"
+                value={m}
+                checked={mode === m}
+                disabled={busy}
+                onChange={() => { setMode(m); setRes(null) }}
+              />
+              <span>
+                <b>{title}</b>
+                <span className="muted small">{desc}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <FormControl>
+          <FormControl.Label>บอก AI เพิ่ม (ไม่บังคับ)</FormControl.Label>
+          <Textarea block rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น อยากให้ดูลึกลับ ผมยาวสีเงิน / สถานที่สไตล์ญี่ปุ่น มี 2 ชั้น" />
+          <FormControl.Caption>ยังไม่มีอะไรถูกบันทึกจนกว่าจะกด "ใช้ที่เลือก"</FormControl.Caption>
+        </FormControl>
+        {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม ChatGPT… (ราว 10–40 วินาที)</Text>}
+        {err && <AiError message={err} />}
+        {res && (
+          <>
+            {res.notes && <Text as="p" className="muted">{res.notes}</Text>}
+            {Object.keys(res.fields).length > 0 ? (
+              <section className="box">
+                <div className="box-header">{mode === 'fresh' ? 'ค่าใหม่ที่ AI เสนอ (ติ๊กช่องที่จะแทน)' : 'ค่าที่ AI เติมให้ช่องว่าง (ติ๊กเฉพาะที่จะใช้)'}</div>
+                <div className="box-body suggest-fields">
+                  {Object.entries(res.fields).map(([k, v]) => {
+                    const cur = show(current[k])
+                    return (
+                      <label key={k} className="suggest-row">
+                        <Checkbox checked={!!pick[k]} onChange={(e) => setPick({ ...pick, [k]: e.target.checked })} />
+                        <span className="suggest-key">{fieldLabel(kind, k)}</span>
+                        <span className="suggest-val">
+                          {mode === 'fresh' && cur && cur !== show(v) && <span className="suggest-old">{cur}</span>}
+                          {show(v)}
+                        </span>
+                      </label>
+                    )
+                  })}
+                  {mode === 'fresh' && Object.entries(pick).some(([, on]) => !on) && (
+                    <Text as="p" size="small" className="attention">prompt ด้านล่างเขียนจากค่าใหม่ทุกช่อง — ช่องที่ไม่ติ๊กอาจไม่ตรงกับ prompt แก้ prompt ให้ตรงก่อนกดใช้</Text>
+                  )}
+                </div>
+              </section>
+            ) : (
+              <Text as="p" className="muted">ทุกช่องกรอกครบแล้ว AI เขียนแค่ prompt</Text>
+            )}
+            {Object.keys(landmarks).length > 0 && (
+              <section className="box">
+                <div className="box-header">{mode === 'fresh' ? 'Landmark ชุดใหม่ (แทนของเดิม ติ๊กที่จะเก็บ)' : 'Landmark ใหม่ที่ AI เสนอ'}</div>
+                <div className="box-body check-row">
+                  {Object.entries(landmarks).map(([l, on]) => (
+                    <label key={l} className="check-chip">
+                      <Checkbox checked={on} onChange={(e) => setLandmarks({ ...landmarks, [l]: e.target.checked })} />
+                      {l}
+                    </label>
+                  ))}
+                </div>
+              </section>
+            )}
+            <FormControl>
+              <FormControl.Label>Prompt สำหรับสร้าง sheet (แก้ได้)</FormControl.Label>
+              <Textarea block rows={10} className="mono-area" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+            </FormControl>
+          </>
+        )}
+      </div>
+    </Dialog>
+  )
+}
+
+/** Ask the AI for the scene's storyboard + video prompts; shows the checker result before saving. */
+export function SuggestSceneDialog({ sceneId, onApply, onClose }: { sceneId: string; onApply: (patch: Data) => void; onClose: () => void }) {
+  const [mode, setMode] = useState<'follow' | 'fresh'>('follow')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [res, setRes] = useState<SceneSuggestion | null>(null)
+  const run = async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      setRes(await api2.suggestScene(sceneId, note.trim() || undefined))
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title={<><SparklesFillIcon /> สร้าง prompt storyboard + วิดีโอ</>}
+      width="xlarge"
+      onClose={onClose}
+      footerButtons={
+        res
+          ? [
+              { content: 'ยกเลิก', onClick: onClose },
+              { content: 'ถามใหม่', onClick: run, disabled: busy },
+              {
+                content: 'ใช้ prompt นี้',
+                buttonType: 'primary',
+                disabled: busy,
+                onClick: () => {
+                  onApply({ storyboardPrompt: res.storyboardPrompt, videoPrompt: res.videoPrompt, panels: res.panels })
+                  onClose()
+                },
+              },
+            ]
+          : [
+              { content: 'ยกเลิก', onClick: onClose },
+              { content: busy ? 'AI กำลังคิด…' : 'ให้ AI เขียน', buttonType: 'primary', onClick: run, disabled: busy },
+            ]
+      }
+    >
+      <div className="dialog-stack">
+        <FormControl>
+          <FormControl.Label>บอก AI เพิ่ม (ไม่บังคับ)</FormControl.Label>
+          <Textarea block rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น เปิดด้วยช็อตกว้าง จบที่ close-up หน้านางเอก" />
+          <FormControl.Caption>ใช้รายละเอียดซีน บทพูด ตัวละคร สถานที่ landmark และพร็อพที่เลือกไว้ · AI ใช้บทพูดตามที่คุณเขียนเท่านั้น</FormControl.Caption>
+        </FormControl>
+        {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม ChatGPT และตรวจ prompt… (ราว 20–60 วินาที)</Text>}
+        {err && <AiError message={err} />}
+        {res && (
+          <>
+            {res.notes && <Text as="p" className="muted">{res.notes}</Text>}
+            <RefList refs={res.refs} />
+            <PromptBox label={`Prompt storyboard (${res.panels} ช่อง)`} value={res.storyboardPrompt} onChange={(v) => setRes({ ...res, storyboardPrompt: v })} rows={8} />
+            <PromptBox label="Prompt วิดีโอ" value={res.videoPrompt} onChange={(v) => setRes({ ...res, videoPrompt: v })} rows={18} />
+            <ValidationView v={res.validation} />
+          </>
+        )}
+      </div>
+    </Dialog>
+  )
+}
+
+export function RefList({ refs }: { refs: { n: number; kind: string; name: string }[] }) {
+  const kindTh: Record<string, string> = { storyboard: 'storyboard', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', prop: 'ภาพหลักพร็อพ' }
+  return (
+    <div className="ref-list">
+      <Text size="small" weight="semibold">ไฟล์ที่จะแนบตอนเจน (ตามลำดับ):</Text>
+      {refs.map((r) => (
+        <span key={r.n} className="ref-chip">
+          <b>@img{r.n}</b> {kindTh[r.kind]}{r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
+        </span>
+      ))}
+    </div>
+  )
+}
+
+export function PromptBox({ label, value, onChange, rows = 8, placeholder }: { label: string; value: string; onChange: (v: string) => void; rows?: number; placeholder?: string }) {
+  const [copied, setCopied] = useState(false)
+  const id = useId()
+  return (
+    <div className="prompt-box">
+      <div className="row-between">
+        <Text as="label" htmlFor={id} weight="semibold" size="small">{label}</Text>
+        <Button
+          size="small"
+          variant="invisible"
+          aria-label={copied ? 'คัดลอกแล้ว' : `คัดลอก ${label}`}
+          leadingVisual={copied ? CheckIcon : CopyIcon}
+          disabled={!value}
+          onClick={async () => {
+            await navigator.clipboard.writeText(value)
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+          }}
+        >
+          {copied ? 'คัดลอกแล้ว' : 'คัดลอก'}
+        </Button>
+      </div>
+      <Textarea id={id} block rows={rows} resize="vertical" className="mono-area" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+    </div>
+  )
+}
+
+export function ValidationView({ v }: { v: ValidationResult }) {
+  if (!v.errors.length && !v.warnings.length)
+    return (
+      <Text className="success" size="small">
+        <CheckCircleFillIcon /> ตัวตรวจ prompt: ผ่านกฎ MUST ทุกข้อ
+      </Text>
+    )
+  return (
+    <div className="validation">
+      {v.errors.map((e) => (
+        <div key={e} className="danger"><XCircleFillIcon size={12} /> {e}</div>
+      ))}
+      {v.warnings.map((w) => (
+        <div key={w} className="attention"><AlertIcon size={12} /> {w}</div>
+      ))}
+    </div>
+  )
+}

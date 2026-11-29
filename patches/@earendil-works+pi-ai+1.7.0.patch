@@ -1,0 +1,52 @@
+diff --git a/node_modules/@earendil-works/pi-ai/dist/auth/oauth/openai-chatgpt.js b/node_modules/@earendil-works/pi-ai/dist/auth/oauth/openai-chatgpt.js
+index a351c28..3cf3a7f 100644
+--- a/node_modules/@earendil-works/pi-ai/dist/auth/oauth/openai-chatgpt.js
++++ b/node_modules/@earendil-works/pi-ai/dist/auth/oauth/openai-chatgpt.js
+@@ -92,7 +92,7 @@ function startCallbackServer(expectedState) {
+                     sendHtml(response, 400, oauthErrorHtml(message));
+                     return;
+                 }
+-                sendHtml(response, 200, oauthSuccessHtml("ChatGPT authentication completed. You can close this window."));
++                sendHtml(response, 200, oauthSuccessHtml("เชื่อม ChatGPT กับ Series Studio แล้ว ปิดหน้านี้แล้วกลับไปที่แอปได้เลย"));
+                 resolveResult(authorizationResult);
+             }
+             catch {
+diff --git a/node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js b/node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js
+index e88fef3..284bf2e 100644
+--- a/node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js
++++ b/node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js
+@@ -1,4 +1,4 @@
+-const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" aria-hidden="true"><path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/></svg>`;
++const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="4.5" width="15" height="15" rx="3" fill="#2f81f7"/><path fill="#2f81f7" d="M17.5 10.2 22 7.6v8.8l-4.5-2.6z"/><path fill="#ffffff" d="M7.2 8.6v6.8l5.4-3.4z"/></svg>`;
+ function escapeHtml(value) {
+     return value
+         .replaceAll("&", "&amp;")
+@@ -13,7 +13,7 @@ function renderPage(options) {
+     const message = escapeHtml(options.message);
+     const details = options.details ? escapeHtml(options.details) : undefined;
+     return `<!doctype html>
+-<html lang="en">
++<html lang="th">
+ <head>
+   <meta charset="utf-8" />
+   <meta name="viewport" content="width=device-width, initial-scale=1" />
+@@ -89,15 +89,15 @@ function renderPage(options) {
+ }
+ export function oauthSuccessHtml(message) {
+     return renderPage({
+-        title: "Authentication successful",
+-        heading: "Authentication successful",
++        title: "Series Studio · เข้าสู่ระบบสำเร็จ",
++        heading: "เข้าสู่ระบบสำเร็จ",
+         message,
+     });
+ }
+ export function oauthErrorHtml(message, details) {
+     return renderPage({
+-        title: "Authentication failed",
+-        heading: "Authentication failed",
++        title: "Series Studio · เข้าสู่ระบบไม่สำเร็จ",
++        heading: "เข้าสู่ระบบไม่สำเร็จ",
+         message,
+         details,
+     });

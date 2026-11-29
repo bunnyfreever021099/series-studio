@@ -1,0 +1,135 @@
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Dialog, Flash, Label, Spinner, Text } from '@primer/react'
+import { AlertIcon, CheckCircleFillIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
+import { api4, fileUrl, thumbProps, type TakeRef, type VideoPlan } from '../api.ts'
+import { ValidationView } from './suggest.tsx'
+
+const usd = (n: number | null | undefined, d = 3) => (n == null ? '—' : `$${n.toFixed(d)}`)
+const kindTh: Record<string, string> = { storyboard: 'storyboard', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', prop: 'ภาพหลักพร็อพ' }
+
+/** Confirm a paid video generation. Submits only on the confirm button; then the scene card tracks progress. */
+export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: string; onStarted: () => void; onClose: () => void }) {
+  const [plan, setPlan] = useState<VideoPlan | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => void api4.planVideo(sceneId).then(setPlan).catch((e: Error) => setErr(e.message)), [sceneId])
+
+  const blocked = !plan || plan.problems.length > 0 || !!plan.running
+  const start = async () => {
+    if (!plan) return
+    setBusy(true)
+    setErr(null)
+    try {
+      await api4.startVideo(sceneId, plan.prompt, plan.estimate.usd)
+      onStarted()
+      onClose()
+    } catch (e) {
+      setErr((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      title={<><SparklesFillIcon /> สร้างวิดีโอ · {plan?.title ?? ''}</>}
+      width="xlarge"
+      onClose={onClose}
+      footerButtons={[
+        { content: 'ยกเลิก', onClick: onClose },
+        {
+          content: plan?.mock ? 'สร้างวิดีโอทดสอบ (ไม่เสียเงิน)' : `ยืนยันสร้างวิดีโอ · ประมาณ ${usd(plan?.estimate.usd)}`,
+          leadingVisual: SparklesFillIcon,
+          buttonType: plan?.mock ? 'primary' : 'danger',
+          onClick: start,
+          disabled: blocked || busy,
+        },
+      ]}
+    >
+      {!plan && !err && <Spinner />}
+      {err && <Flash variant="danger">{err}</Flash>}
+      {plan && (
+        <div className="dialog-stack">
+          {plan.mock ? (
+            <Flash variant="success">
+              <CheckCircleFillIcon /> โหมดทดสอบ — สร้างวิดีโอแถบสีทดสอบในเครื่อง ไม่เรียก OpenRouter ไม่เสียเงิน (<Link to="/settings#models">ตั้งค่า</Link>)
+            </Flash>
+          ) : (
+            <Flash variant="warning">
+              <AlertIcon /> กดยืนยันแล้วจะส่งงานให้ OpenRouter และ<b>เสียเงินจริง</b> ประมาณ {usd(plan.estimate.usd)} · สร้างได้ทีละคลิป · งานที่ล้มเหลวไม่ถูกคิดเงิน
+            </Flash>
+          )}
+          {plan.running && <Flash variant="danger">มีวิดีโอกำลังสร้างอยู่ — รอให้เสร็จก่อน (ทีละคลิป)</Flash>}
+          {plan.problems.map((p) => (
+            <Flash key={p} variant="danger">{p}</Flash>
+          ))}
+          <table className="plan-table">
+            <tbody>
+              <tr><th>โมเดล</th><td className="mono">{plan.model}</td></tr>
+              <tr><th>ความยาว</th><td>{plan.duration} วินาที</td></tr>
+              <tr><th>ความละเอียด</th><td>{plan.resolution}{plan.resolution === '480p' ? ' (draft)' : ''}</td></tr>
+              <tr><th>สัดส่วน</th><td>{plan.aspect}</td></tr>
+              <tr><th>เสียง</th><td>{plan.audio ? 'สร้างเสียงด้วย' : 'ไม่มีเสียง'}</td></tr>
+              <tr>
+                <th>ราคา</th>
+                <td>
+                  <b>{plan.mock ? '$0 (ทดสอบ)' : `≈ ${usd(plan.estimate.usd)}`}</b>
+                  <div className="muted small">{plan.estimate.basis}</div>
+                </td>
+              </tr>
+              <tr>
+                <th>ภาพอ้างอิง</th>
+                <td>
+                  <div className="ref-grid">
+                    {plan.refs.map((r) => (
+                      <figure key={r.n} className={`ref-fig${r.path ? '' : ' missing'}`}>
+                        {r.path ? <img {...thumbProps(r.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
+                        <figcaption>
+                          <b>@img{r.n}</b> {kindTh[r.kind]}{r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
+                        </figcaption>
+                      </figure>
+                    ))}
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <div>
+            <Text as="div" weight="semibold" size="small">Prompt ที่จะส่ง (ตรงตามนี้ทุกตัวอักษร)</Text>
+            <pre className="prompt-preview">{plan.prompt || '(ว่าง)'}</pre>
+          </div>
+          <ValidationView v={plan.validation} />
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+/** All takes of a scene, newest first; star = the take used in the final edit. */
+export function TakesGallery({ takes, active, onSetActive }: { takes: TakeRef[]; active?: string; onSetActive: (p: string) => void }) {
+  if (!takes.length) return <Text size="small" className="muted">ยังไม่มีวิดีโอ</Text>
+  const cur = takes.find((t) => t.path === active) ?? takes[takes.length - 1]
+  return (
+    <div className="versions">
+      <video key={cur.path} className="take-player" src={fileUrl(cur.path)} controls preload="metadata" />
+      <div className="version-strip">
+        {[...takes].reverse().map((t) => {
+          const on = t.path === cur.path
+          const p = t.params ?? {}
+          return (
+            <button key={t.path} type="button" className={`take-tile${on ? ' on' : ''}`} onClick={() => onSetActive(t.path)} title={on ? 'take ที่ใช้' : 'ใช้ take นี้'}>
+              <span className="row-gap">
+                {on ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
+                <b>{t.name}</b>
+                {t.mock && <Label size="small">ทดสอบ</Label>}
+              </span>
+              <span className="muted small">
+                {String(t.model ?? '').split('/')[1]} · {String(p.resolution ?? '')} · {String(p.duration ?? '')} วิ
+              </span>
+              <span className="small">{t.mock ? '$0' : usd(t.cost)}</span>
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,186 @@
+// Code-level checker for Seedance video prompts ("Prompt style — MUST").
+// Runs in the browser (live) and on the server (after the AI writes a prompt).
+
+export interface RefItem {
+  n: number // @imgN
+  kind: 'storyboard' | 'character' | 'location' | 'prop'
+  id: string | null
+  name: string
+}
+
+export interface ValidationResult {
+  errors: string[]
+  warnings: string[]
+}
+
+const REQUIRED = ['Generation Goal', 'Reference Asset Roles', 'Event Script']
+const RECOMMENDED = ['Visual Style', 'Subjects and Relationships', 'Sound', 'Maintain Consistency']
+
+export function validateVideoPrompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const lines = prompt.replace(/\r/g, '').split('\n')
+
+  // ---- headings ----
+  const sections = new Map<string, string[]>()
+  let current: string | null = null
+  lines.forEach((raw, i) => {
+    const line = raw.trim()
+    const m = line.match(/【([^】]+)】/)
+    if (m) {
+      if (line !== `【${m[1]}】`) errors.push(`บรรทัด ${i + 1}: หัวข้อ 【${m[1]}】 ต้องอยู่บรรทัดเดียวโดยไม่มีข้อความอื่น`)
+      current = m[1].trim()
+      if (sections.has(current)) warnings.push(`หัวข้อ 【${current}】 ซ้ำ`)
+      sections.set(current, [])
+      if (i > 0 && lines[i - 1].trim() !== '') warnings.push(`ควรเว้นบรรทัดว่างก่อน 【${current}】`)
+      return
+    }
+    if (current) sections.get(current)!.push(line)
+    else if (line) errors.push(`บรรทัด ${i + 1}: มีข้อความก่อนหัวข้อแรก`)
+  })
+  for (const h of REQUIRED) if (!sections.has(h)) errors.push(`ไม่มีหัวข้อ 【${h}】`)
+  for (const h of RECOMMENDED) if (!sections.has(h)) warnings.push(`ไม่มีหัวข้อ 【${h}】 (แนะนำให้มี)`)
+
+  // ---- forbidden parameters ----
+  const forbidden: [RegExp, string][] = [
+    [/aspect ratio|\b(16:9|9:16|1:1|21:9|4:3|3:4)\b/i, 'สัดส่วนภาพ'],
+    [/\b(360p|480p|720p|1080p|4k)\b|resolution/i, 'ความละเอียด'],
+    [/frame rate|\b\d+\s*fps\b/i, 'frame rate'],
+    [/\b\d+[- ]?(second|sec|s)[- ]?(long )?(video|clip)\b|\bduration\b/i, 'ความยาวคลิป'],
+  ]
+  for (const [re, what] of forbidden) if (re.test(prompt)) errors.push(`ห้ามเขียน${what}ใน prompt (ตั้งที่ค่าการเจนแทน)`)
+
+  // ---- brand names: Gemini Omni drew an "ARRI" logo from "ARRI 35mm look" (real test 2026-11-29) ----
+  const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
+  if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — โมเดลอาจวาดเป็นโลโก้บนภาพ (เคยเกิดจริง) ควรเขียนเป็นคำบรรยายลุคแทน`)
+
+  // ---- @img mentions ----
+  const mentioned = new Set([...prompt.matchAll(/@img(\d+)/gi)].map((m) => Number(m[1])))
+  for (const n of mentioned) if (!refs.some((r) => r.n === n)) errors.push(`@img${n} ไม่มีไฟล์แนบ (แนบ ${refs.length} ไฟล์)`)
+  const unused = (sections.get('Unused Assets') ?? []).join(' ')
+  for (const r of refs) {
+    if (!mentioned.has(r.n)) warnings.push(`@img${r.n} (${r.name}) ไม่ได้ใช้ใน prompt`)
+    else if (unused.includes(`@img${r.n}`) && !(sections.get('Reference Asset Roles') ?? []).join(' ').includes(`@img${r.n}`))
+      warnings.push(`@img${r.n} (${r.name}) อยู่ใน Unused Assets — จะไม่ถูกใช้`)
+  }
+
+  // ---- asset roles: one asset per line ----
+  for (const line of sections.get('Reference Asset Roles') ?? []) {
+    if (!line) continue
+    const lead = line.match(/^@img(\d+)\b/i)
+    if (!lead) {
+      warnings.push(`บรรทัดใน Asset Roles ไม่ได้ขึ้นต้นด้วย @img: "${line.slice(0, 50)}…"`)
+      continue
+    }
+    const others = new Set([...line.matchAll(/@img(\d+)/gi)].map((m) => m[1]).filter((n) => n !== lead[1]))
+    if (others.size) warnings.push(`@img${lead[1]}: บรรทัดเดียวพูดถึงหลาย asset (${[...others].map((n) => '@img' + n).join(', ')}) — ควร 1 asset ต่อบรรทัด`)
+  }
+
+  // ---- event script: one whole-second range per line, 0 → duration, continuous ----
+  const ranges: [number, number][] = []
+  for (const line of sections.get('Event Script') ?? []) {
+    if (!line) continue
+    const m = line.match(/^(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*s\b/i)
+    if (!m) {
+      errors.push(`Event Script: ทุกบรรทัดต้องขึ้นต้นด้วยช่วงเวลา เช่น "0-4s" — "${line.slice(0, 40)}…"`)
+      continue
+    }
+    const a = Number(m[1]), b = Number(m[2])
+    if (!Number.isInteger(a) || !Number.isInteger(b)) errors.push(`ช่วงเวลา ${m[1]}-${m[2]}s ต้องเป็นวินาทีเต็ม`)
+    ranges.push([a, b])
+  }
+  if (ranges.length) {
+    if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges[i][1] <= ranges[i][0]) errors.push(`ช่วง ${ranges[i][0]}-${ranges[i][1]}s ไม่ถูกต้อง`)
+      if (i > 0 && ranges[i][0] !== ranges[i - 1][1]) errors.push(`ช่วงเวลาไม่ต่อกัน: ${ranges[i - 1][1]}s → ${ranges[i][0]}s`)
+    }
+    const end = ranges[ranges.length - 1][1]
+    if (end !== duration) errors.push(`ช่วงเวลาสุดท้ายจบที่ ${end}s แต่ซีนยาว ${duration}s`)
+    if (ranges.length > 5) warnings.push(`มี ${ranges.length} ช่วง — แนะนำราว 3 จังหวะต่อคลิป`)
+  }
+
+  return { errors, warnings }
+}
+
+/** Fixed reference order for a scene: storyboard (unless switched off), characters, location, props. */
+export function sceneRefs(
+  scene: { characterIds: string[]; locationId: string | null; propIds: string[]; data?: Record<string, unknown> },
+  names: Record<string, string>,
+): RefItem[] {
+  const out: RefItem[] = []
+  if (scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
+  for (const id of scene.characterIds) out.push({ n: out.length + 1, kind: 'character', id, name: names[id] ?? '?' })
+  if (scene.locationId) out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
+  for (const id of scene.propIds) out.push({ n: out.length + 1, kind: 'prop', id, name: names[id] ?? '?' })
+  return out
+}
+
+export const GEMINI_OMNI = 'google/gemini-omni-1.2-flash'
+
+/**
+ * Checker for Gemini Omni Flash 1.2 prompts (knowledge/video_prompt_gemini_omni.md): plain prose, images named in
+ * words (no @img, no 【】), optional [a-bs] timecode lines running 0 → clip length, an audio layer and exclusions.
+ */
+export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+  const lines = prompt.replace(/\r/g, '').split('\n').map((l) => l.trim())
+
+  if (/@img\d+/i.test(prompt)) errors.push('Gemini Omni ไม่ใช้ @img — อ้างถึงภาพด้วยคำบรรยาย เช่น "the woman in the character sheet with waist-length black hair"')
+  if (/【[^】]+】/.test(prompt)) errors.push('Gemini Omni ไม่ใช้หัวข้อ 【】 — เขียนเป็นประโยคต่อกัน (หัวข้อแบบ Seedance)')
+
+  const forbidden: [RegExp, string][] = [
+    [/aspect ratio|\b(16:9|9:16|1:1|21:9|4:3|3:4)\b/i, 'สัดส่วนภาพ'],
+    [/\b(360p|480p|720p|1080p|4k)\b|resolution/i, 'ความละเอียด'],
+    [/frame rate|\b\d+\s*fps\b/i, 'frame rate'],
+    [/\b\d+[- ]?(second|sec|s)[- ]?(long )?(video|clip)\b|\bduration\b/i, 'ความยาวคลิป'],
+  ]
+  for (const [re, what] of forbidden) if (re.test(prompt)) errors.push(`ห้ามเขียน${what}ใน prompt (ตั้งที่ค่าการเจนแทน)`)
+
+  const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
+  if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — Gemini เคยวาดเป็นโลโก้บนภาพจริง ควรเขียนเป็นคำบรรยายลุคแทน`)
+
+  // timecodes: one per line, whole seconds, back to back from 0 to the clip length
+  const ranges: [number, number][] = []
+  lines.forEach((l, i) => {
+    const m = l.match(/^\[(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*s\]/i)
+    if (m) {
+      const a = Number(m[1]), b = Number(m[2])
+      if (!Number.isInteger(a) || !Number.isInteger(b)) errors.push(`บรรทัด ${i + 1}: ช่วง [${m[1]}-${m[2]}s] ต้องเป็นวินาทีเต็ม`)
+      ranges.push([a, b])
+    } else if (/\[\d+\s*-\s*\d+\s*s\]/i.test(l)) errors.push(`บรรทัด ${i + 1}: timecode ต้องอยู่ต้นบรรทัด บรรทัดละช่วง`)
+  })
+  if (ranges.length) {
+    if (ranges[0][0] !== 0) errors.push('timecode แรกต้องเริ่มที่ 0')
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges[i][1] <= ranges[i][0]) errors.push(`ช่วง [${ranges[i][0]}-${ranges[i][1]}s] ไม่ถูกต้อง`)
+      if (i > 0 && ranges[i][0] !== ranges[i - 1][1]) errors.push(`timecode ไม่ต่อกัน: ${ranges[i - 1][1]}s → ${ranges[i][0]}s`)
+    }
+    const end = ranges[ranges.length - 1][1]
+    if (end !== duration) errors.push(`timecode สุดท้ายจบที่ ${end}s แต่ซีนยาว ${duration}s`)
+    if (ranges.length > 4) warnings.push(`มี ${ranges.length} ช็อต — คลิปไม่เกิน 10 วิ แนะนำไม่เกิน 4 ช็อต`)
+  } else if (!/single continuous shot|one continuous shot|no (scene )?cuts|cut to/i.test(prompt))
+    warnings.push('ยังไม่ได้กำหนดการตัดภาพ — เขียน "Single continuous shot with no scene cuts" หรือแบ่ง timecode [0-3s] …')
+
+  // every attached image should be named in words; every story name should appear
+  if (refs.some((r) => r.kind === 'storyboard') && !/storyboard/i.test(prompt)) warnings.push('มี storyboard แนบอยู่ แต่ prompt ไม่ได้บอกว่าใช้ทำอะไร')
+  if (refs.some((r) => r.kind === 'location') && !/location sheet|location photo|location image|the location/i.test(prompt)) warnings.push('มีภาพสถานที่แนบอยู่ แต่ prompt ไม่ได้บอกว่าใช้เป็นสถานที่')
+  // names may be romanised (e.g. Thai names written in English letters), so count the reference sentences instead of matching names
+  const count = (re: RegExp) => (prompt.match(re) ?? []).length
+  const chars = refs.filter((r) => r.kind === 'character').length
+  const props = refs.filter((r) => r.kind === 'prop').length
+  if (chars && count(/character sheet|character image|character reference/gi) < chars) warnings.push(`แนบภาพตัวละคร ${chars} ภาพ แต่ prompt บอกว่าใครคือใครไม่ครบ — ควรมีประโยคละคน เช่น "Lea is the woman in the character sheet with …"`)
+  if (props && count(/prop image|prop sheet|prop reference/gi) < props) warnings.push(`แนบภาพพร็อพ ${props} ภาพ แต่ prompt อ้างถึงไม่ครบ — ควรมีประโยคละชิ้น เช่น "The shears are the ones in the prop image …"`)
+
+  if (!/\baudio\b|\bsound\b|\bmusic\b/i.test(prompt)) warnings.push('ไม่มีส่วนเสียง (Audio: …) — ไม่กำหนด โมเดลจะเลือกเพลงและเสียงเอง')
+  if (!/no subtitles/i.test(prompt)) warnings.push('ควรปิดท้ายด้วย "No subtitles." กันซับขึ้นในภาพ')
+  if (!/no on-screen text/i.test(prompt)) warnings.push('ควรปิดท้ายด้วย "No on-screen text."')
+
+  return { errors, warnings }
+}
+
+/** Pick the checker for the video model in Settings. */
+export function validateForModel(model: string, prompt: string, refs: RefItem[], duration: number): ValidationResult {
+  return model === GEMINI_OMNI ? validateGeminiPrompt(prompt, refs, duration) : validateVideoPrompt(prompt, refs, duration)
+}

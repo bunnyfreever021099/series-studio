@@ -1,0 +1,117 @@
+{
+  "files": [
+    {
+      "name": "video_prompt_rules.md",
+      "title": "กฎ prompt วิดีโอ (Seedance 2.5)",
+      "usedBy": [
+        "prompt วิดีโอ (เมื่อเลือก Seedance)"
+      ],
+      "sources": [
+        "sd25-pe.SKILL.md"
+      ]
+    },
+    {
+      "name": "video_prompt_gemini_omni.md",
+      "title": "กฎ prompt วิดีโอ (Gemini Omni Flash 1.2)",
+      "usedBy": [
+        "prompt วิดีโอ (เมื่อเลือก Gemini Omni)"
+      ],
+      "sources": []
+    },
+    {
+      "name": "video_prompt_examples.md",
+      "title": "ตัวอย่าง prompt วิดีโอ",
+      "usedBy": [
+        "prompt วิดีโอ"
+      ],
+      "sources": []
+    },
+    {
+      "name": "storyboard.md",
+      "title": "กฎ storyboard ลายเส้น",
+      "usedBy": [
+        "prompt storyboard"
+      ],
+      "sources": []
+    },
+    {
+      "name": "character_sheet.md",
+      "title": "กฎ sheet ตัวละคร",
+      "usedBy": [
+        "prompt ตัวละคร"
+      ],
+      "sources": []
+    },
+    {
+      "name": "location_sheet.md",
+      "title": "กฎ location sheet (isometric + landmark)",
+      "usedBy": [
+        "prompt สถานที่"
+      ],
+      "sources": [
+        "locations.SKILL.md"
+      ]
+    },
+    {
+      "name": "prop_sheet.md",
+      "title": "กฎ sheet พร็อพ",
+      "usedBy": [
+        "prompt พร็อพ"
+      ],
+      "sources": [
+        "objects.SKILL.md"
+      ]
+    },
+    {
+      "name": "pipeline_rules.md",
+      "title": "กฎขั้นตอนการทำงาน",
+      "usedBy": [
+        "ทุกปุ่ม AI",
+        "AI ผู้ช่วย"
+      ],
+      "sources": []
+    },
+    {
+      "name": "shot_direction.md",
+      "title": "การกำกับซีนและช็อต (ภาพ เสียง การแสดง)",
+      "usedBy": [
+        "prompt วิดีโอ",
+        "prompt storyboard",
+        "AI ผู้ช่วย"
+      ],
+      "sources": [
+        "sd25-pe.SKILL.md",
+        "cinematic-video-prompt-engineer.SKILL.md",
+        "video-director-prompt.pipeline-and-controls.md",
+        "video-director-prompt.camera.md"
+      ]
+    },
+    {
+      "name": "story_craft.md",
+      "title": "หลักการเล่าเรื่อง (screenwriting)",
+      "usedBy": [
+        "AI ผู้ช่วย"
+      ],
+      "sources": [
+        "screenwriting.SKILL.md",
+        "screenwriting.story-structure.md",
+        "screenwriting.scene-craft.md",
+        "screenwriting.character-dialogue-subtext.md",
+        "screenwriting.tv-and-series-structure.md"
+      ]
+    }
+  ],
+  "sources": {
+    "sd25-pe.SKILL.md": "~/my_space/.agents/skills/sd25-pe/SKILL.md",
+    "objects.SKILL.md": "~/.claude/skills/objects/SKILL.md",
+    "locations.SKILL.md": "~/.claude/skills/locations/SKILL.md",
+    "screenwriting.SKILL.md": "~/.claude/skills/screenwriting/SKILL.md",
+    "screenwriting.story-structure.md": "~/.claude/skills/screenwriting/references/story-structure.md",
+    "screenwriting.scene-craft.md": "~/.claude/skills/screenwriting/references/scene-craft.md",
+    "screenwriting.character-dialogue-subtext.md": "~/.claude/skills/screenwriting/references/character-dialogue-subtext.md",
+    "screenwriting.tv-and-series-structure.md": "~/.claude/skills/screenwriting/references/tv-and-series-structure.md",
+    "cinematic-video-prompt-engineer.SKILL.md": "~/.claude/skills/cinematic-video-prompt-engineer/SKILL.md",
+    "video-director-prompt.pipeline-and-controls.md": "~/.claude/skills/video-director-prompt/references/pipeline-and-controls.md",
+    "video-director-prompt.camera.md": "~/.claude/skills/video-director-prompt/references/camera.md"
+  }
+}

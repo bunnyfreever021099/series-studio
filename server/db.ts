@@ -1,0 +1,222 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { randomUUID } from 'node:crypto'
+import type { Asset, Data, Episode, ImageRef, Scene, Series, SeriesSummary } from '../shared/types.ts'
+
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+export const DATA_DIR = process.env.SERIES_STUDIO_DATA ?? join(ROOT, 'data')
+mkdirSync(DATA_DIR, { recursive: true })
+
+export const db = new DatabaseSync(join(DATA_DIR, 'studio.db'))
+db.exec(`
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS series (
+  id TEXT PRIMARY KEY, title TEXT NOT NULL, cover TEXT,
+  data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS assets (
+  id TEXT PRIMARY KEY, series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('characters','locations','props')),
+  name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
+  data TEXT NOT NULL DEFAULT '{}', images TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS episodes (
+  id TEXT PRIMARY KEY, series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  number INTEGER NOT NULL, title TEXT NOT NULL,
+  data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scenes (
+  id TEXT PRIMARY KEY, episode_id TEXT NOT NULL REFERENCES episodes(id) ON DELETE CASCADE,
+  sort INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '', dialogue TEXT NOT NULL DEFAULT '',
+  duration INTEGER NOT NULL DEFAULT 10,
+  character_ids TEXT NOT NULL DEFAULT '[]', location_id TEXT, landmarks TEXT NOT NULL DEFAULT '[]',
+  prop_ids TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_assets_series ON assets(series_id, kind);
+CREATE INDEX IF NOT EXISTS idx_episodes_series ON episodes(series_id);
+CREATE INDEX IF NOT EXISTS idx_scenes_episode ON scenes(episode_id);
+`)
+
+// migrations
+const sceneCols = (db.prepare('PRAGMA table_info(scenes)').all() as { name: string }[]).map((c) => c.name)
+if (!sceneCols.includes('data')) db.exec(`ALTER TABLE scenes ADD COLUMN data TEXT NOT NULL DEFAULT '{}'`)
+
+const now = () => new Date().toISOString()
+const json = <T>(s: unknown, fallback: T): T => {
+  try {
+    return s ? (JSON.parse(String(s)) as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+type Row = Record<string, unknown>
+
+const toSeries = (r: Row): Series => ({
+  id: String(r.id), title: String(r.title), cover: (r.cover as string) ?? null,
+  data: json<Data>(r.data, {}), createdAt: String(r.created_at), updatedAt: String(r.updated_at),
+})
+const toAsset = (r: Row): Asset => ({
+  id: String(r.id), seriesId: String(r.series_id), kind: r.kind as Asset['kind'], name: String(r.name),
+  sort: Number(r.sort), data: json<Data>(r.data, {}), images: json<ImageRef[]>(r.images, []),
+  createdAt: String(r.created_at), updatedAt: String(r.updated_at),
+})
+const toEpisode = (r: Row): Episode => ({
+  id: String(r.id), seriesId: String(r.series_id), number: Number(r.number), title: String(r.title),
+  data: json<Data>(r.data, {}), createdAt: String(r.created_at), updatedAt: String(r.updated_at),
+})
+const toScene = (r: Row): Scene => ({
+  id: String(r.id), episodeId: String(r.episode_id), sort: Number(r.sort), title: String(r.title),
+  description: String(r.description), dialogue: String(r.dialogue), duration: Number(r.duration),
+  characterIds: json<string[]>(r.character_ids, []), locationId: (r.location_id as string) ?? null,
+  landmarks: json<string[]>(r.landmarks, []), propIds: json<string[]>(r.prop_ids, []),
+  notes: String(r.notes), data: json<Data>(r.data, {}), createdAt: String(r.created_at), updatedAt: String(r.updated_at),
+})
+
+// ---------- series ----------
+export function listSeries(): SeriesSummary[] {
+  const rows = db.prepare('SELECT * FROM series ORDER BY updated_at DESC').all() as Row[]
+  const count = db.prepare('SELECT kind, COUNT(*) n FROM assets WHERE series_id = ? GROUP BY kind')
+  const eps = db.prepare('SELECT COUNT(*) n FROM episodes WHERE series_id = ?')
+  return rows.map((r) => {
+    const s = toSeries(r)
+    const c = { characters: 0, locations: 0, props: 0, episodes: 0 }
+    for (const k of count.all(s.id) as Row[]) c[k.kind as 'characters'] = Number(k.n)
+    c.episodes = Number((eps.get(s.id) as Row).n)
+    return { ...s, counts: c }
+  })
+}
+export function getSeries(id: string): Series | null {
+  const r = db.prepare('SELECT * FROM series WHERE id = ?').get(id) as Row | undefined
+  return r ? toSeries(r) : null
+}
+export function createSeries(title: string): Series {
+  const id = randomUUID(), t = now()
+  db.prepare('INSERT INTO series (id,title,data,created_at,updated_at) VALUES (?,?,?,?,?)').run(
+    id, title, JSON.stringify({ aspect: '16:9', visualStyle: 'Realistic', dialogueLang: 'ไทย' }), t, t,
+  )
+  return getSeries(id)!
+}
+export function updateSeries(id: string, patch: { title?: string; cover?: string | null; data?: Data }): Series | null {
+  const s = getSeries(id)
+  if (!s) return null
+  const data = patch.data ? { ...s.data, ...patch.data } : s.data
+  db.prepare('UPDATE series SET title=?, cover=?, data=?, updated_at=? WHERE id=?').run(
+    patch.title ?? s.title, patch.cover === undefined ? s.cover : patch.cover, JSON.stringify(data), now(), id,
+  )
+  return getSeries(id)
+}
+export const deleteSeries = (id: string) => db.prepare('DELETE FROM series WHERE id=?').run(id).changes > 0
+const touchSeries = (id: string) => db.prepare('UPDATE series SET updated_at=? WHERE id=?').run(now(), id)
+
+// ---------- assets (characters / locations / props) ----------
+export function listAssets(seriesId: string, kind: Asset['kind']): Asset[] {
+  return (db.prepare('SELECT * FROM assets WHERE series_id=? AND kind=? ORDER BY sort, created_at').all(seriesId, kind) as Row[]).map(toAsset)
+}
+export function getAsset(id: string): Asset | null {
+  const r = db.prepare('SELECT * FROM assets WHERE id=?').get(id) as Row | undefined
+  return r ? toAsset(r) : null
+}
+export function createAsset(seriesId: string, kind: Asset['kind'], name: string): Asset {
+  const id = randomUUID(), t = now()
+  const sort = Number((db.prepare('SELECT COALESCE(MAX(sort),0)+1 n FROM assets WHERE series_id=? AND kind=?').get(seriesId, kind) as Row).n)
+  db.prepare('INSERT INTO assets (id,series_id,kind,name,sort,created_at,updated_at) VALUES (?,?,?,?,?,?,?)').run(id, seriesId, kind, name, sort, t, t)
+  touchSeries(seriesId)
+  return getAsset(id)!
+}
+export function updateAsset(id: string, patch: { name?: string; data?: Data; images?: ImageRef[] }): Asset | null {
+  const a = getAsset(id)
+  if (!a) return null
+  db.prepare('UPDATE assets SET name=?, data=?, images=?, updated_at=? WHERE id=?').run(
+    patch.name ?? a.name, JSON.stringify(patch.data ? { ...a.data, ...patch.data } : a.data),
+    JSON.stringify(patch.images ?? a.images), now(), id,
+  )
+  touchSeries(a.seriesId)
+  return getAsset(id)
+}
+export function deleteAsset(id: string): boolean {
+  const a = getAsset(id)
+  if (!a) return false
+  db.prepare('DELETE FROM assets WHERE id=?').run(id)
+  // drop references from scenes of this series
+  const scenes = db.prepare('SELECT s.* FROM scenes s JOIN episodes e ON e.id=s.episode_id WHERE e.series_id=?').all(a.seriesId) as Row[]
+  for (const r of scenes.map(toScene)) {
+    const p: Partial<Scene> = {}
+    if (r.characterIds.includes(id)) p.characterIds = r.characterIds.filter((x) => x !== id)
+    if (r.propIds.includes(id)) p.propIds = r.propIds.filter((x) => x !== id)
+    if (r.locationId === id) Object.assign(p, { locationId: null, landmarks: [] })
+    if (Object.keys(p).length) updateScene(r.id, p)
+  }
+  touchSeries(a.seriesId)
+  return true
+}
+
+// ---------- episodes ----------
+export function listEpisodes(seriesId: string): Episode[] {
+  return (db.prepare('SELECT * FROM episodes WHERE series_id=? ORDER BY number, created_at').all(seriesId) as Row[]).map(toEpisode)
+}
+export function getEpisode(id: string): Episode | null {
+  const r = db.prepare('SELECT * FROM episodes WHERE id=?').get(id) as Row | undefined
+  return r ? toEpisode(r) : null
+}
+export function createEpisode(seriesId: string, title: string): Episode {
+  const id = randomUUID(), t = now()
+  const number = Number((db.prepare('SELECT COALESCE(MAX(number),0)+1 n FROM episodes WHERE series_id=?').get(seriesId) as Row).n)
+  db.prepare('INSERT INTO episodes (id,series_id,number,title,created_at,updated_at) VALUES (?,?,?,?,?,?)').run(id, seriesId, number, title, t, t)
+  touchSeries(seriesId)
+  return getEpisode(id)!
+}
+export function updateEpisode(id: string, patch: { title?: string; number?: number; data?: Data }): Episode | null {
+  const e = getEpisode(id)
+  if (!e) return null
+  db.prepare('UPDATE episodes SET title=?, number=?, data=?, updated_at=? WHERE id=?').run(
+    patch.title ?? e.title, patch.number ?? e.number, JSON.stringify(patch.data ? { ...e.data, ...patch.data } : e.data), now(), id,
+  )
+  touchSeries(e.seriesId)
+  return getEpisode(id)
+}
+export function deleteEpisode(id: string): boolean {
+  const e = getEpisode(id)
+  if (!e) return false
+  db.prepare('DELETE FROM episodes WHERE id=?').run(id)
+  touchSeries(e.seriesId)
+  return true
+}
+
+// ---------- scenes ----------
+export function listScenes(episodeId: string): Scene[] {
+  return (db.prepare('SELECT * FROM scenes WHERE episode_id=? ORDER BY sort, created_at').all(episodeId) as Row[]).map(toScene)
+}
+export function getScene(id: string): Scene | null {
+  const r = db.prepare('SELECT * FROM scenes WHERE id=?').get(id) as Row | undefined
+  return r ? toScene(r) : null
+}
+export function createScene(episodeId: string, title: string): Scene {
+  const id = randomUUID(), t = now()
+  const sort = Number((db.prepare('SELECT COALESCE(MAX(sort),0)+1 n FROM scenes WHERE episode_id=?').get(episodeId) as Row).n)
+  db.prepare('INSERT INTO scenes (id,episode_id,sort,title,created_at,updated_at) VALUES (?,?,?,?,?,?)').run(id, episodeId, sort, title, t, t)
+  return getScene(id)!
+}
+export function updateScene(id: string, p: Partial<Scene>): Scene | null {
+  const s = getScene(id)
+  if (!s) return null
+  const m = { ...s, ...p, data: p.data ? { ...s.data, ...p.data } : s.data }
+  m.duration = Math.max(1, Math.floor(Number(m.duration) || 1)) // whole seconds, rounded down
+  db.prepare(`UPDATE scenes SET sort=?, title=?, description=?, dialogue=?, duration=?, character_ids=?,
+    location_id=?, landmarks=?, prop_ids=?, notes=?, data=?, updated_at=? WHERE id=?`).run(
+    m.sort, m.title, m.description, m.dialogue, m.duration, JSON.stringify(m.characterIds), m.locationId,
+    JSON.stringify(m.landmarks), JSON.stringify(m.propIds), m.notes, JSON.stringify(m.data), now(), id,
+  )
+  return getScene(id)
+}
+export const deleteScene = (id: string) => db.prepare('DELETE FROM scenes WHERE id=?').run(id).changes > 0
+export function reorderScenes(episodeId: string, ids: string[]) {
+  const st = db.prepare('UPDATE scenes SET sort=? WHERE id=? AND episode_id=?')
+  ids.forEach((id, i) => st.run(i + 1, id, episodeId))
+  return listScenes(episodeId)
+}

@@ -1,0 +1,446 @@
+import { Hono } from 'hono'
+import { serve } from '@hono/node-server'
+import { serveStatic } from '@hono/node-server/serve-static'
+import { mkdirSync, writeFileSync, rmSync, existsSync, copyFileSync } from 'node:fs'
+import { basename } from 'node:path'
+import { join, extname, relative, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import * as D from './db.ts'
+import { ASSET_KINDS, type AssetKind } from '../shared/fields.ts'
+import type { ImageRef } from '../shared/types.ts'
+import { getSettings, updateSettings, IMAGE_MODELS, VIDEO_MODELS } from './settings.ts'
+import { secrets, mask } from './secrets.ts'
+import * as OR from './openrouter.ts'
+import * as AI from './ai.ts'
+import * as K from './knowledge.ts'
+import * as P from './prompts.ts'
+import * as IMG from './images.ts'
+import * as VID from './videos.ts'
+import * as AG from './agent.ts'
+import { thumb } from './thumbs.ts'
+import { streamSSE } from 'hono/streaming'
+
+const app = new Hono()
+const PORT = Number(process.env.SERIES_STUDIO_API_PORT ?? 5181)
+
+const isKind = (k: string): k is AssetKind => (ASSET_KINDS as string[]).includes(k)
+const notFound = { error: 'ไม่พบข้อมูล' }
+const tooLong = (v?: string) => (v?.trim().length ?? 0) > 200
+
+app.onError((err, c) => {
+  console.error(err)
+  return c.json({ error: err.message }, 500)
+})
+
+// ---------- series ----------
+app.get('/api/series', (c) => c.json(D.listSeries()))
+app.post('/api/series', async (c) => {
+  const { title } = await c.req.json<{ title?: string }>()
+  if (!title?.trim()) return c.json({ error: 'ต้องใส่ชื่อเรื่อง' }, 400)
+  if (tooLong(title)) return c.json({ error: 'ชื่อยาวเกิน 200 ตัวอักษร' }, 400)
+  return c.json(D.createSeries(title.trim()), 201)
+})
+app.get('/api/series/:id', (c) => {
+  const s = D.getSeries(c.req.param('id'))
+  return s ? c.json(s) : c.json(notFound, 404)
+})
+app.patch('/api/series/:id', async (c) => {
+  const s = D.updateSeries(c.req.param('id'), await c.req.json())
+  return s ? c.json(s) : c.json(notFound, 404)
+})
+app.delete('/api/series/:id', (c) => {
+  const id = c.req.param('id')
+  const ok = D.deleteSeries(id)
+  if (ok) rmSync(join(D.DATA_DIR, 'series', id), { recursive: true, force: true })
+  return ok ? c.json({ ok }) : c.json(notFound, 404)
+})
+
+// ---------- assets ----------
+app.get('/api/series/:sid/assets/:kind', (c) => {
+  const kind = c.req.param('kind')
+  if (!isKind(kind)) return c.json(notFound, 404)
+  return c.json(D.listAssets(c.req.param('sid'), kind))
+})
+app.post('/api/series/:sid/assets/:kind', async (c) => {
+  const kind = c.req.param('kind'), sid = c.req.param('sid')
+  if (!isKind(kind) || !D.getSeries(sid)) return c.json(notFound, 404)
+  const { name } = await c.req.json<{ name?: string }>()
+  if (!name?.trim()) return c.json({ error: 'ต้องใส่ชื่อ' }, 400)
+  if (tooLong(name)) return c.json({ error: 'ชื่อยาวเกิน 200 ตัวอักษร' }, 400)
+  return c.json(D.createAsset(sid, kind, name.trim()), 201)
+})
+app.get('/api/assets/:id', (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  return a ? c.json(a) : c.json(notFound, 404)
+})
+app.patch('/api/assets/:id', async (c) => {
+  const a = D.updateAsset(c.req.param('id'), await c.req.json())
+  return a ? c.json(a) : c.json(notFound, 404)
+})
+app.delete('/api/assets/:id', (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a || !D.deleteAsset(a.id)) return c.json(notFound, 404)
+  rmSync(join(D.DATA_DIR, 'series', a.seriesId, a.kind, a.id), { recursive: true, force: true })
+  return c.json({ ok: true })
+})
+
+// Duplicate an asset (e.g. the same character in another outfit): all fields, uploaded images and
+// generated sheets are copied — files too, so deleting from one never breaks the other.
+app.post('/api/assets/:id/duplicate', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a) return c.json(notFound, 404)
+  const { name } = await c.req.json<{ name?: string }>().catch(() => ({ name: undefined }))
+  const n = (name ?? '').trim() || `${a.name} (สำเนา)`
+  if (tooLong(n)) return c.json({ error: 'ชื่อยาวเกิน 200 ตัวอักษร' }, 400)
+  const b = D.createAsset(a.seriesId, a.kind, n)
+  const dir = join(D.DATA_DIR, 'series', a.seriesId, a.kind, b.id)
+  mkdirSync(dir, { recursive: true })
+  const moved: Record<string, string> = {}
+  const copy = (path: string) => {
+    const src = resolve(D.DATA_DIR, path)
+    if (!src.startsWith(resolve(D.DATA_DIR)) || !existsSync(src)) return null
+    const dst = join(dir, basename(src))
+    copyFileSync(src, dst)
+    return (moved[path] = relative(D.DATA_DIR, dst))
+  }
+  const images = a.images.flatMap((i) => { const p = copy(i.path); return p ? [{ ...i, path: p }] : [] })
+  const sheets = ((a.data.sheets as ImageRef[] | undefined) ?? []).flatMap((v) => { const p = copy(v.path); return p ? [{ ...v, path: p }] : [] })
+  const data: Record<string, unknown> = { ...a.data, sheets }
+  const pick = a.data.activeSheet as string | undefined
+  data.activeSheet = pick && moved[pick] ? moved[pick] : null
+  return c.json(D.updateAsset(b.id, { data, images }), 201)
+})
+
+// Upload reference images to an asset: multipart field "files"
+const IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+app.post('/api/assets/:id/images', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a) return c.json(notFound, 404)
+  const form = await c.req.formData()
+  const files = form.getAll('files').filter((f): f is File => f instanceof File)
+  if (!files.length) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const dir = join(D.DATA_DIR, 'series', a.seriesId, a.kind, a.id)
+  mkdirSync(dir, { recursive: true })
+  const added: ImageRef[] = []
+  for (const f of files) {
+    const ext = extname(f.name).toLowerCase()
+    if (!IMG_EXT.has(ext)) return c.json({ error: `ไฟล์ ${f.name} ไม่ใช่รูปภาพ` }, 400)
+    const file = join(dir, `${Date.now()}_${randomUUID().slice(0, 8)}${ext}`)
+    writeFileSync(file, Buffer.from(await f.arrayBuffer()))
+    added.push({ path: relative(D.DATA_DIR, file), name: f.name, addedAt: new Date().toISOString() })
+  }
+  return c.json(D.updateAsset(a.id, { images: [...a.images, ...added] }))
+})
+app.delete('/api/assets/:id/images', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a) return c.json(notFound, 404)
+  const { path } = await c.req.json<{ path: string }>()
+  const abs = resolve(D.DATA_DIR, path)
+  if (a.images.some((i) => i.path === path) && abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
+  return c.json(D.updateAsset(a.id, { images: a.images.filter((i) => i.path !== path) }))
+})
+
+// ---------- episodes ----------
+app.get('/api/series/:sid/episodes', (c) => c.json(D.listEpisodes(c.req.param('sid'))))
+app.post('/api/series/:sid/episodes', async (c) => {
+  const sid = c.req.param('sid')
+  if (!D.getSeries(sid)) return c.json(notFound, 404)
+  const { title } = await c.req.json<{ title?: string }>()
+  if (!title?.trim()) return c.json({ error: 'ต้องใส่ชื่อตอน' }, 400)
+  if (tooLong(title)) return c.json({ error: 'ชื่อยาวเกิน 200 ตัวอักษร' }, 400)
+  return c.json(D.createEpisode(sid, title.trim()), 201)
+})
+app.get('/api/episodes/:id', (c) => {
+  const e = D.getEpisode(c.req.param('id'))
+  return e ? c.json(e) : c.json(notFound, 404)
+})
+app.patch('/api/episodes/:id', async (c) => {
+  const e = D.updateEpisode(c.req.param('id'), await c.req.json())
+  return e ? c.json(e) : c.json(notFound, 404)
+})
+app.delete('/api/episodes/:id', (c) => (D.deleteEpisode(c.req.param('id')) ? c.json({ ok: true }) : c.json(notFound, 404)))
+
+// ---------- scenes ----------
+app.get('/api/episodes/:eid/scenes', (c) => c.json(D.listScenes(c.req.param('eid'))))
+app.post('/api/episodes/:eid/scenes', async (c) => {
+  const eid = c.req.param('eid')
+  if (!D.getEpisode(eid)) return c.json(notFound, 404)
+  const { title } = await c.req.json<{ title?: string }>()
+  return c.json(D.createScene(eid, title?.trim() || 'ซีนใหม่'), 201)
+})
+app.put('/api/episodes/:eid/scenes/order', async (c) => {
+  const { ids } = await c.req.json<{ ids: string[] }>()
+  return c.json(D.reorderScenes(c.req.param('eid'), ids))
+})
+app.patch('/api/scenes/:id', async (c) => {
+  const s = D.updateScene(c.req.param('id'), await c.req.json())
+  return s ? c.json(s) : c.json(notFound, 404)
+})
+app.delete('/api/scenes/:id', (c) => (D.deleteScene(c.req.param('id')) ? c.json({ ok: true }) : c.json(notFound, 404)))
+
+// ---------- settings ----------
+app.get('/api/settings', async (c) =>
+  c.json({
+    settings: getSettings(),
+    imageModels: IMAGE_MODELS,
+    videoModels: VIDEO_MODELS,
+    chatProviders: AI.CHAT_PROVIDERS,
+    openrouterKey: mask(secrets.getOpenRouterKey()),
+    chat: await AI.chatStatus(),
+  }),
+)
+app.patch('/api/settings', async (c) => {
+  try {
+    return c.json(updateSettings(await c.req.json()))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.put('/api/settings/openrouter-key', async (c) => {
+  const { key } = await c.req.json<{ key: string | null }>()
+  await secrets.setOpenRouterKey(key?.trim() || null)
+  return c.json({ openrouterKey: mask(secrets.getOpenRouterKey()) })
+})
+app.post('/api/settings/openrouter-key/test', async (c) => {
+  try {
+    return c.json({ ok: true, ...(await OR.checkKey()) })
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message })
+  }
+})
+app.get('/api/catalog', async (c) => {
+  try {
+    return c.json(await OR.modelCatalog())
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 502)
+  }
+})
+
+// ---------- ChatGPT sign-in ----------
+const isChatProvider = (p: string): p is AI.ChatProviderId => AI.CHAT_PROVIDERS.some((x) => x.id === p)
+app.post('/api/chat-auth/:provider/login', async (c) => {
+  const p = c.req.param('provider')
+  if (!isChatProvider(p)) return c.json(notFound, 404)
+  return c.json(await AI.startLogin(p))
+})
+app.get('/api/chat-auth/login', (c) => c.json(AI.loginStatus()))
+app.post('/api/chat-auth/login/manual', async (c) => {
+  try {
+    AI.submitManualCode((await c.req.json<{ input: string }>()).input)
+    return c.json({ ok: true })
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.delete('/api/chat-auth/login', (c) => {
+  AI.cancelLogin()
+  return c.json({ ok: true })
+})
+app.post('/api/chat-auth/:provider/logout', async (c) => {
+  const p = c.req.param('provider')
+  if (!isChatProvider(p)) return c.json(notFound, 404)
+  await AI.logout(p)
+  return c.json(await AI.chatStatus())
+})
+app.get('/api/chat-auth/:provider/models', async (c) => {
+  const p = c.req.param('provider')
+  if (!isChatProvider(p)) return c.json(notFound, 404)
+  return c.json(await AI.listChatModels(p))
+})
+app.post('/api/chat-auth/test', async (c) => {
+  try {
+    const text = await AI.complete('Reply in Thai, one short sentence.', 'ทดสอบการเชื่อมต่อ: ทักทายสั้นๆ และบอกชื่อโมเดลของคุณ')
+    return c.json({ ok: true, text })
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message })
+  }
+})
+
+// ---------- knowledge base ----------
+app.get('/api/knowledge', (c) => c.json(K.listKnowledge()))
+app.get('/api/knowledge/sources/check', (c) => c.json(K.checkSources()))
+app.post('/api/knowledge/sources/:source/accept', (c) => {
+  try {
+    return c.json(K.acceptSource(c.req.param('source')))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.get('/api/knowledge/:name', (c) => {
+  try {
+    return c.json({ name: c.req.param('name'), content: K.readKnowledge(c.req.param('name')), history: K.knowledgeHistory(c.req.param('name')).length })
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 404)
+  }
+})
+app.put('/api/knowledge/:name', async (c) => {
+  try {
+    const { content } = await c.req.json<{ content: string }>()
+    return c.json(K.writeKnowledge(c.req.param('name'), content))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.get('/api/knowledge/:name/history', (c) => {
+  try {
+    return c.json(K.knowledgeHistory(c.req.param('name')))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 404)
+  }
+})
+
+// ---------- AI suggestions (nothing is saved; the web app asks the user first) ----------
+app.post('/api/assets/:id/suggest', async (c) => {
+  try {
+    const { note, mode } = await c.req.json<{ note?: string; mode?: string }>().catch(() => ({ note: undefined, mode: undefined }))
+    return c.json(await P.suggestAsset(c.req.param('id'), note, mode === 'fresh' ? 'fresh' : 'follow'))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.post('/api/scenes/:id/suggest', async (c) => {
+  try {
+    const { note } = await c.req.json<{ note?: string }>().catch(() => ({ note: undefined }))
+    return c.json(await P.suggestScene(c.req.param('id'), note))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
+// ---------- image generation (phase 3) ----------
+const isTarget = (k: string): k is 'asset' | 'scene' => k === 'asset' || k === 'scene'
+app.get('/api/generate/image/:kind/:id/plan', (c) => {
+  const k = c.req.param('kind')
+  if (!isTarget(k)) return c.json(notFound, 404)
+  try {
+    return c.json(IMG.planImage(k, c.req.param('id')))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+// Spends money unless mock mode is on. The web app only calls this from the confirm dialog.
+app.post('/api/generate/image/:kind/:id', async (c) => {
+  const k = c.req.param('kind')
+  if (!isTarget(k)) return c.json(notFound, 404)
+  try {
+    const { prompt, confirm } = await c.req.json<{ prompt: string; confirm: boolean }>()
+    if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
+    return c.json(IMG.startImage(k, c.req.param('id'), prompt), 202)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.get('/api/generations/:id', (c) => {
+  const g = IMG.getGeneration(c.req.param('id'))
+  return g ? c.json(g) : c.json(notFound, 404)
+})
+app.get('/api/series/:sid/generations', (c) =>
+  c.json({ items: IMG.listGenerations(c.req.param('sid')), spend: IMG.spendSummary(c.req.param('sid')) }),
+)
+app.delete('/api/generate/image/:kind/:id/version', async (c) => {
+  const k = c.req.param('kind')
+  if (!isTarget(k)) return c.json(notFound, 404)
+  try {
+    return c.json(IMG.deleteVersion(k, c.req.param('id'), (await c.req.json<{ path: string }>()).path))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.put('/api/generate/image/:kind/:id/active', async (c) => {
+  const k = c.req.param('kind')
+  if (!isTarget(k)) return c.json(notFound, 404)
+  try {
+    return c.json(IMG.setActive(k, c.req.param('id'), (await c.req.json<{ path: string }>()).path))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
+// ---------- video generation (phase 4) ----------
+app.get('/api/generate/video/:sceneId/plan', (c) => {
+  try {
+    return c.json(VID.planVideo(c.req.param('sceneId')))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+// Spends money unless mock mode is on. Requires the exact prompt and price the user saw.
+app.post('/api/generate/video/:sceneId', async (c) => {
+  try {
+    const { prompt, usd, confirm } = await c.req.json<{ prompt: string; usd: number; confirm: boolean }>()
+    if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
+    return c.json(VID.startVideo(c.req.param('sceneId'), prompt, usd), 202)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.get('/api/scenes/:id/generations', (c) =>
+  c.json(IMG.listGenerations(D.getEpisode(D.getScene(c.req.param('id'))?.episodeId ?? '')?.seriesId ?? '').filter((g) => g.targetId === c.req.param('id'))),
+)
+app.put('/api/scenes/:id/active-take', async (c) => {
+  try {
+    return c.json(VID.setActiveTake(c.req.param('id'), (await c.req.json<{ path: string }>()).path))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
+// ---------- AI assistant chat (phase 5) ----------
+app.get('/api/series/:sid/chat', (c) => c.json(AG.chatHistory(c.req.param('sid'))))
+app.delete('/api/series/:sid/chat', (c) => {
+  AG.clearChat(c.req.param('sid'))
+  return c.json({ ok: true })
+})
+app.post('/api/series/:sid/chat/stop', (c) => {
+  AG.stopChat(c.req.param('sid'))
+  return c.json({ ok: true })
+})
+app.post('/api/series/:sid/chat', async (c) => {
+  const sid = c.req.param('sid')
+  if (!D.getSeries(sid)) return c.json(notFound, 404)
+  const { text, page } = await c.req.json<{ text: string; page?: string }>()
+  if (!text?.trim()) return c.json({ error: 'ข้อความว่าง' }, 400)
+  return streamSSE(c, async (sse) => {
+    await AG.runChat(sid, text.trim(), page ?? '', (e) => void sse.writeSSE({ data: JSON.stringify(e) }))
+  })
+})
+app.get('/api/series/:sid/proposals', (c) => c.json(AG.listProposals(c.req.param('sid'))))
+app.post('/api/proposals/:id/:decision', (c) => {
+  const d = c.req.param('decision')
+  if (d !== 'approve' && d !== 'reject') return c.json(notFound, 404)
+  try {
+    return c.json(AG.decideProposal(c.req.param('id'), d === 'approve'))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
+// ---------- files ----------
+// /thumbs/<width>/<path under data>: small WebP for cards and grids; falls back to the original file
+app.get('/thumbs/:w/*', async (c) => {
+  const w = Number(c.req.param('w'))
+  const rel = decodeURIComponent(c.req.path.replace(/^\/thumbs\/\d+\//, ''))
+  try {
+    const t = await thumb(w, rel)
+    if (!t) return c.json(notFound, 404)
+    const since = c.req.header('if-modified-since')
+    if (since && Math.floor(t.mtime.getTime() / 1000) <= Math.floor(new Date(since).getTime() / 1000)) return c.body(null, 304)
+    return c.body(new Uint8Array(t.body), 200, { 'Content-Type': 'image/webp', 'Last-Modified': t.mtime.toUTCString(), 'Cache-Control': 'no-cache' })
+  } catch {
+    return c.redirect(`/files/${rel.split('/').map(encodeURIComponent).join('/')}`)
+  }
+})
+app.use('/files/*', serveStatic({ root: relative(process.cwd(), D.DATA_DIR), rewriteRequestPath: (p) => p.replace(/^\/files/, '') }))
+
+// production: serve built web app
+if (process.env.NODE_ENV === 'production') {
+  const dist = relative(process.cwd(), join(D.ROOT, 'dist'))
+  app.use('/*', serveStatic({ root: dist }))
+  app.get('*', serveStatic({ path: join(dist, 'index.html') }))
+}
+
+VID.resumeVideoJobs()
+
+serve({ fetch: app.fetch, port: PORT, hostname: '127.0.0.1' }, () =>
+  console.log(`Series Studio server: http://127.0.0.1:${PORT}  (data: ${D.DATA_DIR})`),
+)

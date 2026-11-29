@@ -1,0 +1,395 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  Button, Flash, FormControl, Heading, Label, LinkButton, Select, Spinner, Text, TextInput, ToggleSwitch, UnderlineNav,
+} from '@primer/react'
+import { CheckCircleFillIcon, KeyIcon, SignInIcon, SignOutIcon, SyncIcon, XCircleFillIcon, BookIcon, CpuIcon, SparklesFillIcon } from '@primer/octicons-react'
+import TopBar from '../components/TopBar.tsx'
+import KnowledgePanel from '../components/KnowledgePanel.tsx'
+import { api2, type Catalog, type LoginStatus, type SettingsResponse } from '../api.ts'
+
+type Tab = 'models' | 'chat' | 'knowledge'
+
+export default function SettingsPage() {
+  const [tab, setTab] = useState<Tab>(() => (location.hash.slice(1) as Tab) || 'models')
+  const [data, setData] = useState<SettingsResponse | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const reload = () => api2.settings().then(setData).catch((e: Error) => setError(e.message))
+  useEffect(() => void reload(), [])
+  useEffect(() => {
+    history.replaceState(null, '', `#${tab}`)
+  }, [tab])
+
+  return (
+    <div className="app-shell">
+      <TopBar>
+        <Text weight="semibold">ตั้งค่า</Text>
+      </TopBar>
+      <main className="home settings">
+        <Heading as="h1" variant="medium" className="settings-title">
+          ตั้งค่า
+        </Heading>
+        <UnderlineNav aria-label="หมวดตั้งค่า">
+          <UnderlineNav.Item icon={CpuIcon} aria-current={tab === 'models' ? 'page' : undefined} onSelect={(e) => { e.preventDefault(); setTab('models') }}>
+            Provider และโมเดล
+          </UnderlineNav.Item>
+          <UnderlineNav.Item icon={BookIcon} aria-current={tab === 'knowledge' ? 'page' : undefined} onSelect={(e) => { e.preventDefault(); setTab('knowledge') }}>
+            คลังความรู้
+          </UnderlineNav.Item>
+          <UnderlineNav.Item icon={SparklesFillIcon} aria-current={tab === 'chat' ? 'page' : undefined} onSelect={(e) => { e.preventDefault(); setTab('chat') }}>
+            AI ผู้ช่วย (ไม่บังคับ)
+          </UnderlineNav.Item>
+        </UnderlineNav>
+        <div className="settings-body">
+          {error && <Flash variant="danger">{error}</Flash>}
+          {!data && !error && <Spinner />}
+          {data && tab === 'models' && <ModelsTab data={data} onChange={reload} />}
+          {data && tab === 'chat' && <ChatTab data={data} onChange={reload} />}
+          {tab === 'knowledge' && <KnowledgePanel />}
+        </div>
+      </main>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- models
+function priceText(id: string, pricing: Record<string, string>): string {
+  if (pricing.duration_seconds_480p) return `480p $${pricing.duration_seconds_480p}/วิ · 720p $${pricing.duration_seconds_720p}/วิ · 1080p $${pricing.duration_seconds_1080p}/วิ`
+  if (pricing.duration_seconds_with_audio_720p)
+    return `360p $${Number(pricing.duration_seconds_with_audio_360p).toFixed(3)}/วิ · 720p $${Number(pricing.duration_seconds_with_audio_720p).toFixed(3)}/วิ · 1080p $${Number(pricing.duration_seconds_with_audio).toFixed(3)}/วิ`
+  if (pricing.video_tokens) return `คิดตาม video token ($${pricing.video_tokens}/token) — หน้าโมเดลระบุ "ตั้งแต่ $0.1028/วิ"`
+  if (pricing.image) return `$${pricing.image}/ภาพ`
+  if (pricing.image_output) return `$${pricing.image_output}/token ภาพ`
+  return id ? 'ไม่มีข้อมูลราคา' : ''
+}
+
+function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () => void }) {
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [test, setTest] = useState<Awaited<ReturnType<typeof api2.testOpenRouterKey>> | null>(null)
+  const [cat, setCat] = useState<Catalog | null>(null)
+  const [catErr, setCatErr] = useState<string | null>(null)
+  useEffect(() => void api2.catalog().then(setCat).catch((e: Error) => setCatErr(e.message)), [])
+  const s = data.settings
+  const set = async (p: Partial<SettingsResponse['settings']>) => {
+    await api2.updateSettings(p)
+    onChange()
+  }
+  const video = cat?.video.find((v) => v.id === s.videoModel)
+  const image = cat?.image.find((v) => v.id === s.imageModel)
+
+  return (
+    <>
+      <section className="box">
+        <div className="box-header">Provider</div>
+        <div className="box-body">
+          <FormControl>
+            <FormControl.Label>ผู้ให้บริการสร้างภาพและวิดีโอ</FormControl.Label>
+            <Select value="openrouter" disabled>
+              <Select.Option value="openrouter">OpenRouter</Select.Option>
+            </Select>
+            <FormControl.Caption>ตอนนี้รองรับ OpenRouter อย่างเดียว</FormControl.Caption>
+          </FormControl>
+          <FormControl>
+            <FormControl.Label>OpenRouter API key</FormControl.Label>
+            <div className="row-gap wrap">
+              <TextInput
+                type="password"
+                leadingVisual={KeyIcon}
+                placeholder={data.openrouterKey ? `บันทึกไว้แล้ว: ${data.openrouterKey}` : 'sk-or-v1-…'}
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                className="grow"
+                autoComplete="off"
+              />
+              <Button
+                disabled={!key.trim() || busy}
+                onClick={async () => {
+                  setBusy(true)
+                  await api2.setOpenRouterKey(key.trim())
+                  setKey('')
+                  setTest(await api2.testOpenRouterKey())
+                  setBusy(false)
+                  onChange()
+                }}
+              >
+                บันทึก
+              </Button>
+              <Button disabled={!data.openrouterKey || busy} onClick={async () => setTest(await api2.testOpenRouterKey())}>
+                ทดสอบ
+              </Button>
+              {data.openrouterKey && (
+                <Button
+                  variant="danger"
+                  disabled={busy}
+                  onClick={async () => {
+                    await api2.setOpenRouterKey(null)
+                    setTest(null)
+                    onChange()
+                  }}
+                >
+                  ลบ key
+                </Button>
+              )}
+            </div>
+            <FormControl.Caption>
+              เก็บที่ ~/.series-studio/credentials.json (เฉพาะเจ้าของเครื่องเปิดได้) ไม่ส่งเข้า browser · การทดสอบแค่อ่านข้อมูล key ไม่เสียเงิน
+            </FormControl.Caption>
+          </FormControl>
+          {test &&
+            (test.ok ? (
+              <Flash variant="success">
+                <CheckCircleFillIcon /> key ใช้ได้ · ใช้ไปแล้ว ${Number(test.usage ?? 0).toFixed(2)}
+                {test.limit != null ? ` · วงเงิน $${test.limit} · เหลือ $${Number(test.limitRemaining ?? 0).toFixed(2)}` : ' · ไม่จำกัดวงเงิน'}
+              </Flash>
+            ) : (
+              <Flash variant="danger">
+                <XCircleFillIcon /> {test.error}
+              </Flash>
+            ))}
+        </div>
+      </section>
+
+      {catErr && <Flash variant="warning">อ่านข้อมูลโมเดลจาก OpenRouter ไม่ได้: {catErr}</Flash>}
+
+      <section className="box">
+        <div className="box-header">โมเดลสร้างภาพ (sheet, storyboard)</div>
+        <div className="box-body">
+          <FormControl>
+            <FormControl.Label>AI image</FormControl.Label>
+            <Select value={s.imageModel} onChange={(e) => void set({ imageModel: e.target.value })}>
+              {data.imageModels.map((m) => (
+                <Select.Option key={m.id} value={m.id}>
+                  {m.label} — {m.id}
+                </Select.Option>
+              ))}
+            </Select>
+            {image && <FormControl.Caption>ราคา: {priceText(image.id, image.pricing)}</FormControl.Caption>}
+          </FormControl>
+          {s.imageModel === 'openai/gpt-image-2.6-sunburst' && (
+            <FormControl>
+              <FormControl.Label>คุณภาพ (GPT Image)</FormControl.Label>
+              <Select value={s.imageQuality} onChange={(e) => void set({ imageQuality: e.target.value })}>
+                {['low', 'medium', 'high', 'xhigh', 'max'].map((q) => (
+                  <Select.Option key={q} value={q}>{q}{q === 'high' ? ' (แนะนำสำหรับ sheet)' : ''}</Select.Option>
+                ))}
+              </Select>
+              <FormControl.Caption>คิดเงินตาม token — คุณภาพสูงขึ้นแพงขึ้น ราคาจริงจะถูกบันทึกหลังเจนครั้งแรกและใช้เป็นราคาประมาณครั้งต่อไป</FormControl.Caption>
+            </FormControl>
+          )}
+          {s.imageModel === 'bytedance-seed/seedream-5-5' && (
+            <FormControl>
+              <FormControl.Label>ความละเอียด (Seedream)</FormControl.Label>
+              <Select value={s.imageResolution} onChange={(e) => void set({ imageResolution: e.target.value })}>
+                {['1K', '1.5K', '2K'].map((r) => (
+                  <Select.Option key={r} value={r}>{r} ($0.02){r === '2K' ? ' — แนะนำ' : ''}</Select.Option>
+                ))}
+              </Select>
+              <FormControl.Caption>+ $0.008 ต่อภาพอ้างอิงที่แนบ</FormControl.Caption>
+            </FormControl>
+          )}
+        </div>
+      </section>
+
+      <section className="box">
+        <div className="box-header">โหมดทดสอบ</div>
+        <div className="box-body row-between">
+          <div>
+            <Text as="div" weight="semibold" id="mock-label">ไม่เรียก API จริง (ไม่เสียเงิน)</Text>
+            <Text as="div" size="small" className="muted">
+              เปิดไว้เพื่อลองขั้นตอนทั้งหมด — ปุ่มสร้างภาพจะสร้างภาพสีเทาลายทางแทน มีป้าย "ทดสอบ"
+            </Text>
+          </div>
+          <ToggleSwitch aria-labelledby="mock-label" size="small" checked={s.mockGeneration} onClick={() => void set({ mockGeneration: !s.mockGeneration })} />
+        </div>
+      </section>
+
+      <section className="box">
+        <div className="box-header">โมเดลสร้างวิดีโอ</div>
+        <div className="box-body">
+          <FormControl>
+            <FormControl.Label>AI video</FormControl.Label>
+            <Select value={s.videoModel} onChange={(e) => void set({ videoModel: e.target.value })}>
+              {data.videoModels.map((m) => (
+                <Select.Option key={m.id} value={m.id}>
+                  {m.label} — {m.id}
+                </Select.Option>
+              ))}
+            </Select>
+            {video && (
+              <FormControl.Caption>
+                ยาว {video.durations[0]}–{video.durations[video.durations.length - 1]} วิ · {video.resolutions.join(' / ')} · สัดส่วน {video.aspectRatios.join(' ')} · ราคา: {priceText(video.id, video.pricing)}
+              </FormControl.Caption>
+            )}
+          </FormControl>
+          <div className="scene-grid">
+            <FormControl>
+              <FormControl.Label>ความละเอียดเริ่มต้น</FormControl.Label>
+              <Select value={s.videoResolution} onChange={(e) => void set({ videoResolution: e.target.value })}>
+                {(video?.resolutions.length ? video.resolutions : ['480p', '720p', '1080p']).map((r) => (
+                  <Select.Option key={r} value={r}>
+                    {r}
+                    {r === '480p' ? ' (draft — แนะนำ)' : ''}
+                  </Select.Option>
+                ))}
+              </Select>
+              {video && !video.resolutions.includes(s.videoResolution) && (
+                <FormControl.Validation variant="error">โมเดลนี้ไม่รองรับ {s.videoResolution}</FormControl.Validation>
+              )}
+            </FormControl>
+            <div className="field">
+              <Text as="div" weight="semibold" size="small" className="field-label" id="audio-label">
+                สร้างเสียงด้วย
+              </Text>
+              <ToggleSwitch aria-labelledby="audio-label" size="small" checked={s.videoAudio} onClick={() => void set({ videoAudio: !s.videoAudio })} />
+            </div>
+          </div>
+          <Text size="small" className="muted">
+            ตามวิธีที่ล็อกไว้: เจน draft 480p ก่อน take ที่ผ่านคือตัวจริง แล้วค่อย upscale (ไม่เจนใหม่ที่ความละเอียดสูง)
+          </Text>
+        </div>
+      </section>
+    </>
+  )
+}
+
+// ---------------------------------------------------------------- ChatGPT
+function ChatTab({ data, onChange }: { data: SettingsResponse; onChange: () => void }) {
+  const s = data.settings
+  const [login, setLogin] = useState<LoginStatus | null>(null)
+  const [manual, setManual] = useState('')
+  const [models, setModels] = useState<{ id: string; name: string; available: boolean }[] | null>(null)
+  const [test, setTest] = useState<{ ok: boolean; text?: string; error?: string } | null>(null)
+  const [testing, setTesting] = useState(false)
+  const poll = useRef<ReturnType<typeof setInterval> | null>(null)
+  const signedIn = data.chat[s.chatProvider]?.signedIn
+
+  useEffect(() => {
+    setModels(null)
+    api2.chatModels(s.chatProvider).then(setModels).catch(() => setModels([]))
+  }, [s.chatProvider, signedIn])
+  // pick a model automatically after sign-in if none chosen
+  useEffect(() => {
+    if (signedIn && models?.length && !models.some((m) => m.id === s.chatModel)) {
+      const pick = models.find((m) => m.available) ?? models[0]
+      void api2.updateSettings({ chatModel: pick.id }).then(onChange)
+    }
+  }, [signedIn, models, s.chatModel, onChange])
+  useEffect(() => () => { if (poll.current) clearInterval(poll.current) }, [])
+
+  const begin = async () => {
+    setTest(null)
+    const st = await api2.startLogin(s.chatProvider)
+    setLogin(st)
+    if (st.authUrl) window.open(st.authUrl, '_blank', 'noopener')
+    if (poll.current) clearInterval(poll.current)
+    poll.current = setInterval(async () => {
+      const cur = await api2.loginStatus()
+      setLogin(cur)
+      if (!cur || cur.state === 'done' || cur.state === 'error') {
+        if (poll.current) clearInterval(poll.current)
+        onChange()
+      }
+    }, 1500)
+  }
+
+  return (
+    <>
+      <section className="box">
+        <div className="box-header">บัญชี ChatGPT สำหรับ AI ผู้ช่วยและปุ่ม "สร้าง prompt แนะนำ"</div>
+        <div className="box-body">
+          <FormControl>
+            <FormControl.Label>วิธีเข้าสู่ระบบ</FormControl.Label>
+            <Select value={s.chatProvider} onChange={(e) => void api2.updateSettings({ chatProvider: e.target.value as 'openai' }).then(onChange)}>
+              {data.chatProviders.map((p) => (
+                <Select.Option key={p.id} value={p.id}>
+                  {p.label}
+                </Select.Option>
+              ))}
+            </Select>
+            <FormControl.Caption>{data.chatProviders.find((p) => p.id === s.chatProvider)?.hint} · ต้องมีแพ็กเกจ ChatGPT Plus หรือ Pro · ใช้ส่วนตัวเท่านั้น</FormControl.Caption>
+          </FormControl>
+
+          <div className="row-between">
+            <div className="row-gap">
+              {signedIn ? (
+                <Label variant="success" size="large">
+                  <CheckCircleFillIcon /> เข้าสู่ระบบแล้ว
+                </Label>
+              ) : (
+                <Label size="large">ยังไม่ได้เข้าสู่ระบบ</Label>
+              )}
+              {signedIn && data.chat[s.chatProvider]?.expires && (
+                <Text size="small" className="muted">
+                  โทเค็นต่ออายุอัตโนมัติ
+                </Text>
+              )}
+            </div>
+            {signedIn ? (
+              <Button leadingVisual={SignOutIcon} onClick={async () => { await api2.logout(s.chatProvider); onChange() }}>
+                ออกจากระบบ
+              </Button>
+            ) : (
+              <Button variant="primary" leadingVisual={SignInIcon} onClick={() => void begin()} disabled={login?.state === 'waiting' || login?.state === 'exchanging'}>
+                เข้าสู่ระบบด้วย ChatGPT
+              </Button>
+            )}
+          </div>
+
+          {login && login.state !== 'done' && !signedIn && (
+            <div className="login-box">
+              {login.state === 'error' ? (
+                <Flash variant="danger">เข้าสู่ระบบไม่สำเร็จ: {login.error}</Flash>
+              ) : (
+                <>
+                  <Text as="p">
+                    {login.state === 'exchanging' ? <><Spinner size="small" /> {login.message ?? 'กำลังรับโทเค็น…'}</> : 'เปิดหน้าเข้าสู่ระบบของ OpenAI แล้ว — เข้าสู่ระบบให้เสร็จในแท็บนั้น หน้านี้จะอัปเดตเอง'}
+                  </Text>
+                  {login.authUrl && login.state === 'waiting' && (
+                    <div className="row-gap">
+                      <LinkButton href={login.authUrl} target="_blank" rel="noopener" variant="primary" size="small">
+                        เปิดหน้าเข้าสู่ระบบ OpenAI
+                      </LinkButton>
+                      <Text size="small" className="muted">ถ้าแท็บไม่เปิดเอง (บาง browser บล็อก popup) กดปุ่มนี้</Text>
+                    </div>
+                  )}
+                  <FormControl>
+                    <FormControl.Label>ถ้าเข้าสู่ระบบเสร็จแต่หน้านี้ไม่อัปเดต: วาง URL สุดท้ายของแท็บนั้น (ขึ้นต้นด้วย http://127.0.0.1:1455/auth/callback…)</FormControl.Label>
+                    <div className="row-gap">
+                      <TextInput className="grow" value={manual} onChange={(e) => setManual(e.target.value)} placeholder="http://127.0.0.1:1455/auth/callback?code=…" />
+                      <Button disabled={!manual.trim()} onClick={async () => { await api2.submitManual(manual); setManual('') }}>ส่ง</Button>
+                      <Button variant="invisible" onClick={async () => { await api2.cancelLogin(); setLogin(null) }}>ยกเลิก</Button>
+                    </div>
+                  </FormControl>
+                </>
+              )}
+            </div>
+          )}
+
+          <FormControl>
+            <FormControl.Label>โมเดลแชต</FormControl.Label>
+            {!models ? (
+              <Spinner size="small" />
+            ) : (
+              <Select value={s.chatModel} onChange={(e) => void api2.updateSettings({ chatModel: e.target.value }).then(onChange)}>
+                {!s.chatModel && <Select.Option value="">— เลือก —</Select.Option>}
+                {models.map((m) => (
+                  <Select.Option key={m.id} value={m.id}>
+                    {m.name}
+                  </Select.Option>
+                ))}
+              </Select>
+            )}
+            <FormControl.Caption>{signedIn ? 'รายชื่อโมเดลที่บัญชีนี้ใช้ได้' : 'เข้าสู่ระบบก่อนเพื่อดูโมเดลที่ใช้ได้จริง'}</FormControl.Caption>
+          </FormControl>
+
+          <div className="row-gap">
+            <Button leadingVisual={SyncIcon} disabled={!signedIn || testing} onClick={async () => { setTesting(true); setTest(await api2.testChat()); setTesting(false) }}>
+              {testing ? 'กำลังทดสอบ…' : 'ทดสอบการคุย'}
+            </Button>
+          </div>
+          {test && (test.ok ? <Flash variant="success">{test.text}</Flash> : <Flash variant="danger">{test.error}</Flash>)}
+        </div>
+      </section>
+    </>
+  )
+}

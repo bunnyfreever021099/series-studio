@@ -1,0 +1,256 @@
+import type { Asset, Episode, Scene, Series, SeriesSummary } from '../../shared/types.ts'
+import type { AssetKind } from '../../shared/fields.ts'
+
+async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method }
+  if (body instanceof FormData) init.body = body
+  else if (body !== undefined) {
+    init.body = JSON.stringify(body)
+    init.headers = { 'Content-Type': 'application/json' }
+  }
+  let r: Response
+  try {
+    r = await fetch(url, init)
+  } catch {
+    throw new Error('ติดต่อ server ของแอปไม่ได้ — ตรวจว่า npm run dev ยังเปิดอยู่')
+  }
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${r.status}`)
+  return data as T
+}
+
+export const api = {
+  listSeries: () => req<SeriesSummary[]>('GET', '/api/series'),
+  createSeries: (title: string) => req<Series>('POST', '/api/series', { title }),
+  getSeries: (id: string) => req<Series>('GET', `/api/series/${id}`),
+  updateSeries: (id: string, patch: Partial<Pick<Series, 'title' | 'cover' | 'data'>>) => req<Series>('PATCH', `/api/series/${id}`, patch),
+  deleteSeries: (id: string) => req<{ ok: boolean }>('DELETE', `/api/series/${id}`),
+
+  listAssets: (sid: string, kind: AssetKind) => req<Asset[]>('GET', `/api/series/${sid}/assets/${kind}`),
+  createAsset: (sid: string, kind: AssetKind, name: string) => req<Asset>('POST', `/api/series/${sid}/assets/${kind}`, { name }),
+  duplicateAsset: (id: string, name: string) => req<Asset>('POST', `/api/assets/${id}/duplicate`, { name }),
+  getAsset: (id: string) => req<Asset>('GET', `/api/assets/${id}`),
+  updateAsset: (id: string, patch: Partial<Pick<Asset, 'name' | 'data'>>) => req<Asset>('PATCH', `/api/assets/${id}`, patch),
+  deleteAsset: (id: string) => req<{ ok: boolean }>('DELETE', `/api/assets/${id}`),
+  uploadImages: (id: string, files: File[]) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return req<Asset>('POST', `/api/assets/${id}/images`, fd)
+  },
+  deleteImage: (id: string, path: string) => req<Asset>('DELETE', `/api/assets/${id}/images`, { path }),
+
+  listEpisodes: (sid: string) => req<Episode[]>('GET', `/api/series/${sid}/episodes`),
+  createEpisode: (sid: string, title: string) => req<Episode>('POST', `/api/series/${sid}/episodes`, { title }),
+  getEpisode: (id: string) => req<Episode>('GET', `/api/episodes/${id}`),
+  updateEpisode: (id: string, patch: Partial<Pick<Episode, 'title' | 'number' | 'data'>>) => req<Episode>('PATCH', `/api/episodes/${id}`, patch),
+  deleteEpisode: (id: string) => req<{ ok: boolean }>('DELETE', `/api/episodes/${id}`),
+
+  listScenes: (eid: string) => req<Scene[]>('GET', `/api/episodes/${eid}/scenes`),
+  createScene: (eid: string, title?: string) => req<Scene>('POST', `/api/episodes/${eid}/scenes`, { title }),
+  updateScene: (id: string, patch: Partial<Scene>) => req<Scene>('PATCH', `/api/scenes/${id}`, patch),
+  deleteScene: (id: string) => req<{ ok: boolean }>('DELETE', `/api/scenes/${id}`),
+  reorderScenes: (eid: string, ids: string[]) => req<Scene[]>('PUT', `/api/episodes/${eid}/scenes/order`, { ids }),
+}
+
+export const fileUrl = (path: string) => `/files/${path.split('/').map(encodeURIComponent).join('/')}`
+/** Small cached WebP for cards/grids; width is one of 160 | 320 | 640 | 1280. */
+export const thumbUrl = (path: string, width: 160 | 320 | 640 | 1280) => `/thumbs/${width}/${path.split('/').map(encodeURIComponent).join('/')}`
+/** src + 2x srcset for a thumbnail shown about `width` CSS px wide. */
+export const thumbProps = (path: string, width: 160 | 320 | 640) => ({
+  src: thumbUrl(path, width),
+  srcSet: `${thumbUrl(path, width)} 1x, ${thumbUrl(path, (width * 2) as 320 | 640 | 1280)} 2x`,
+  loading: 'lazy' as const,
+  decoding: 'async' as const,
+})
+
+// ---------- phase 2 ----------
+import type { RefItem, ValidationResult } from '../../shared/validate.ts'
+
+export interface SettingsResponse {
+  settings: {
+    provider: 'openrouter'
+    imageModel: string
+    videoModel: string
+    videoResolution: string
+    videoAudio: boolean
+    chatProvider: 'openai' | 'openai-codex'
+    chatModel: string
+    imageQuality: string
+    imageResolution: string
+    mockGeneration: boolean
+  }
+  imageModels: { id: string; label: string }[]
+  videoModels: { id: string; label: string }[]
+  chatProviders: { id: 'openai' | 'openai-codex'; label: string; hint: string }[]
+  openrouterKey: string | null
+  chat: Record<string, { signedIn: boolean; expires?: number }>
+}
+export interface Catalog {
+  video: { id: string; label: string; found: boolean; resolutions: string[]; aspectRatios: string[]; durations: number[]; audio: boolean; pricing: Record<string, string> }[]
+  image: { id: string; label: string; found: boolean; pricing: Record<string, string> }[]
+  fetchedAt: string
+}
+export interface LoginStatus { provider: string; state: 'waiting' | 'exchanging' | 'done' | 'error'; authUrl?: string; message?: string; error?: string }
+export interface KnowledgeFile { name: string; title: string; usedBy: string[]; sources: string[]; size: number; updatedAt: string | null }
+export interface SourceCheck { source: string; livePath: string; usedBy: string[]; status: 'same' | 'changed' | 'missing'; diff: string }
+export interface AssetSuggestion { fields: Record<string, unknown>; prompt: string; landmarks?: string[]; notes?: string }
+export interface SceneSuggestion { storyboardPrompt: string; videoPrompt: string; panels: number; refs: RefItem[]; validation: ValidationResult; notes?: string }
+
+export const api2 = {
+  settings: () => req<SettingsResponse>('GET', '/api/settings'),
+  updateSettings: (p: Partial<SettingsResponse['settings']>) => req<SettingsResponse['settings']>('PATCH', '/api/settings', p),
+  setOpenRouterKey: (key: string | null) => req<{ openrouterKey: string | null }>('PUT', '/api/settings/openrouter-key', { key }),
+  testOpenRouterKey: () =>
+    req<{ ok: boolean; error?: string; label?: string; usage?: number; limit?: number | null; limitRemaining?: number | null }>('POST', '/api/settings/openrouter-key/test'),
+  catalog: () => req<Catalog>('GET', '/api/catalog'),
+
+  startLogin: (provider: string) => req<LoginStatus>('POST', `/api/chat-auth/${provider}/login`),
+  loginStatus: () => req<LoginStatus | null>('GET', '/api/chat-auth/login'),
+  submitManual: (input: string) => req<{ ok: boolean }>('POST', '/api/chat-auth/login/manual', { input }),
+  cancelLogin: () => req<{ ok: boolean }>('DELETE', '/api/chat-auth/login'),
+  logout: (provider: string) => req<SettingsResponse['chat']>('POST', `/api/chat-auth/${provider}/logout`),
+  chatModels: (provider: string) => req<{ id: string; name: string; available: boolean }[]>('GET', `/api/chat-auth/${provider}/models`),
+  testChat: () => req<{ ok: boolean; text?: string; error?: string }>('POST', '/api/chat-auth/test'),
+
+  knowledge: () => req<KnowledgeFile[]>('GET', '/api/knowledge'),
+  readKnowledge: (name: string) => req<{ name: string; content: string; history: number }>('GET', `/api/knowledge/${encodeURIComponent(name)}`),
+  writeKnowledge: (name: string, content: string) => req<KnowledgeFile>('PUT', `/api/knowledge/${encodeURIComponent(name)}`, { content }),
+  knowledgeHistory: (name: string) => req<{ version: string; content: string }[]>('GET', `/api/knowledge/${encodeURIComponent(name)}/history`),
+  checkSources: () => req<SourceCheck[]>('GET', '/api/knowledge/sources/check'),
+  acceptSource: (source: string) => req<SourceCheck>('POST', `/api/knowledge/sources/${encodeURIComponent(source)}/accept`),
+
+  suggestAsset: (id: string, note?: string, mode: 'follow' | 'fresh' = 'follow') => req<AssetSuggestion>('POST', `/api/assets/${id}/suggest`, { note, mode }),
+  suggestScene: (id: string, note?: string) => req<SceneSuggestion>('POST', `/api/scenes/${id}/suggest`, { note }),
+}
+
+// ---------- phase 3: image generation ----------
+export interface ImagePlan {
+  targetKind: 'asset' | 'scene'
+  targetId: string
+  seriesId: string
+  purpose: 'sheet' | 'storyboard'
+  title: string
+  model: string
+  modelLabel: string
+  prompt: string
+  aspect: string
+  quality?: string
+  resolution?: string
+  refs: { path: string; name: string }[]
+  droppedRefs: number
+  warnings?: string[]
+  estimate: { usd: number | null; basis: string }
+  mock: boolean
+  hasKey: boolean
+  problems: string[]
+}
+export interface Generation {
+  id: string
+  status: 'running' | 'done' | 'error'
+  model: string
+  mock: boolean
+  estimate: number | null
+  cost: number | null
+  error: string | null
+  output: string | null
+  purpose: string
+  media: 'image' | 'video'
+  targetKind: string
+  targetId: string
+  createdAt: string
+  finishedAt: string | null
+}
+export interface VersionRef { path: string; name: string; addedAt: string; genId?: string; model?: string; cost?: number | null; mock?: boolean }
+
+export const api3 = {
+  planImage: (kind: 'asset' | 'scene', id: string) => req<ImagePlan>('GET', `/api/generate/image/${kind}/${id}/plan`),
+  startImage: (kind: 'asset' | 'scene', id: string, prompt: string) =>
+    req<Generation>('POST', `/api/generate/image/${kind}/${id}`, { prompt, confirm: true }),
+  generation: (id: string) => req<Generation>('GET', `/api/generations/${id}`),
+  setActive: (kind: 'asset' | 'scene', id: string, path: string) => req<unknown>('PUT', `/api/generate/image/${kind}/${id}/active`, { path }),
+  deleteVersion: (kind: 'asset' | 'scene', id: string, path: string) => req<{ data: Record<string, unknown> }>('DELETE', `/api/generate/image/${kind}/${id}/version`, { path }),
+  seriesGenerations: (sid: string) => req<{ items: Generation[]; spend: { count: number; usd: number } }>('GET', `/api/series/${sid}/generations`),
+}
+
+// ---------- phase 4: video ----------
+export interface VideoPlan {
+  sceneId: string
+  seriesId: string
+  title: string
+  model: string
+  resolution: string
+  aspect: string
+  duration: number
+  audio: boolean
+  prompt: string
+  refs: (RefItem & { path: string | null })[]
+  validation: ValidationResult
+  estimate: { usd: number; basis: string }
+  mock: boolean
+  hasKey: boolean
+  problems: string[]
+  running: string | null
+}
+export interface TakeRef extends VersionRef { params?: Record<string, unknown> }
+
+export const api4 = {
+  planVideo: (sceneId: string) => req<VideoPlan>('GET', `/api/generate/video/${sceneId}/plan`),
+  startVideo: (sceneId: string, prompt: string, usd: number) =>
+    req<Generation>('POST', `/api/generate/video/${sceneId}`, { prompt, usd, confirm: true }),
+  sceneGenerations: (sceneId: string) => req<(Generation & { params: Record<string, unknown> })[]>('GET', `/api/scenes/${sceneId}/generations`),
+  setActiveTake: (sceneId: string, path: string) => req<unknown>('PUT', `/api/scenes/${sceneId}/active-take`, { path }),
+}
+
+// ---------- phase 5: AI assistant ----------
+export interface Proposal {
+  id: string
+  tool: string
+  args: Record<string, unknown>
+  summary: string
+  before: Record<string, unknown> | null
+  status: 'pending' | 'approved' | 'rejected' | 'failed'
+  result: string | null
+  createdAt: string
+}
+export type ChatItem = { type: 'user' | 'assistant'; text: string } | { type: 'proposal'; proposal: Proposal }
+export type ChatEvent =
+  | { type: 'text'; delta: string }
+  | { type: 'tool'; name: string }
+  | { type: 'proposal'; proposal: Proposal }
+  | { type: 'error'; message: string }
+  | { type: 'done' }
+
+export const api5 = {
+  history: (sid: string) => req<ChatItem[]>('GET', `/api/series/${sid}/chat`),
+  clear: (sid: string) => req<{ ok: boolean }>('DELETE', `/api/series/${sid}/chat`),
+  stop: (sid: string) => req<{ ok: boolean }>('POST', `/api/series/${sid}/chat/stop`),
+  decide: (id: string, approve: boolean) => req<Proposal>('POST', `/api/proposals/${id}/${approve ? 'approve' : 'reject'}`),
+  /** POST and read the SSE stream. */
+  async send(sid: string, text: string, page: string, onEvent: (e: ChatEvent) => void) {
+    const r = await fetch(`/api/series/${sid}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, page }) })
+    if (!r.ok || !r.body) {
+      const j = await r.json().catch(() => ({}))
+      onEvent({ type: 'error', message: (j as { error?: string }).error ?? `HTTP ${r.status}` })
+      return
+    }
+    const reader = r.body.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let i
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i)
+        buf = buf.slice(i + 2)
+        const data = block.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trimStart()).join('\n')
+        if (data) onEvent(JSON.parse(data) as ChatEvent)
+      }
+    }
+  },
+}
+
+/** Pages listen to this to reload after the assistant's proposals are approved. */
+export const DATA_CHANGED = 'series-data-changed'
+export const notifyDataChanged = () => window.dispatchEvent(new Event(DATA_CHANGED))

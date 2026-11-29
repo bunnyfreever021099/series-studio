@@ -1,0 +1,331 @@
+// Image generation through OpenRouter's Image API (POST /api/v1/images).
+// Every call is a "generation" row: estimate first, the user confirms in the web app, then it runs.
+import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { join, relative, extname, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import * as D from './db.ts'
+import { secrets } from './secrets.ts'
+import { getSettings } from './settings.ts'
+import { placeholderPng } from './png.ts'
+import type { ImageRef } from '../shared/types.ts'
+import { mainImage } from '../shared/mainImage.ts'
+
+// Capabilities and prices read from GET /api/v1/images/models/<id>/endpoints (2026-11-29).
+export const IMAGE_CAPS: Record<string, {
+  maxRefs: number
+  quality?: string[]
+  resolution?: string[]
+  aspects: string[]
+  price: (o: { resolution?: string; refs: number }) => number | null // null = token priced
+  priceNote: string
+}> = {
+  'bytedance-seed/seedream-5-5': {
+    maxRefs: 10,
+    resolution: ['1K', '1.5K', '2K'],
+    aspects: ['1:1', '1:2', '2:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'],
+    price: ({ refs }) => 0.02 + 0.008 * refs, // 2K billed $0.02 in a real run 2026-11-29; the $0.035 tier is not one of these resolutions
+    priceNote: '$0.02 ต่อภาพ (2K วัดจริง 29 พ.ย.) + $0.008 ต่อภาพอ้างอิง',
+  },
+  'openai/gpt-image-2.6-sunburst': {
+    maxRefs: 16,
+    quality: ['low', 'medium', 'high', 'xhigh', 'max'],
+    aspects: ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16', '21:9', '4:5', '5:4', '2:1', '1:2'],
+    price: () => null,
+    priceNote: 'คิดตาม token: ภาพที่สร้าง $30/ล้าน token, ภาพอ้างอิง $8/ล้าน token — ราคาขึ้นกับคุณภาพและขนาด',
+  },
+}
+
+db()
+function db() {
+  D.db.exec(`CREATE TABLE IF NOT EXISTS generations (
+    id TEXT PRIMARY KEY, series_id TEXT NOT NULL, target_kind TEXT NOT NULL, target_id TEXT NOT NULL,
+    purpose TEXT NOT NULL, media TEXT NOT NULL, model TEXT NOT NULL, params TEXT NOT NULL DEFAULT '{}',
+    prompt TEXT NOT NULL, refs TEXT NOT NULL DEFAULT '[]', mock INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL, estimate REAL, cost REAL, error TEXT, output TEXT,
+    created_at TEXT NOT NULL, finished_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS idx_gen_series ON generations(series_id, created_at);`)
+}
+
+export interface Generation {
+  id: string
+  seriesId: string
+  targetKind: 'asset' | 'scene'
+  targetId: string
+  purpose: 'sheet' | 'storyboard' | 'video'
+  media: 'image' | 'video'
+  model: string
+  params: Record<string, unknown>
+  prompt: string
+  refs: string[]
+  mock: boolean
+  status: 'running' | 'done' | 'error'
+  estimate: number | null
+  cost: number | null
+  error: string | null
+  output: string | null
+  createdAt: string
+  finishedAt: string | null
+}
+type Row = Record<string, unknown>
+const toGen = (r: Row): Generation => ({
+  id: String(r.id), seriesId: String(r.series_id), targetKind: r.target_kind as Generation['targetKind'],
+  targetId: String(r.target_id), purpose: r.purpose as Generation['purpose'], media: r.media as Generation['media'],
+  model: String(r.model), params: JSON.parse(String(r.params)), prompt: String(r.prompt), refs: JSON.parse(String(r.refs)),
+  mock: !!r.mock, status: r.status as Generation['status'], estimate: (r.estimate as number) ?? null, cost: (r.cost as number) ?? null,
+  error: (r.error as string) ?? null, output: (r.output as string) ?? null, createdAt: String(r.created_at), finishedAt: (r.finished_at as string) ?? null,
+})
+export const getGeneration = (id: string) => {
+  const r = D.db.prepare('SELECT * FROM generations WHERE id=?').get(id) as Row | undefined
+  return r ? toGen(r) : null
+}
+export function listGenerations(seriesId: string) {
+  return (D.db.prepare('SELECT * FROM generations WHERE series_id=? ORDER BY created_at DESC').all(seriesId) as Row[]).map(toGen)
+}
+export function spendSummary(seriesId: string) {
+  const r = D.db.prepare(`SELECT COUNT(*) n, COALESCE(SUM(cost),0) usd FROM generations WHERE series_id=? AND mock=0 AND status='done'`).get(seriesId) as Row
+  return { count: Number(r.n), usd: Number(r.usd) }
+}
+
+/** Last real cost for the same model + quality/resolution — used as the estimate for token-priced models. */
+function lastActual(model: string, key: string) {
+  const rows = D.db.prepare(`SELECT params, cost FROM generations WHERE model=? AND mock=0 AND status='done' AND cost IS NOT NULL ORDER BY created_at DESC LIMIT 20`).all(model) as Row[]
+  for (const r of rows) {
+    const p = JSON.parse(String(r.params)) as Record<string, unknown>
+    if (String(p.quality ?? p.resolution ?? '') === key) return Number(r.cost)
+  }
+  return null
+}
+
+// ---------- what to generate for a target ----------
+export interface ImagePlan {
+  targetKind: 'asset' | 'scene'
+  targetId: string
+  seriesId: string
+  purpose: 'sheet' | 'storyboard'
+  title: string
+  model: string
+  modelLabel: string
+  prompt: string
+  aspect: string
+  quality?: string
+  resolution?: string
+  refs: { path: string; name: string }[]
+  droppedRefs: number
+  /** non-blocking notes, e.g. scene assets with no main image */
+  warnings: string[]
+  estimate: { usd: number | null; basis: string }
+  mock: boolean
+  hasKey: boolean
+  problems: string[]
+}
+
+export function planImage(targetKind: 'asset' | 'scene', targetId: string): ImagePlan {
+  const s = getSettings()
+  const caps = IMAGE_CAPS[s.imageModel]
+  if (!caps) throw new Error('โมเดลภาพไม่รองรับ')
+  const problems: string[] = []
+  const warnings: string[] = []
+  let seriesId: string, prompt: string, title: string, purpose: ImagePlan['purpose'], refs: { path: string; name: string }[]
+  let aspect = '16:9'
+
+  if (targetKind === 'asset') {
+    const a = D.getAsset(targetId)
+    if (!a) throw new Error('ไม่พบข้อมูล')
+    seriesId = a.seriesId
+    purpose = 'sheet'
+    title = `${a.kind === 'characters' ? 'sheet ตัวละคร' : a.kind === 'locations' ? 'location sheet' : 'sheet พร็อพ'} · ${a.name}`
+    prompt = String(a.data.sheetPrompt ?? '').trim()
+    refs = a.images.map((i) => ({ path: i.path, name: i.name })) // user-uploaded reference photos
+  } else {
+    const sc = D.getScene(targetId)
+    if (!sc) throw new Error('ไม่พบซีน')
+    const ep = D.getEpisode(sc.episodeId)!
+    seriesId = ep.seriesId
+    purpose = 'storyboard'
+    title = `storyboard · ${sc.title}`
+    prompt = String(sc.data.storyboardPrompt ?? '').trim()
+    aspect = String(D.getSeries(seriesId)?.data.aspect ?? '16:9')
+    // attach each scene asset's main image (uploaded or generated) so the line art matches the real look
+    const scAssets = [
+      ...sc.characterIds.map((id) => D.getAsset(id)),
+      ...(sc.locationId ? [D.getAsset(sc.locationId)] : []),
+      ...sc.propIds.map((id) => D.getAsset(id)),
+    ].filter((a): a is NonNullable<typeof a> => !!a)
+    refs = []
+    const legend: string[] = []
+    const KIND = { characters: 'character', locations: 'location', props: 'prop' } as const
+    for (const a of scAssets) {
+      const m = mainImage(a)
+      if (!m) {
+        warnings.push(`${a.name} ยังไม่มีภาพหลัก — จะวาดจากคำบรรยายอย่างเดียว`)
+        continue
+      }
+      refs.push({ path: m.path, name: a.name })
+      legend.push(`Image ${refs.length}: ${KIND[a.kind]} "${a.name}"`)
+    }
+    legend.length = Math.min(legend.length, caps.maxRefs) // the rest is dropped below and reported as droppedRefs
+    if (prompt && legend.length)
+      prompt = [
+        'Reference images (use them only for each subject\'s shapes, proportions, hairstyle, outfit and layout; still draw everything as clean black line art with no colour and no shading):',
+        ...legend,
+        '',
+        prompt,
+      ].join('\n')
+    // panels carry the clip aspect; the sheet itself is a grid, keep it landscape unless the clip is vertical
+    aspect = aspect === '9:16' ? '9:16' : '16:9'
+  }
+  if (!prompt) problems.push('ยังไม่มี prompt — กด "สร้าง prompt แนะนำ" หรือพิมพ์เองก่อน')
+  if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
+  const usable = refs.slice(0, caps.maxRefs)
+  const droppedRefs = refs.length - usable.length
+  const hasKey = !!secrets.getOpenRouterKey()
+  if (!hasKey && !s.mockGeneration) problems.push('ยังไม่ได้ใส่ OpenRouter API key (หน้าตั้งค่า)')
+
+  const quality = caps.quality ? s.imageQuality : undefined
+  const resolution = caps.resolution ? s.imageResolution : undefined
+  let usd = caps.price({ resolution, refs: usable.length })
+  let basis = caps.priceNote
+  if (usd === null) {
+    usd = lastActual(s.imageModel, String(quality ?? ''))
+    basis = usd !== null ? `ราคาจริงครั้งล่าสุดของโมเดลนี้ที่คุณภาพ ${quality}` : `${caps.priceNote} — ยังไม่มีราคาจริงที่คุณภาพ ${quality} (จะบันทึกหลังเจนครั้งแรก)`
+  }
+  return {
+    targetKind, targetId, seriesId, purpose, title, model: s.imageModel,
+    modelLabel: s.imageModel, prompt, aspect, quality, resolution, refs: usable, droppedRefs,
+    estimate: { usd, basis }, mock: s.mockGeneration, hasKey, problems, warnings,
+  }
+}
+
+// ---------- run ----------
+const DIMS: Record<string, [number, number]> = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1024, 1024] }
+
+export function startImage(targetKind: 'asset' | 'scene', targetId: string, confirmedPrompt: string): Generation {
+  const plan = planImage(targetKind, targetId)
+  if (plan.problems.length) throw new Error(plan.problems.join(' · '))
+  if (confirmedPrompt.trim() !== plan.prompt) throw new Error('prompt เปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
+  const id = randomUUID()
+  const params: Record<string, unknown> = { aspect: plan.aspect }
+  if (plan.quality) params.quality = plan.quality
+  if (plan.resolution) params.resolution = plan.resolution
+  D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    id, plan.seriesId, targetKind, targetId, plan.purpose, 'image', plan.model, JSON.stringify(params), plan.prompt,
+    JSON.stringify(plan.refs.map((r) => r.path)), plan.mock ? 1 : 0, 'running', plan.estimate.usd, new Date().toISOString(),
+  )
+  void run(id, plan).catch((e: Error) => finish(id, { status: 'error', error: e.message }))
+  return getGeneration(id)!
+}
+
+export function finish(id: string, p: { status: 'done' | 'error'; cost?: number | null; error?: string; output?: string }) {
+  D.db.prepare('UPDATE generations SET status=?, cost=?, error=?, output=?, finished_at=? WHERE id=?').run(
+    p.status, p.cost ?? null, p.error ?? null, p.output ?? null, new Date().toISOString(), id,
+  )
+}
+
+export function dataUrl(path: string) {
+  const abs = resolve(D.DATA_DIR, path)
+  if (!abs.startsWith(resolve(D.DATA_DIR)) || !existsSync(abs)) throw new Error(`ไม่พบไฟล์อ้างอิง ${path}`)
+  const ext = extname(abs).slice(1).toLowerCase()
+  const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`
+  return `data:${mime};base64,${readFileSync(abs).toString('base64')}`
+}
+
+async function run(id: string, plan: ImagePlan) {
+  let bytes: Buffer
+  let ext = 'png'
+  let cost: number | null = 0
+  if (plan.mock) {
+    await new Promise((r) => setTimeout(r, 1500))
+    const [w, h] = DIMS[plan.aspect] ?? [1280, 720]
+    bytes = placeholderPng(w, h)
+  } else {
+    const body: Record<string, unknown> = {
+      model: plan.model,
+      prompt: plan.prompt,
+      aspect_ratio: plan.aspect,
+      n: 1,
+      response_format: 'b64_json',
+    }
+    if (plan.quality) body.quality = plan.quality
+    if (plan.resolution) body.resolution = plan.resolution
+    body.output_format = 'png'
+    if (plan.refs.length) body.input_references = plan.refs.map((r) => ({ type: 'image_url', image_url: { url: dataUrl(r.path) } }))
+    const r = await fetch('https://openrouter.ai/api/v1/images', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secrets.getOpenRouterKey()}`, 'Content-Type': 'application/json', 'X-Title': 'Series Studio' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10 * 60_000),
+    })
+    const json = (await r.json().catch(() => ({}))) as {
+      data?: { b64_json?: string; url?: string; media_type?: string }[]
+      usage?: { cost?: number }
+      error?: { message?: string }
+    }
+    if (!r.ok) throw new Error(`OpenRouter ${r.status}: ${json.error?.message ?? 'ผิดพลาด'}`)
+    const img = json.data?.[0]
+    if (!img) throw new Error('OpenRouter ไม่ได้ส่งภาพกลับมา')
+    if (img.b64_json) bytes = Buffer.from(img.b64_json, 'base64')
+    else if (img.url) bytes = Buffer.from(await (await fetch(img.url)).arrayBuffer())
+    else throw new Error('ไม่มีข้อมูลภาพในผลลัพธ์')
+    ext = img.media_type?.split('/')[1]?.replace('jpeg', 'jpg') ?? 'png'
+    cost = typeof json.usage?.cost === 'number' ? json.usage.cost : null
+  }
+
+  // save + attach as a new version
+  const dir =
+    plan.targetKind === 'asset'
+      ? join(D.DATA_DIR, 'series', plan.seriesId, D.getAsset(plan.targetId)!.kind, plan.targetId)
+      : join(D.DATA_DIR, 'series', plan.seriesId, 'scenes', plan.targetId)
+  mkdirSync(dir, { recursive: true })
+  const listKey = plan.purpose === 'sheet' ? 'sheets' : 'storyboards'
+  const activeKey = plan.purpose === 'sheet' ? 'activeSheet' : 'activeStoryboard'
+  const target = plan.targetKind === 'asset' ? D.getAsset(plan.targetId) : D.getScene(plan.targetId)
+  if (!target) throw new Error('ข้อมูลถูกลบระหว่างเจน')
+  const versions = ((target.data[listKey] as ImageRef[] | undefined) ?? []).slice()
+  const file = join(dir, `${plan.purpose}_v${versions.length + 1}${plan.mock ? '_mock' : ''}.${ext}`)
+  writeFileSync(file, bytes)
+  const ref: ImageRef & { genId: string; model: string; cost: number | null; mock: boolean } = {
+    path: relative(D.DATA_DIR, file),
+    name: `v${versions.length + 1}`,
+    addedAt: new Date().toISOString(),
+    genId: id,
+    model: plan.model,
+    cost,
+    mock: plan.mock,
+  }
+  versions.push(ref)
+  const data = { [listKey]: versions, [activeKey]: ref.path }
+  if (plan.targetKind === 'asset') D.updateAsset(plan.targetId, { data })
+  else D.updateScene(plan.targetId, { data })
+  finish(id, { status: 'done', cost, output: ref.path })
+}
+
+/** Delete one generated version (file + list entry). If it was the pick, the pick falls back to the default. */
+export function deleteVersion(targetKind: 'asset' | 'scene', targetId: string, path: string) {
+  const target = targetKind === 'asset' ? D.getAsset(targetId) : D.getScene(targetId)
+  if (!target) throw new Error('ไม่พบข้อมูล')
+  const listKey = targetKind === 'asset' ? 'sheets' : 'storyboards'
+  const activeKey = targetKind === 'asset' ? 'activeSheet' : 'activeStoryboard'
+  const versions = (target.data[listKey] as ImageRef[] | undefined) ?? []
+  if (!versions.some((v) => v.path === path)) throw new Error('ไม่พบภาพนี้')
+  const left = versions.filter((v) => v.path !== path)
+  const data: Record<string, unknown> = { [listKey]: left }
+  if (target.data[activeKey] === path) data[activeKey] = targetKind === 'scene' ? (left[left.length - 1]?.path ?? null) : null
+  const abs = resolve(D.DATA_DIR, path)
+  if (abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
+  return targetKind === 'asset' ? D.updateAsset(targetId, { data }) : D.updateScene(targetId, { data })
+}
+
+/** Pick which version is used (later attached to the video). */
+export function setActive(targetKind: 'asset' | 'scene', targetId: string, path: string) {
+  if (targetKind === 'asset') {
+    const a = D.getAsset(targetId)
+    // main image: any generated sheet or any uploaded reference image
+    if (!a || !(((a.data.sheets as ImageRef[] | undefined) ?? []).some((v) => v.path === path) || a.images.some((v) => v.path === path))) throw new Error('ไม่พบภาพนี้')
+    return D.updateAsset(targetId, { data: { activeSheet: path } })
+  }
+  const s = D.getScene(targetId)
+  if (!s || !((s.data.storyboards as ImageRef[] | undefined) ?? []).some((v) => v.path === path)) throw new Error('ไม่พบเวอร์ชันนี้')
+  return D.updateScene(targetId, { data: { activeStoryboard: path } })
+}

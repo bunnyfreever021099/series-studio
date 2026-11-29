@@ -1,0 +1,640 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import {
+  Button, Checkbox, Flash, FormControl, Heading, Label, SegmentedControl, Select, Spinner, Text, TextInput, Textarea, UnderlineNav,
+} from '@primer/react'
+import {
+  ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
+  ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon,
+} from '@primer/octicons-react'
+import { useSeries } from './SeriesLayout.tsx'
+import { SaveIndicator } from '../components/inputs.tsx'
+import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
+import { api4, thumbProps, type TakeRef, DATA_CHANGED } from '../api.ts'
+import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
+import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
+import { api2, api3, type VersionRef } from '../api.ts'
+
+// the video model in Settings decides the prompt format and checker (read when a scene editor opens)
+function useVideoModel() {
+  const [m, setM] = useState('')
+  useEffect(() => {
+    let alive = true
+    api2.settings().then((r) => alive && setM(r.settings.videoModel)).catch(() => undefined)
+    return () => { alive = false }
+  }, [])
+  return m
+}
+import { SuggestSceneDialog, PromptBox, ValidationView, RefList } from '../components/suggest.tsx'
+import { sceneRefs, validateForModel, GEMINI_OMNI } from '../../../shared/validate.ts'
+import { api } from '../api.ts'
+import { useAutosave, useLoad } from '../hooks.ts'
+import { useSortable } from '../components/sortable.ts'
+import { mainImage } from '../../../shared/mainImage.ts'
+import type { Asset, Data, Episode, Scene } from '../../../shared/types.ts'
+
+export interface Pools {
+  characters: Asset[]
+  locations: Asset[]
+  props: Asset[]
+}
+
+type View = 'list' | 'grid'
+const readView = (): View => {
+  try { return localStorage.getItem('ss.sceneView') === 'grid' ? 'grid' : 'list' } catch { return 'list' }
+}
+const sceneThumb = (sc: Scene) =>
+  (sc.data.activeStoryboard as string | undefined) ?? ((sc.data.storyboards as VersionRef[] | undefined) ?? []).at(-1)?.path
+
+/** Small main-image thumbnail for picker chips (placeholder icon when the asset has none). */
+function ChipThumb({ a }: { a: Asset }) {
+  const m = mainImage(a)
+  return <span className="chip-thumb">{m ? <img {...thumbProps(m.path, 160)} alt="" /> : <ImageIcon size={14} />}</span>
+}
+
+const fmtTime = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+
+export default function EpisodePage() {
+  const { eid = '' } = useParams()
+  const { series, reloadEpisodes } = useSeries()
+  const nav = useNavigate()
+  const { data: ep, setData: setEp, error, reload: reloadEp } = useLoad(() => api.getEpisode(eid), [eid])
+  const { data: scenes, setData: setScenes, reload: reloadScenes, error: scenesError } = useLoad(() => api.listScenes(eid), [eid])
+  const [poolsKey, setPoolsKey] = useState(0)
+  const { data: pools, error: poolsError } = useLoad<Pools>(
+    async () => {
+      const [characters, locations, props] = await Promise.all([
+        api.listAssets(series.id, 'characters'), api.listAssets(series.id, 'locations'), api.listAssets(series.id, 'props'),
+      ])
+      return { characters, locations, props }
+    },
+    [series.id, eid, poolsKey],
+  )
+  const [open, setOpen] = useState<string | null>(null)
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab') === 'details' ? 'details' : 'scenes'
+  const setTab = (t: 'details' | 'scenes') => setParams(t === 'scenes' ? {} : { tab: t }, { replace: true })
+  const [view, setViewState] = useState<View>(readView)
+  const setView = (v: View) => {
+    setViewState(v)
+    try { localStorage.setItem('ss.sceneView', v) } catch { /* per-browser preference only */ }
+  }
+  const sortable = useSortable(scenes?.map((x) => x.id) ?? [], (ids) => {
+    if (!scenes) return
+    setScenes(ids.map((id) => scenes.find((x) => x.id === id)!)) // show the new order at once
+    api.reorderScenes(eid, ids).then(setScenes).catch(() => void reloadScenes())
+  })
+  useEffect(() => {
+    const h = () => {
+      void reloadEp()
+      void reloadScenes()
+      setPoolsKey((n) => n + 1)
+    }
+    window.addEventListener(DATA_CHANGED, h)
+    return () => window.removeEventListener(DATA_CHANGED, h)
+  }, [reloadEp, reloadScenes])
+  const [delEp, setDelEp] = useState(false)
+  const epSave = useAutosave<{ title?: string; data?: Data }>(async (p) => {
+    await api.updateEpisode(eid, p)
+    if (p.title !== undefined) await reloadEpisodes()
+  })
+
+  const loadError = error ?? scenesError ?? poolsError
+  if (loadError)
+    return (
+      <LoadError
+        message={loadError}
+        onRetry={() => {
+          void reloadEp()
+          void reloadScenes()
+          setPoolsKey((n) => n + 1)
+        }}
+      />
+    )
+  if (!ep || !scenes || !pools) return <Spinner />
+
+  const total = scenes.reduce((n, s) => n + s.duration, 0)
+  const patchEp = (p: { title?: string; data?: Data }) => {
+    setEp({ ...ep, title: p.title ?? ep.title, data: { ...ep.data, ...p.data } } as Episode)
+    epSave.queue(p)
+  }
+  const addScene = async () => {
+    const s = await api.createScene(eid, `ซีน ${scenes.length + 1}`)
+    setScenes([...scenes, s])
+    setOpen(s.id)
+  }
+
+  const ordered = sortable.order.map((id) => scenes.find((x) => x.id === id)).filter(Boolean) as Scene[]
+
+  return (
+    <div className="page">
+      <div className="page-head ep-head">
+        <div className="row-gap">
+          <Label size="large" variant="accent">EP{String(ep.number).padStart(2, '0')}</Label>
+          <Heading as="h1" variant="medium">
+            {ep.title}
+          </Heading>
+        </div>
+        <SaveIndicator state={epSave.state} />
+      </div>
+
+      <UnderlineNav aria-label="ส่วนของตอน" className="ep-tabs">
+        <UnderlineNav.Item href="?" aria-current={tab === 'scenes' ? 'page' : undefined} icon={VideoIcon} counter={scenes.length}
+          onSelect={(e) => { e.preventDefault(); setTab('scenes') }}>
+          ซีน
+        </UnderlineNav.Item>
+        <UnderlineNav.Item href="?tab=details" aria-current={tab === 'details' ? 'page' : undefined} icon={FileIcon}
+          onSelect={(e) => { e.preventDefault(); setTab('details') }}>
+          รายละเอียดตอน
+        </UnderlineNav.Item>
+      </UnderlineNav>
+
+      {tab === 'details' && (
+        <>
+          <section className="box">
+            <div className="box-body">
+              <FormControl>
+                <FormControl.Label>ชื่อตอน</FormControl.Label>
+                <TextInput block value={ep.title} onChange={(e) => patchEp({ title: e.target.value })} />
+              </FormControl>
+              <FormControl>
+                <FormControl.Label>เรื่องย่อตอน</FormControl.Label>
+                <Textarea block rows={8} resize="vertical" value={String(ep.data.synopsis ?? '')} onChange={(e) => patchEp({ data: { synopsis: e.target.value } })} />
+              </FormControl>
+            </div>
+          </section>
+          <section className="box danger-zone">
+            <div className="box-body row-between">
+              <span>ลบตอนนี้พร้อมทุกซีน</span>
+              <Button variant="danger" leadingVisual={TrashIcon} onClick={() => setDelEp(true)}>
+                ลบตอน
+              </Button>
+            </div>
+          </section>
+        </>
+      )}
+
+      {tab === 'scenes' && (
+        <>
+          <div className="scene-toolbar">
+            <Text className="muted">
+              {scenes.length} ซีน · รวม {fmtTime(total)}
+              {scenes.length > 1 && <span className="hint"> · ลากเพื่อสลับลำดับ</span>}
+            </Text>
+            <span className="spacer" />
+            <SegmentedControl aria-label="มุมมองซีน" size="small" onChange={(i) => setView(i === 0 ? 'list' : 'grid')}>
+              <SegmentedControl.IconButton icon={ListUnorderedIcon} aria-label="แบบรายการ" selected={view === 'list'} />
+              <SegmentedControl.IconButton icon={AppsIcon} aria-label="แบบตาราง" selected={view === 'grid'} />
+            </SegmentedControl>
+            <Button leadingVisual={PlusIcon} onClick={addScene}>
+              เพิ่มซีน
+            </Button>
+          </div>
+
+          {scenes.length === 0 && (
+            <div className="blank">
+              <Text className="muted">ยังไม่มีซีนในตอนนี้</Text>
+              <Button variant="primary" leadingVisual={PlusIcon} onClick={addScene}>
+                เพิ่มซีนแรก
+              </Button>
+            </div>
+          )}
+
+          {view === 'list' ? (
+            <div className="scene-list">
+              {ordered.map((s, i) => (
+                <SceneCard
+                  key={s.id}
+                  scene={s}
+                  index={i}
+                  pools={pools}
+                  open={open === s.id}
+                  dragging={sortable.dragId === s.id}
+                  sortHandlers={sortable.handlers(s.id)}
+                  onKeyMove={(e) => sortable.keyMove(s.id, e)}
+                  onToggle={() => setOpen(open === s.id ? null : s.id)}
+                  onChange={(ns) => setScenes(scenes.map((x) => (x.id === ns.id ? ns : x)))}
+                  onDelete={async () => {
+                    await api.deleteScene(s.id)
+                    setScenes(scenes.filter((x) => x.id !== s.id))
+                  }}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="scene-tiles">
+              {ordered.map((s, i) => {
+                const thumb = sceneThumb(s)
+                const loc = pools.locations.find((l) => l.id === s.locationId)
+                const cast = s.characterIds.map((id) => pools.characters.find((c) => c.id === id)?.name).filter(Boolean) as string[]
+                return (
+                  <div
+                    key={s.id}
+                    className={`scene-tile${sortable.dragId === s.id ? ' dragging' : ''}`}
+                    {...sortable.handlers(s.id)}
+                  >
+                    <Link to={`scenes/${s.id}`} className="scene-tile-open" draggable={false} aria-label={`เปิดซีน ${i + 1} ${s.title}`}>
+                      <div className="scene-tile-thumb">
+                        {thumb ? <img {...thumbProps(thumb, 320)} alt="" draggable={false} /> : <ImageIcon size={24} />}
+                        <span className="scene-tile-num">{i + 1}</span>
+                        <span className="scene-tile-dur"><ClockIcon size={12} /> {s.duration} วิ</span>
+                      </div>
+                      <div className="scene-tile-body">
+                        <div className="scene-tile-title">{s.title || 'ไม่มีชื่อ'}</div>
+                        <div className="scene-tile-meta">{[loc?.name, cast.join(', ')].filter(Boolean).join(' · ') || <span className="muted">ยังไม่ได้เลือกสถานที่และตัวละคร</span>}</div>
+                      </div>
+                    </Link>
+                    <span
+                      className="grip tile-grip"
+                      data-grip
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`ย้ายซีน ${i + 1} — กดลูกศรเพื่อเลื่อน`}
+                      onKeyDown={(e) => sortable.keyMove(s.id, e)}
+                    >
+                      <GrabberIcon />
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {delEp && (
+        <ConfirmDelete
+          what={`ตอน "${ep.title}"`}
+          detail={`ตอนนี้และซีนทั้งหมด ${scenes.length} ซีน จะถูกลบถาวร`}
+          onClose={() => setDelEp(false)}
+          onConfirm={async () => {
+            await api.deleteEpisode(ep.id)
+            await reloadEpisodes()
+            nav('../../details', { relative: 'path' })
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+export function SceneCard({
+  scene, index, pools, open, dragging, sortHandlers, onKeyMove, onToggle, onChange, onDelete, bare = false,
+}: {
+  /** render only the editor body (the scene page) */
+  bare?: boolean
+  scene: Scene
+  index: number
+  pools: Pools
+  open: boolean
+  dragging: boolean
+  sortHandlers?: React.HTMLAttributes<HTMLElement> & { 'data-sort-id': string }
+  onKeyMove?: (e: React.KeyboardEvent) => void
+  onToggle: () => void
+  onChange: (s: Scene) => void
+  onDelete: () => Promise<void>
+}) {
+  const [del, setDel] = useState(false)
+  const [suggesting, setSuggesting] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const [videoOpen, setVideoOpen] = useState(false)
+  const [running, setRunning] = useState<{ id: string; remote?: string; since: string } | null>(null)
+  const [lastError, setLastError] = useState<string | null>(null)
+  const useSb = scene.data.useStoryboard !== false
+  // track a running video generation for this scene (also after a page reload)
+  const checkRunning = async () => {
+    const gens = await api4.sceneGenerations(scene.id).catch(() => [])
+    const vids = gens.filter((g) => g.media === 'video')
+    const r = vids.find((g) => g.status === 'running')
+    setRunning(r ? { id: r.id, remote: r.params.remoteStatus as string | undefined, since: r.createdAt } : null)
+    const latest = vids[0]
+    setLastError(latest?.status === 'error' ? latest.error : null)
+    return !!r
+  }
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    let timer: ReturnType<typeof setTimeout>
+    const tick = async () => {
+      const was = running
+      const isRunning = await checkRunning()
+      if (!alive) return
+      if (was && !isRunning) {
+        const fresh = (await api.listScenes(scene.episodeId)).find((x) => x.id === scene.id)
+        if (fresh) onChange(fresh)
+      }
+      if (isRunning) timer = setTimeout(tick, 5000)
+    }
+    void tick()
+    return () => { alive = false; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, running?.id])
+  const save = useAutosave<Partial<Scene>>((p) => api.updateScene(scene.id, p))
+  const patch = (p: Partial<Scene>) => {
+    onChange({ ...scene, ...p, data: p.data ? { ...scene.data, ...p.data } : scene.data })
+    save.queue(p)
+  }
+  const allNames = useMemo(
+    () => Object.fromEntries([...pools.characters, ...pools.locations, ...pools.props].map((a) => [a.id, a.name])),
+    [pools],
+  )
+  const refs = useMemo(() => sceneRefs(scene, allNames), [scene, allNames])
+  const videoPrompt = String(scene.data.videoPrompt ?? '')
+  const videoModel = useVideoModel()
+  const gemini = videoModel === GEMINI_OMNI
+  const validation = useMemo(() => (videoPrompt && videoModel ? validateForModel(videoModel, videoPrompt, refs, scene.duration) : null), [videoModel, videoPrompt, refs, scene.duration])
+  const location = pools.locations.find((l) => l.id === scene.locationId)
+  const landmarks = (location?.data.landmarks as string[] | undefined) ?? []
+  const names = (ids: string[], pool: Asset[]) => ids.map((id) => pool.find((a) => a.id === id)?.name).filter(Boolean) as string[]
+
+  // keep the duration text box free to edit; commit whole seconds on blur
+  const [durText, setDurText] = useState(String(scene.duration))
+  useEffect(() => {
+    setDurText(String(scene.duration))
+  }, [scene.duration])
+
+  const castNames = useMemo(() => names(scene.characterIds, pools.characters), [scene.characterIds, pools.characters])
+
+  return (
+    <section className={bare ? 'scene-bare' : `box scene${open ? ' open' : ''}${dragging ? ' dragging' : ''}`} data-sort-id={bare ? undefined : scene.id}>
+      {!bare && (
+      <div className="scene-head" {...sortHandlers} data-sort-id={undefined}>
+        <span className="grip" data-grip tabIndex={0} role="button" aria-label={`ย้ายซีน ${index + 1} — กดลูกศรขึ้นลงเพื่อเลื่อน`} onKeyDown={onKeyMove}>
+          <GrabberIcon />
+        </span>
+        <button type="button" className="scene-toggle" onClick={onToggle} aria-expanded={open}>
+          {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+          <span className="scene-num">{index + 1}</span>
+          <span className="scene-title">{scene.title || 'ไม่มีชื่อ'}</span>
+        </button>
+        <div className="scene-meta">
+          <span className="muted"><ClockIcon size={12} /> {scene.duration} วิ</span>
+          {location && <Label>{location.name}</Label>}
+          {castNames.slice(0, 3).map((n) => (
+            <Label key={n} variant="accent">{n}</Label>
+          ))}
+          {castNames.length > 3 && <Label>+{castNames.length - 3}</Label>}
+          <SaveIndicator state={save.state} />
+        </div>
+      </div>
+      )}
+
+      {open && (
+        <div className={bare ? 'scene-body' : 'box-body scene-body'}>
+          {bare && <div className="scene-bare-status"><SaveIndicator state={save.state} /></div>}
+          <div className="scene-grid">
+            <FormControl>
+              <FormControl.Label>ชื่อซีน</FormControl.Label>
+              <TextInput block value={scene.title} onChange={(e) => patch({ title: e.target.value })} />
+            </FormControl>
+            <FormControl>
+              <FormControl.Label>ความยาว (วินาที)</FormControl.Label>
+              <TextInput
+                type="number"
+                min={1}
+                step={1}
+                value={durText}
+                onChange={(e) => setDurText(e.target.value)}
+                onBlur={() => {
+                  const n = Math.max(1, Math.floor(Number(durText) || 1)) // whole seconds, rounded down
+                  setDurText(String(n))
+                  if (n !== scene.duration) patch({ duration: n })
+                }}
+              />
+              <FormControl.Caption>วินาทีเต็ม ปัดลง</FormControl.Caption>
+            </FormControl>
+          </div>
+
+          <FormControl>
+            <FormControl.Label>รายละเอียดซีน</FormControl.Label>
+            <Textarea block rows={5} resize="vertical" value={scene.description} placeholder="เกิดอะไรขึ้น ใครทำอะไร อารมณ์ มุมกล้องที่อยากได้" onChange={(e) => patch({ description: e.target.value })} />
+          </FormControl>
+          <FormControl>
+            <FormControl.Label>บทพูด</FormControl.Label>
+            <Textarea block rows={4} resize="vertical" value={scene.dialogue} placeholder={'ชื่อ: บทพูดภาษาไทย (คำอ่าน)\nเช่น ดาว: ไม่เป็นไร (mai pen rai)'} onChange={(e) => patch({ dialogue: e.target.value })} />
+          </FormControl>
+
+          <div className="picker">
+            <Text as="div" weight="semibold" size="small" className="field-label">ตัวละครในซีน</Text>
+            {pools.characters.length === 0 ? (
+              <Text size="small" className="muted">ยังไม่มีตัวละคร — เพิ่มที่เมนู "ตัวละคร"</Text>
+            ) : (
+              <div className="check-row">
+                {pools.characters.map((c) => (
+                  <label key={c.id} className="check-chip">
+                    <Checkbox
+                      checked={scene.characterIds.includes(c.id)}
+                      onChange={(e) =>
+                        patch({ characterIds: e.target.checked ? [...scene.characterIds, c.id] : scene.characterIds.filter((x) => x !== c.id) })
+                      }
+                    />
+                    <ChipThumb a={c} />
+                    {c.name}
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <fieldset className="picker loc-picker">
+            <legend className="field-label">สถานที่</legend>
+            {pools.locations.length === 0 ? (
+              <Text size="small" className="muted">ยังไม่มีสถานที่ — เพิ่มที่เมนู "สถานที่"</Text>
+            ) : (
+              <div className="check-row">
+                {[null, ...pools.locations].map((l) => (
+                  <label key={l?.id ?? 'none'} className="check-chip">
+                    <input
+                      type="radio"
+                      name={`loc-${scene.id}`}
+                      checked={(scene.locationId ?? null) === (l?.id ?? null)}
+                      onChange={() => patch({ locationId: l?.id ?? null, landmarks: [] })}
+                    />
+                    {l && <ChipThumb a={l} />}
+                    {l ? l.name : <span className="muted">ไม่ระบุ</span>}
+                  </label>
+                ))}
+              </div>
+            )}
+            {location && (
+              <div className="landmark-panel">
+                <Text as="div" size="small" weight="semibold">
+                  Landmark ใน{location.name} ที่เห็นในซีนนี้ <span className="muted">(ไม่บังคับ)</span>
+                  {landmarks.length > 0 && <span className="muted"> · เลือก {scene.landmarks.filter((m) => landmarks.includes(m)).length}/{landmarks.length}</span>}
+                </Text>
+                {landmarks.length === 0 ? (
+                  <Text size="small" className="muted">สถานที่นี้ไม่มี landmark — ไม่เป็นไร จะใช้ภาพสถานที่ทั้งภาพ และวางตัวละครตามสิ่งที่เห็นในภาพ (อยากระบุจุดให้ชัด เพิ่ม landmark ได้ในหน้าสถานที่)</Text>
+                ) : (
+                  <div className="check-row">
+                    {landmarks.map((m) => (
+                      <label key={m} className="check-chip small-chip">
+                        <Checkbox
+                          checked={scene.landmarks.includes(m)}
+                          onChange={(e) => patch({ landmarks: e.target.checked ? [...scene.landmarks, m] : scene.landmarks.filter((x) => x !== m) })}
+                        />
+                        {m}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </fieldset>
+
+          <div className="picker">
+            <Text as="div" weight="semibold" size="small" className="field-label">พร็อพในซีน</Text>
+            {pools.props.length === 0 ? (
+              <Text size="small" className="muted">ยังไม่มีพร็อพ — เพิ่มที่เมนู "พร็อพ"</Text>
+            ) : (
+              <div className="check-row">
+                {pools.props.map((p) => (
+                  <label key={p.id} className="check-chip">
+                    <Checkbox
+                      checked={scene.propIds.includes(p.id)}
+                      onChange={(e) => patch({ propIds: e.target.checked ? [...scene.propIds, p.id] : scene.propIds.filter((x) => x !== p.id) })}
+                    />
+                    <ChipThumb a={p} />
+                    {p.name}
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <FormControl>
+            <FormControl.Label>หมายเหตุ</FormControl.Label>
+            <Textarea block rows={2} resize="vertical" value={scene.notes} onChange={(e) => patch({ notes: e.target.value })} />
+          </FormControl>
+
+          <section className="box stage">
+            <div className="box-header row-between">
+              <span><ImageIcon /> Storyboard <span className="muted">(ภาพลายเส้น)</span></span>
+              {useSb && (
+                <Button size="small" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setGenerating(true) }}>
+                  สร้าง storyboard
+                </Button>
+              )}
+            </div>
+            <div className="box-body">
+              <label className="check-chip fit">
+                <Checkbox checked={useSb} onChange={(e) => patch({ data: { useStoryboard: e.target.checked } })} />
+                ใช้ภาพ storyboard (ปิดได้สำหรับคลิปช็อตเดียว — @img จะเลื่อนลำดับ ต้องแก้เลข @img ใน prompt วิดีโอ)
+              </label>
+              {useSb ? (
+                <>
+                  <PromptBox
+                    label={`Prompt storyboard${scene.data.panels ? ` (${String(scene.data.panels)} ช่อง)` : ''}`}
+                    value={String(scene.data.storyboardPrompt ?? '')}
+                    rows={6}
+                    placeholder="ภาพลายเส้นหลายช่อง หนึ่งช่องต่อหนึ่งช็อต (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
+                    onChange={(v) => patch({ data: { storyboardPrompt: v } })}
+                  />
+                  <VersionGallery
+                    versions={(scene.data.storyboards as VersionRef[] | undefined) ?? []}
+                    active={sceneThumb(scene)}
+                    emptyText="ยังไม่มีภาพ storyboard — ต้องมี prompt storyboard ก่อน"
+                    onSetActive={async (path) => {
+                      await api3.setActive('scene', scene.id, path)
+                      onChange({ ...scene, data: { ...scene.data, activeStoryboard: path } })
+                    }}
+                    activeNote="ภาพนี้คือ storyboard ที่ใช้อยู่ — หลังลบจะใช้เวอร์ชันล่าสุดที่เหลือแทน"
+                    onDelete={async (path) => {
+                      const fresh = await api3.deleteVersion('scene', scene.id, path)
+                      onChange({ ...scene, data: fresh.data })
+                    }}
+                  />
+                </>
+              ) : (
+                <Text size="small" className="muted">ซีนนี้ไม่ใช้ storyboard — วิดีโอจะใช้แค่ภาพหลักของตัวละคร สถานที่ และพร็อพ</Text>
+              )}
+            </div>
+          </section>
+
+          <section className="box stage">
+            <div className="box-header row-between">
+              <span><VideoIcon /> วิดีโอ</span>
+              <Button
+                size="small"
+                variant="primary"
+                leadingVisual={SparklesFillIcon}
+                disabled={!!running}
+                onClick={async () => { await save.flush(); setVideoOpen(true) }}
+              >
+                สร้างวิดีโอ
+              </Button>
+            </div>
+            <div className="box-body">
+              <RefList refs={refs} />
+              <PromptBox
+                label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : 'Seedance 2.5'})`}
+                value={videoPrompt}
+                rows={14}
+                placeholder={gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : '【Generation Goal】 … (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)'}
+                onChange={(v) => patch({ data: { videoPrompt: v } })}
+              />
+              {validation && <ValidationView v={validation} />}
+              {running && (
+                <Text size="small">
+                  <Spinner size="small" /> กำลังสร้างวิดีโอ… {running.remote ? `(OpenRouter: ${running.remote})` : ''} · เริ่ม {new Date(running.since).toLocaleTimeString('th-TH')} — ปิดหน้านี้ได้ งานยังเดินต่อ
+                </Text>
+              )}
+              {lastError && !running && <Flash variant="danger">ครั้งล่าสุดไม่สำเร็จ: {lastError}</Flash>}
+              <TakesGallery
+                takes={(scene.data.takes as TakeRef[] | undefined) ?? []}
+                active={scene.data.activeTake as string | undefined}
+                onSetActive={async (path) => {
+                  await api4.setActiveTake(scene.id, path)
+                  onChange({ ...scene, data: { ...scene.data, activeTake: path } })
+                }}
+              />
+            </div>
+          </section>
+
+          <div className="ai-assist">
+            <div className="ai-assist-text">
+              <Text as="div" weight="semibold"><SparklesFillIcon /> ให้ AI ช่วย <span className="muted">(ไม่บังคับ)</span></Text>
+              <Text as="p" size="small" className="muted">เขียน prompt storyboard และ prompt วิดีโอจากรายละเอียด บทพูด ตัวละคร สถานที่ และพร็อพที่เลือกไว้ — ดูผลตรวจก่อนแล้วค่อยกดใช้</Text>
+            </div>
+            <Button size="small" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setSuggesting(true) }}>
+              {videoPrompt ? 'ให้ AI เขียนใหม่' : 'ให้ AI เขียน prompt'}
+            </Button>
+          </div>
+
+          <div className="action-bar">
+            <span className="spacer" />
+            <Button variant="danger" size="small" leadingVisual={TrashIcon} onClick={() => setDel(true)}>
+              ลบซีน
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {videoOpen && (
+        <GenerateVideoDialog sceneId={scene.id} onClose={() => setVideoOpen(false)} onStarted={() => void checkRunning()} />
+      )}
+      {generating && (
+        <GenerateImageDialog
+          kind="scene"
+          id={scene.id}
+          onClose={() => setGenerating(false)}
+          onDone={async () => {
+            const fresh = (await api.listScenes(scene.episodeId)).find((x) => x.id === scene.id)
+            if (fresh) onChange(fresh)
+          }}
+        />
+      )}
+      {suggesting && (
+        <SuggestSceneDialog
+          sceneId={scene.id}
+          onClose={() => setSuggesting(false)}
+          onApply={async (d) => {
+            await save.flush() // make sure the latest scene text is on the server first
+            patch({ data: d })
+            void save.flush()
+          }}
+        />
+      )}
+      {del && <ConfirmDelete what={`ซีน "${scene.title}"`} onClose={() => setDel(false)} onConfirm={onDelete} />}
+    </section>
+  )
+}

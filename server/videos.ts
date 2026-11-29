@@ -1,0 +1,241 @@
+// Video generation through OpenRouter's Video API (POST /api/v1/videos → poll → download).
+// One clip at a time. Every clip is planned, shown to the user with its price, and only runs after confirmation.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import * as D from './db.ts'
+import { secrets } from './secrets.ts'
+import { getSettings } from './settings.ts'
+import { mainImage } from '../shared/mainImage.ts'
+import { dataUrl, finish, getGeneration, type Generation } from './images.ts'
+import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
+import type { ImageRef } from '../shared/types.ts'
+
+const run = promisify(execFile)
+const API = 'https://openrouter.ai/api/v1'
+
+// From GET /api/v1/videos/models + model pages (2026-11-29).
+const SIZE: Record<string, Record<string, [number, number]>> = {
+  '16:9': { '360p': [640, 360], '480p': [854, 480], '720p': [1280, 720], '1080p': [1920, 1080] },
+  '9:16': { '360p': [360, 640], '480p': [480, 854], '720p': [720, 1280], '1080p': [1080, 1920] },
+  '1:1': { '480p': [640, 640], '720p': [960, 960], '1080p': [1080, 1080] },
+}
+export const VIDEO_CAPS: Record<string, {
+  durations: [number, number]
+  resolutions: string[]
+  aspects: string[]
+  audioOptional: boolean
+  perSecond: (res: string, w: number, h: number) => number
+  priceNote: string
+}> = {
+  'bytedance/seedance-2.5': {
+    durations: [4, 30],
+    resolutions: ['480p', '720p', '1080p'],
+    aspects: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+    audioOptional: true,
+    // video tokens = width × height × 24 fps ÷ 1024 per second; 854×480 → $0.1028/s, matching the model page
+    perSecond: (res, w, h) => ((w * h * 24) / 1024) * (res === '1080p' ? 0.0000117 : 0.0000107),
+    priceNote: 'คิดตาม video token (กว้าง×สูง×24fps÷1024 ต่อวินาที × $0.0000107) — 480p ≈ $0.103/วิ ตรงกับหน้าโมเดล',
+  },
+  'google/gemini-omni-1.2-flash': {
+    durations: [3, 15],
+    resolutions: ['360p', '720p', '1080p', '4K'],
+    aspects: ['16:9', '9:16'],
+    audioOptional: false,
+    perSecond: (res) => ({ '360p': 0.023172, '720p': 0.069504, '1080p': 0.104256, '4K': 0.208512 })[res] ?? 0.104256,
+    priceNote: 'ราคาต่อวินาที (รวมเสียง) ตามความละเอียด + ภาพอ้างอิงคิดเป็น input token เล็กน้อย',
+  },
+}
+
+export interface VideoPlan {
+  sceneId: string
+  seriesId: string
+  title: string
+  model: string
+  resolution: string
+  aspect: string
+  duration: number
+  audio: boolean
+  prompt: string
+  refs: (RefItem & { path: string | null })[]
+  validation: ValidationResult
+  estimate: { usd: number; basis: string }
+  mock: boolean
+  hasKey: boolean
+  problems: string[]
+  running: string | null // id of a video generation already running (one at a time)
+}
+
+const activePath = (data: Record<string, unknown>, list: string, active: string) => {
+  const versions = (data[list] as ImageRef[] | undefined) ?? []
+  const a = data[active] as string | undefined
+  return a && versions.some((v) => v.path === a) ? a : versions[versions.length - 1]?.path ?? null
+}
+
+export function planVideo(sceneId: string): VideoPlan {
+  const s = getSettings()
+  const caps = VIDEO_CAPS[s.videoModel]
+  if (!caps) throw new Error('โมเดลวิดีโอไม่รองรับ')
+  const sc = D.getScene(sceneId)
+  if (!sc) throw new Error('ไม่พบซีน')
+  const ep = D.getEpisode(sc.episodeId)!
+  const series = D.getSeries(ep.seriesId)!
+  const all = [...D.listAssets(series.id, 'characters'), ...D.listAssets(series.id, 'locations'), ...D.listAssets(series.id, 'props')]
+  const byId = Object.fromEntries(all.map((a) => [a.id, a]))
+  const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name]))).map((r) => ({
+    ...r,
+    path: r.kind === 'storyboard' ? activePath(sc.data, 'storyboards', 'activeStoryboard') : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
+  }))
+  const prompt = String(sc.data.videoPrompt ?? '').trim()
+  const aspect = String(series.data.aspect ?? '16:9')
+  const resolution = caps.resolutions.includes(s.videoResolution) ? s.videoResolution : caps.resolutions[0]
+  const duration = sc.duration
+  const audio = caps.audioOptional ? s.videoAudio : true
+  const problems: string[] = []
+  const validation = validateForModel(s.videoModel, prompt, refs, duration)
+
+  if (!prompt) problems.push('ยังไม่มี prompt วิดีโอ')
+  if (validation.errors.length) problems.push(`prompt ไม่ผ่านตัวตรวจ ${validation.errors.length} ข้อ — แก้ก่อน`)
+  for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
+  if (duration < caps.durations[0] || duration > caps.durations[1]) problems.push(`โมเดลนี้ทำได้ ${caps.durations[0]}–${caps.durations[1]} วิ แต่ซีนยาว ${duration} วิ`)
+  if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
+  // Gemini Omni with reference images: 3–10 s and at most 10 images (Runware docs, reference-driven video)
+  if (s.videoModel === GEMINI_OMNI && refs.length && duration > 10) problems.push(`Gemini Omni ที่แนบภาพอ้างอิงทำได้ไม่เกิน 10 วิ แต่ซีนยาว ${duration} วิ`)
+  if (s.videoModel === GEMINI_OMNI && refs.length > 10) problems.push(`Gemini Omni รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
+  if (s.videoResolution !== resolution) problems.push(`โมเดลนี้ไม่มี ${s.videoResolution} — เปลี่ยนที่หน้าตั้งค่า`)
+  const hasKey = !!secrets.getOpenRouterKey()
+  if (!hasKey && !s.mockGeneration) problems.push('ยังไม่ได้ใส่ OpenRouter API key')
+  const runningRow = D.db.prepare(`SELECT id FROM generations WHERE media='video' AND status='running' LIMIT 1`).get() as { id: string } | undefined
+
+  const [w, h] = SIZE[aspect]?.[resolution] ?? [854, 480]
+  const usd = caps.perSecond(resolution, w, h) * duration
+  return {
+    sceneId, seriesId: series.id, title: `${sc.title} · EP${String(ep.number).padStart(2, '0')}`, model: s.videoModel,
+    resolution, aspect, duration, audio, prompt, refs, validation,
+    estimate: { usd, basis: `${caps.priceNote} · ${duration} วิ × $${caps.perSecond(resolution, w, h).toFixed(4)}` },
+    mock: s.mockGeneration, hasKey, problems, running: runningRow?.id ?? null,
+  }
+}
+
+export function startVideo(sceneId: string, confirmedPrompt: string, confirmedUsd: number): Generation {
+  const plan = planVideo(sceneId)
+  if (plan.running) throw new Error('มีวิดีโอกำลังสร้างอยู่ — สร้างได้ทีละคลิป')
+  if (plan.problems.length) throw new Error(plan.problems.join(' · '))
+  if (confirmedPrompt.trim() !== plan.prompt) throw new Error('prompt เปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
+  if (Math.abs(confirmedUsd - plan.estimate.usd) > 0.0005) throw new Error('ราคาเปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
+  const id = randomUUID()
+  const params = { resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio }
+  D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    id, plan.seriesId, 'scene', sceneId, 'video', 'video', plan.model, JSON.stringify(params), plan.prompt,
+    JSON.stringify(plan.refs.map((r) => r.path)), plan.mock ? 1 : 0, 'running', plan.estimate.usd, new Date().toISOString(),
+  )
+  void (plan.mock ? runMock(id, plan) : submit(id, plan)).catch((e: Error) => finish(id, { status: 'error', error: e.message }))
+  return getGeneration(id)!
+}
+
+function setParams(id: string, patch: Record<string, unknown>) {
+  const g = getGeneration(id)!
+  D.db.prepare('UPDATE generations SET params=? WHERE id=?').run(JSON.stringify({ ...g.params, ...patch }), id)
+}
+
+async function submit(id: string, plan: VideoPlan) {
+  const body: Record<string, unknown> = {
+    model: plan.model,
+    prompt: plan.prompt,
+    duration: plan.duration,
+    resolution: plan.resolution,
+    aspect_ratio: plan.aspect,
+    generate_audio: plan.audio,
+    input_references: plan.refs.map((r) => ({ type: 'image_url', image_url: { url: dataUrl(r.path!) } })),
+  }
+  const r = await fetch(`${API}/videos`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${secrets.getOpenRouterKey()}`, 'Content-Type': 'application/json', 'X-Title': 'Series Studio' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(120_000),
+  })
+  const json = (await r.json().catch(() => ({}))) as { id?: string; error?: { message?: string } }
+  if (!r.ok || !json.id) throw new Error(`OpenRouter ${r.status}: ${json.error?.message ?? 'ส่งงานไม่สำเร็จ'}`)
+  setParams(id, { jobId: json.id }) // stored so polling can resume after a server restart
+  await poll(id, json.id)
+}
+
+async function poll(id: string, jobId: string) {
+  const headers = { Authorization: `Bearer ${secrets.getOpenRouterKey()}` }
+  const started = Date.now()
+  for (;;) {
+    await new Promise((res) => setTimeout(res, 8000))
+    const r = await fetch(`${API}/videos/${jobId}`, { headers, signal: AbortSignal.timeout(30_000) }).catch(() => null)
+    if (!r) continue
+    const j = (await r.json().catch(() => ({}))) as { status?: string; error?: string | { message?: string }; usage?: { cost?: number } }
+    if (r.status === 404) throw new Error('OpenRouter ไม่พบงานนี้แล้ว')
+    setParams(id, { remoteStatus: j.status })
+    if (j.status === 'completed') {
+      const v = await fetch(`${API}/videos/${jobId}/content`, { headers, signal: AbortSignal.timeout(300_000) })
+      if (!v.ok) throw new Error(`โหลดวิดีโอไม่สำเร็จ (${v.status})`)
+      await saveTake(id, Buffer.from(await v.arrayBuffer()), typeof j.usage?.cost === 'number' ? j.usage.cost : null)
+      return
+    }
+    if (j.status === 'failed' || j.status === 'cancelled' || j.status === 'expired') {
+      const msg = typeof j.error === 'string' ? j.error : j.error?.message
+      throw new Error(`งาน ${j.status}${msg ? `: ${msg}` : ''} (งานที่ล้มเหลวไม่ถูกคิดเงิน)`)
+    }
+    if (Date.now() - started > 45 * 60_000) throw new Error('รอเกิน 45 นาที — ตรวจที่ OpenRouter')
+  }
+}
+
+async function runMock(id: string, plan: VideoPlan) {
+  const [w, h] = SIZE[plan.aspect]?.[plan.resolution] ?? [854, 480]
+  const tmp = join(D.DATA_DIR, `mock_${id}.mp4`)
+  await new Promise((r) => setTimeout(r, 2000))
+  await run('ffmpeg', [
+    '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${w}x${h}:rate=24:duration=${plan.duration}`,
+    '-f', 'lavfi', '-i', `sine=frequency=440:duration=${plan.duration}`,
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', tmp,
+  ])
+  const { readFileSync, rmSync } = await import('node:fs')
+  const bytes = readFileSync(tmp)
+  rmSync(tmp)
+  await saveTake(id, bytes, 0)
+}
+
+async function saveTake(id: string, bytes: Buffer, cost: number | null) {
+  const g = getGeneration(id)!
+  const sc = D.getScene(g.targetId)
+  if (!sc) throw new Error('ซีนถูกลบระหว่างสร้าง')
+  const dir = join(D.DATA_DIR, 'series', g.seriesId, 'scenes', sc.id)
+  mkdirSync(dir, { recursive: true })
+  const takes = ((sc.data.takes as ImageRef[] | undefined) ?? []).slice()
+  const file = join(dir, `take${takes.length + 1}${g.mock ? '_mock' : ''}.mp4`)
+  writeFileSync(file, bytes)
+  const ref = {
+    path: relative(D.DATA_DIR, file), name: `take ${takes.length + 1}`, addedAt: new Date().toISOString(),
+    genId: id, model: g.model, cost, mock: g.mock, params: g.params,
+  }
+  takes.push(ref)
+  D.updateScene(sc.id, { data: { takes, activeTake: ref.path } })
+  finish(id, { status: 'done', cost, output: ref.path })
+}
+
+/** After a server restart: keep polling real jobs that were still running; mock jobs are marked failed. */
+export function resumeVideoJobs() {
+  const rows = D.db.prepare(`SELECT id FROM generations WHERE media='video' AND status='running'`).all() as { id: string }[]
+  for (const { id } of rows) {
+    const g = getGeneration(id)!
+    const jobId = g.params.jobId as string | undefined
+    if (g.mock || !jobId) {
+      finish(id, { status: 'error', error: 'server เริ่มใหม่ระหว่างส่งงาน — ถ้าไม่ใช่โหมดทดสอบ ตรวจที่ OpenRouter ว่ามีงานค้างไหม' })
+      continue
+    }
+    void poll(id, jobId).catch((e: Error) => finish(id, { status: 'error', error: e.message }))
+  }
+}
+
+export function setActiveTake(sceneId: string, path: string) {
+  const sc = D.getScene(sceneId)
+  if (!sc || !((sc.data.takes as ImageRef[] | undefined) ?? []).some((t) => t.path === path)) throw new Error('ไม่พบ take นี้')
+  return D.updateScene(sceneId, { data: { activeTake: path } })
+}
