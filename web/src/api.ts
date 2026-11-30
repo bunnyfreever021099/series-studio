@@ -356,3 +356,12 @@ export const api7 = {
   startExport: (eid: string) => req<ExportJob>('POST', `/api/episodes/${eid}/export`),
   deleteExport: (eid: string, path: string) => req<ExportFile[]>('DELETE', `/api/episodes/${eid}/export`, { path }),
 }
+
+// ---------- continue from the previous scene ----------
+export interface PrevFrame { path: string; fromSceneId: string; fromTitle: string; fromTake: string; at: string }
+export interface PrevFrameInfo { prev: { id: string; title: string } | null; clip: string | null; current: PrevFrame | null; stale: boolean }
+export const api8 = {
+  prevFrame: (sceneId: string) => req<PrevFrameInfo>('GET', `/api/scenes/${sceneId}/prev-frame`),
+  grabPrevFrame: (sceneId: string) => req<Scene>('POST', `/api/scenes/${sceneId}/prev-frame`),
+  dropPrevFrame: (sceneId: string) => req<Scene>('DELETE', `/api/scenes/${sceneId}/prev-frame`),
+}

@@ -20,6 +20,8 @@ import * as ATT from './attachments.ts'
 import * as Q from './queue.ts'
 import * as EXP from './export.ts'
 import * as REV from './review.ts'
+import * as CONT from './continuity.ts'
+import './refsync.ts' // keeps video prompt @img numbers in step with the attached images
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
@@ -540,6 +542,30 @@ app.post('/api/episodes/:id/queue/cancel', async (c) => {
   return c.json(Q.cancel(c.req.param('id'), b.id, isQueueKind(b.kind) ? b.kind : undefined))
 })
 app.post('/api/episodes/:id/queue/clear', (c) => c.json(Q.clearFinished(c.req.param('id'))))
+
+// ---------- continue from the previous scene (see server/continuity.ts) ----------
+app.get('/api/scenes/:id/prev-frame', (c) => {
+  const sc = D.getScene(c.req.param('id'))
+  if (!sc) return c.json(notFound, 404)
+  const { prev, clip } = CONT.previousClip(sc)
+  const cur = (sc.data.prevFrame as CONT.PrevFrame | null | undefined) ?? null
+  // out of date: the previous scene now ends with another take than the one the frame came from
+  return c.json({ prev: prev ? { id: prev.id, title: prev.title } : null, clip, current: cur, stale: !!cur && cur.fromTake !== clip })
+})
+app.post('/api/scenes/:id/prev-frame', async (c) => {
+  try {
+    return c.json(await CONT.grabPrevFrame(c.req.param('id')))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.delete('/api/scenes/:id/prev-frame', (c) => {
+  try {
+    return c.json(CONT.dropPrevFrame(c.req.param('id')))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 
 // ---------- check a take against its storyboard (see server/review.ts); uses the ChatGPT sign-in ----------
 app.post('/api/scenes/:id/review', async (c) => {

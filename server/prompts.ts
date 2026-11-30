@@ -158,12 +158,14 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
       const a = r.id ? byId[r.id] : null
       const look = a ? [a.data.hair, a.data.outfit, a.data.description].filter((v) => typeof v === 'string' && v).join('; ') : ''
       if (r.kind === 'storyboard') return `Image ${r.n} (in send order): the line-art storyboard sheet you are designing now`
+      if (r.kind === 'prevframe') return `Image ${r.n} (in send order): the LAST FRAME of the previous scene "${r.name}" — this clip starts right where that one ended`
       if (r.kind === 'landmark') return `Image ${r.n} (in send order): picture of the landmark "${r.name}" — one spot inside the location ${loc?.name ?? ''}`
       if (r.kind === 'location')
         return `Image ${r.n} (in send order): ${locKind === 'photo' ? 'location PHOTO' : 'location SHEET (isometric cutaway layout)'} of ${r.name}${look ? ` — shows: ${look}` : ''}`
       return `Image ${r.n} (in send order): ${r.kind} main image of ${r.name}${look ? ` — shows: ${look}` : ''}`
     }
     if (r.kind === 'storyboard') return `@img${r.n} = the line-art storyboard sheet you are designing now (one panel per shot)`
+    if (r.kind === 'prevframe') return `@img${r.n} = the LAST FRAME of the previous scene "${r.name}" — start this clip continuing from it (same positions, facing, outfits and light)`
     if (r.kind === 'character') return `@img${r.n} = character sheet of ${r.name}`
     if (r.kind === 'landmark') return `@img${r.n} = picture of the landmark "${r.name}" (one spot inside ${loc?.name ?? 'the location'} — the exact look of that spot; use it when the action is there)`
     if (r.kind === 'location')

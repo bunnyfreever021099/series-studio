@@ -90,6 +90,8 @@ export function planVideo(sceneId: string): VideoPlan {
     path:
       r.kind === 'storyboard'
         ? activePath(sc.data, 'storyboards', 'activeStoryboard')
+        : r.kind === 'prevframe'
+          ? ((sc.data.prevFrame as { path?: string } | null | undefined)?.path ?? null)
         : r.kind === 'landmark'
           ? (r.id && byId[r.id] ? (landmarkImage(byId[r.id], r.name)?.path ?? null) : null)
           : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
@@ -104,7 +106,7 @@ export function planVideo(sceneId: string): VideoPlan {
 
   if (!prompt) problems.push('ยังไม่มี prompt วิดีโอ')
   if (validation.errors.length) problems.push(`prompt ไม่ผ่านตัวตรวจ ${validation.errors.length} ข้อ — แก้ก่อน`)
-  for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
+  for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
   if (duration < caps.durations[0] || duration > caps.durations[1]) problems.push(`โมเดลนี้ทำได้ ${caps.durations[0]}–${caps.durations[1]} วิ แต่ซีนยาว ${duration} วิ`)
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   // Gemini Omni with reference images: 3–10 s and at most 10 images (Runware docs, reference-driven video)

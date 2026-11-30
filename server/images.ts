@@ -209,6 +209,12 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
           legend.push(`Image ${refs.length}: landmark "${lm}" (one spot inside location "${a.name}")`)
         }
     }
+    // continue from the previous scene: its last frame sets where everyone starts in panel 1
+    const pf = sc.data.prevFrame as { path?: string; fromTitle?: string } | null | undefined
+    if (pf?.path) {
+      refs.push({ path: pf.path, name: `เฟรมสุดท้ายของ ${pf.fromTitle ?? 'ซีนก่อนหน้า'}` })
+      legend.push(`Image ${refs.length}: the LAST FRAME of the previous scene "${pf.fromTitle ?? ''}" — panel 1 continues from this moment (same positions, facing and light)`)
+    }
     legend.length = Math.min(legend.length, caps.maxRefs) // the rest is dropped below and reported as droppedRefs
     if (prompt && legend.length)
       prompt = [

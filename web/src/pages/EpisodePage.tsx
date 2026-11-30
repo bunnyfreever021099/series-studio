@@ -11,6 +11,7 @@ import { useSeries } from './SeriesLayout.tsx'
 import { SaveIndicator } from '../components/inputs.tsx'
 import { ProgressBoard } from '../components/ProgressBoard.tsx'
 import { EpisodePlayer } from '../components/EpisodePlayer.tsx'
+import { ContinueFromPrev } from '../components/ContinueFromPrev.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
 import { api4, thumbProps, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
@@ -407,7 +408,17 @@ export function SceneCard({
     return () => { alive = false; clearTimeout(timer) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, running?.id])
-  const save = useAutosave<Partial<Scene>>((p) => api.updateScene(scene.id, p))
+  // the server renumbers @img in the video prompt when the attached images change (cast, location, props…):
+  // take its rewritten prompt unless this save was the prompt itself
+  const latest = useRef({ scene, onChange })
+  latest.current = { scene, onChange }
+  const save = useAutosave<Partial<Scene>>(async (p) => {
+    const r = await api.updateScene(scene.id, p)
+    const cur = latest.current.scene
+    if (!(p.data && 'videoPrompt' in p.data) && r.data.videoPrompt !== cur.data.videoPrompt)
+      latest.current.onChange({ ...cur, data: { ...cur.data, videoPrompt: r.data.videoPrompt, videoRefs: r.data.videoRefs } })
+    return r
+  })
   const patch = (p: Partial<Scene>) => {
     onChange({ ...scene, ...p, data: p.data ? { ...scene.data, ...p.data } : scene.data })
     save.queue(p)
@@ -650,6 +661,7 @@ export function SceneCard({
               </Button>
             </div>
             <div className="box-body">
+              <ContinueFromPrev scene={scene} onChange={onChange} />
               <RefList refs={refs} />
               <PromptBox
                 label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : 'Seedance 2.5'})`}

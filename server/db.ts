@@ -129,6 +129,10 @@ export function createAsset(seriesId: string, kind: Asset['kind'], name: string)
   touchSeries(seriesId)
   return getAsset(id)!
 }
+// set by server/refsync.ts (keeps video prompts numbered like the attached images); db.ts stays free of that logic
+const hooks: { afterSceneUpdate?: (id: string, p: Partial<Scene>) => void; afterAssetUpdate?: (id: string, p: { data?: Data }) => void } = {}
+export const setHooks = (h: typeof hooks) => Object.assign(hooks, h)
+
 export function updateAsset(id: string, patch: { name?: string; data?: Data; images?: ImageRef[] }): Asset | null {
   const a = getAsset(id)
   if (!a) return null
@@ -137,6 +141,7 @@ export function updateAsset(id: string, patch: { name?: string; data?: Data; ima
     JSON.stringify(patch.images ?? a.images), now(), id,
   )
   touchSeries(a.seriesId)
+  hooks.afterAssetUpdate?.(id, patch)
   return getAsset(id)
 }
 export function deleteAsset(id: string): boolean {
@@ -212,6 +217,7 @@ export function updateScene(id: string, p: Partial<Scene>): Scene | null {
     m.sort, m.title, m.description, m.dialogue, m.duration, JSON.stringify(m.characterIds), m.locationId,
     JSON.stringify(m.landmarks), JSON.stringify(m.propIds), m.notes, JSON.stringify(m.data), now(), id,
   )
+  hooks.afterSceneUpdate?.(id, p)
   return getScene(id)
 }
 export const deleteScene = (id: string) => db.prepare('DELETE FROM scenes WHERE id=?').run(id).changes > 0

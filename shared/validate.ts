@@ -4,7 +4,7 @@ import { landmarkImage } from './mainImage.ts'
 
 export interface RefItem {
   n: number // @imgN
-  kind: 'storyboard' | 'character' | 'location' | 'landmark' | 'prop'
+  kind: 'storyboard' | 'prevframe' | 'character' | 'location' | 'landmark' | 'prop'
   id: string | null
   name: string
 }
@@ -113,6 +113,9 @@ export function sceneRefs(
 ): RefItem[] {
   const out: RefItem[] = []
   if (scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
+  // last frame of the previous scene ("continue from the previous scene")
+  const pf = scene.data?.prevFrame as { path?: string; fromTitle?: string } | null | undefined
+  if (pf?.path) out.push({ n: out.length + 1, kind: 'prevframe', id: null, name: pf.fromTitle ?? 'ซีนก่อนหน้า' })
   for (const id of scene.characterIds) out.push({ n: out.length + 1, kind: 'character', id, name: names[id] ?? '?' })
   if (scene.locationId) {
     out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
@@ -173,6 +176,7 @@ export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: 
   // every attached image should be named in words; every story name should appear
   if (refs.some((r) => r.kind === 'storyboard') && !/storyboard/i.test(prompt)) warnings.push('มี storyboard แนบอยู่ แต่ prompt ไม่ได้บอกว่าใช้ทำอะไร')
   if (refs.some((r) => r.kind === 'location') && !/location sheet|location photo|location image|the location/i.test(prompt)) warnings.push('มีภาพสถานที่แนบอยู่ แต่ prompt ไม่ได้บอกว่าใช้เป็นสถานที่')
+  if (refs.some((r) => r.kind === 'prevframe') && !/previous (scene|shot|clip)|last frame|continu/i.test(prompt)) warnings.push('แนบเฟรมสุดท้ายของซีนก่อนหน้าอยู่ แต่ prompt ไม่ได้บอกให้เริ่มต่อจากภาพนั้น')
   // names may be romanised (e.g. Thai names written in English letters), so count the reference sentences instead of matching names
   const count = (re: RegExp) => (prompt.match(re) ?? []).length
   const chars = refs.filter((r) => r.kind === 'character').length

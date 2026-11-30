@@ -7,7 +7,7 @@ import { TakeReview } from './TakeReview.tsx'
 import { ValidationView } from './suggest.tsx'
 
 const usd = (n: number | null | undefined, d = 3) => (n == null ? '—' : `$${n.toFixed(d)}`)
-const kindTh: Record<string, string> = { storyboard: 'storyboard', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', prop: 'ภาพหลักพร็อพ' }
+const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ' }
 
 /** Confirm a paid video generation. Submits only on the confirm button; then the scene card tracks progress. */
 export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: string; onStarted: (g: Generation) => void; onClose: () => void }) {
@@ -85,7 +85,7 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
                       <figure key={r.n} className={`ref-fig${r.path ? '' : ' missing'}`}>
                         {r.path ? <img {...thumbProps(r.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
                         <figcaption>
-                          <b>@img{r.n}</b> {kindTh[r.kind]}{r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
+                          <b>@img{r.n}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
                         </figcaption>
                       </figure>
                     ))}
