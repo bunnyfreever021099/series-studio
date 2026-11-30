@@ -823,7 +823,7 @@ html, body { overscroll-behavior: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .permission { border: 1px solid var(--borderColor-attention-emphasis); background: var(--bgColor-attention-muted); border-radius: var(--borderRadius-medium); padding: var(--base-size-8) var(--base-size-12); display: flex; flex-direction: column; gap: var(--base-size-8); }
 .permission p { margin: 0; overflow-wrap: anywhere; }
-.agent-line { margin: 0; }
+.agent-line { margin: 0; padding: var(--base-size-4) var(--base-size-12); border-bottom: 1px solid var(--borderColor-muted); font-size: var(--text-body-size-small); overflow-wrap: anywhere; }
 .flow-bar { display: flex; flex-direction: column; gap: var(--base-size-8); }
 .flow-bar p { margin: 0; }
 .steps { margin: 0; padding-left: 20px; font-size: var(--text-body-size-small); display: flex; flex-direction: column; gap: 4px; }
@@ -867,3 +867,82 @@ html, body { overscroll-behavior: none; }
 .lm-orphans p { margin: 0; }
 .lm-orphan { display: flex; align-items: center; gap: var(--base-size-8); flex-wrap: wrap; }
 .lm-chip-thumb { width: 36px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--borderRadius-small); flex-shrink: 0; }
+
+/* dialogs (Primer portal) above the floating chat panel and drawers: a dialog opened from the chat must not hide under it */
+div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
+
+/* ---------- "/" skill picker in the chat box ---------- */
+.chat-input { position: relative; }
+.slash-menu {
+  position: absolute;
+  left: var(--base-size-8);
+  right: var(--base-size-8);
+  bottom: calc(100% - var(--base-size-4));
+  z-index: 10;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--base-size-4);
+  list-style: none;
+  background: var(--overlay-bgColor, var(--bgColor-default));
+  border: 1px solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  box-shadow: var(--shadow-floating-small);
+}
+.slash-menu li { display: flex; flex-direction: column; gap: 2px; padding: 6px var(--base-size-8); border-radius: var(--borderRadius-small); cursor: pointer; }
+.slash-menu li.on { background: var(--bgColor-accent-muted); }
+.slash-menu li.muted { cursor: default; }
+.slash-menu code { font-size: var(--text-body-size-small); color: var(--fgColor-accent); background: none; padding: 0; }
+.slash-menu span { font-size: var(--text-body-size-small); color: var(--fgColor-muted); }
+.skill-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.skill-chips.in-msg { margin-bottom: 4px; }
+.skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-family: var(--fontStack-monospace);
+  font-size: 12px;
+  background: var(--bgColor-accent-muted);
+  color: var(--fgColor-accent);
+  border: 1px solid var(--borderColor-accent-muted);
+}
+.skill-chip button { display: inline-flex; padding: 1px; margin-right: -4px; background: none; border: 0; color: inherit; cursor: pointer; border-radius: 50%; }
+.skill-chip button:hover { background: var(--bgColor-accent-emphasis); color: var(--fgColor-onEmphasis); }
+
+/* ---------- files attached in the chat ---------- */
+.chat-actions { display: flex; align-items: center; gap: 2px; }
+.chat-actions .spacer { flex: 1; }
+.chat-input.dropping { outline: 2px dashed var(--borderColor-accent-emphasis); outline-offset: -4px; background: var(--bgColor-accent-muted); }
+.file-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.msg .file-strip { margin-bottom: 6px; }
+.file-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  padding: 4px 8px;
+  border: 1px solid var(--borderColor-default);
+  border-radius: var(--borderRadius-medium);
+  background: var(--bgColor-default);
+  font-size: 12px;
+}
+.file-chip a { display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: inherit; text-decoration: none; }
+.file-chip a span, .file-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip.img { padding: 0; overflow: hidden; }
+.file-chip.img img { display: block; width: 72px; height: 54px; object-fit: cover; }
+.file-chip button {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(1 4 9 / 0.65);
+  color: #fff;
+  cursor: pointer;
+}
+.file-chip:not(.img) { padding-right: 24px; }

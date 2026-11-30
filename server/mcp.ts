@@ -25,7 +25,7 @@ const INSTRUCTIONS = [
   'Start with list_series, then get_overview. Use the series details and lore as the source of truth.',
   'To change anything call a propose_* tool: it shows the user an approval card in the Series Studio web app; nothing is saved until they approve, so never claim a change is done.',
   'Items you propose to create do not exist until approved: do not reference their ids before that.',
-  'You cannot generate images or videos or spend money here. plan_image / plan_video only report what a generation would cost; the user starts it from the web app.',
+  'You never start a paid generation. plan_image / plan_video report what it would cost; propose_generate_image / propose_generate_video put a card in the web app, and the user confirms it in the cost dialog.',
   'Prompt-writing rules live in the knowledge files (list_knowledge / read_knowledge). Field values are in the user\'s language (Thai); image and video prompts are English.',
 ].join('\n')
 
@@ -150,6 +150,13 @@ async function callTool(name: string, args: Record<string, unknown>, pinned: str
   if (!seriesId || !D.getSeries(seriesId)) return fail('unknown seriesId — call list_series first')
   const { seriesId: _drop, ...rest } = args
   if (name === 'get_overview') return ok(AG.overview(seriesId))
+  if (name === 'view_item_image') {
+    const r = AG.itemImagePath(seriesId, String(rest.id ?? ''), rest.landmark ? String(rest.landmark) : undefined)
+    if ('error' in r) return fail(r.error)
+    const t = await thumb(1280, r.path).catch(() => null)
+    if (!t) return fail(`cannot read image ${r.path}`)
+    return { content: [{ type: 'text', text: r.label }, { type: 'image', data: t.body.toString('base64'), mimeType: 'image/webp' }] }
+  }
   if (name === 'get_prompt_guide') {
     const g = AG.promptGuide(seriesId, String(rest.sceneId ?? ''), rest.kind === 'video' ? 'video' : 'storyboard')
     return 'error' in g ? fail(String(g.error)) : ok(g)

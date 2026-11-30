@@ -1,8 +1,12 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Button, Flash, IconButton, Label, Spinner, Text, Textarea } from '@primer/react'
-import { CheckIcon, XIcon, PaperAirplaneIcon, SquareFillIcon, TrashIcon, ToolsIcon } from '@primer/octicons-react'
-import { api2, api5, notifyDataChanged, proposalSourceLabel, type ChatItem, type PermissionAsk, type Proposal } from '../api.ts'
+import { CheckIcon, XIcon, PaperAirplaneIcon, SquareFillIcon, TrashIcon, ToolsIcon, SparklesFillIcon, PaperclipIcon, FileIcon } from '@primer/octicons-react'
+import { api2, api5, notifyDataChanged, proposalSourceLabel, type ChatItem, type ChatFile, type KnowledgeFile, fileUrl, thumbProps, type Generation, type ImageTarget, type PermissionAsk, type Proposal } from '../api.ts'
+import { GenerateImageDialog } from './generate.tsx'
+import { splitSkills, withSkills } from '../../../shared/skills.ts'
+import { ConfirmDelete } from './dialogs.tsx'
+import { GenerateVideoDialog } from './video.tsx'
 import { ASSET_META, SERIES_FIELDS, EPISODE_FIELDS } from '../../../shared/fields.ts'
 
 const FIELD_LABEL: Record<string, string> = Object.fromEntries(
@@ -12,6 +16,7 @@ Object.assign(FIELD_LABEL, {
   name: 'ชื่อ', title: 'ชื่อ', description: 'รายละเอียด', dialogue: 'บทพูด', duration: 'ความยาว (วิ)', characterIds: 'ตัวละคร',
   locationId: 'สถานที่', landmarks: 'Landmark', propIds: 'พร็อพ', synopsis: 'เรื่องย่อ',
   storyboardPrompt: 'Prompt storyboard', videoPrompt: 'Prompt วิดีโอ', sheetPrompt: 'Prompt ภาพหลัก',
+  model: 'โมเดล', estimate: 'ค่าใช้จ่าย', clip: 'คลิป', refs: 'ภาพอ้างอิง',
 })
 
 /** Tiny safe markdown: **bold**, `code`, bullet lines, line breaks. */
@@ -45,8 +50,18 @@ function ProposalCard({ p, names, onDecided }: { p: Proposal; names: Record<stri
     ...(a.name !== undefined ? [['name', a.name] as [string, unknown]] : []),
     ...(a.title !== undefined ? [['title', a.title] as [string, unknown]] : []),
     ...Object.entries((a.fields as Record<string, unknown>) ?? {}),
-    ...Object.entries(a).filter(([k]) => !['kind', 'id', 'episodeId', 'name', 'title', 'fields'].includes(k) && a[k] !== undefined),
+    ...Object.entries(a).filter(([k]) => !['kind', 'id', 'episodeId', 'name', 'title', 'fields', 'targetKind', 'targetId'].includes(k) && a[k] !== undefined),
   ]
+  // image / video generation: approved only by confirming in the app's cost dialog
+  const gen = /^propose_generate_(image|video)$/.test(p.tool) ? (p.tool.endsWith('video') ? 'video' : 'image') : null
+  const [dialog, setDialog] = useState(false)
+  const approveWith = async (g: Generation) => {
+    try {
+      onDecided(await api5.decide(p.id, true, g.id))
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }
   const decide = async (approve: boolean) => {
     setBusy(true)
     setErr(null)
@@ -67,7 +82,7 @@ function ProposalCard({ p, names, onDecided }: { p: Proposal; names: Record<stri
         <ToolsIcon size={14} />
         <b>{p.summary}</b>
         {proposalSourceLabel(p.source) && <Label variant="accent" title="เสนอผ่าน MCP จาก agent ภายนอก">จาก {proposalSourceLabel(p.source)}</Label>}
-        {p.status === 'approved' && <Label variant="success">บันทึกแล้ว</Label>}
+        {p.status === 'approved' && <Label variant="success">{gen ? 'เริ่มสร้างแล้ว' : 'บันทึกแล้ว'}</Label>}
         {p.status === 'rejected' && <Label>ไม่เอา</Label>}
         {p.status === 'failed' && <Label variant="danger">ไม่สำเร็จ</Label>}
       </div>
@@ -85,9 +100,29 @@ function ProposalCard({ p, names, onDecided }: { p: Proposal; names: Record<stri
         </tbody>
       </table>
       {err && <Flash variant="danger">{err}</Flash>}
+      {gen && p.status === 'pending' && <Text as="p" size="small" className="muted">ยังไม่สร้างจนกว่าคุณจะกดยืนยันในหน้ารายละเอียด</Text>}
+      {gen && p.status === 'approved' && <Text as="p" size="small" className="muted">ผลจะอยู่ในหน้าของรายการนั้น</Text>}
+      {dialog && gen === 'image' && (
+        <GenerateImageDialog
+          kind={a.targetKind as ImageTarget}
+          id={String(a.targetId)}
+          onStarted={(g) => void approveWith(g)}
+          onDone={() => notifyDataChanged()}
+          onClose={() => setDialog(false)}
+        />
+      )}
+      {dialog && gen === 'video' && (
+        <GenerateVideoDialog sceneId={String(a.targetId)} onStarted={(g) => void approveWith(g)} onClose={() => setDialog(false)} />
+      )}
       {p.status === 'pending' && (
         <div className="row-gap">
-          <Button size="small" variant="primary" leadingVisual={CheckIcon} disabled={busy} onClick={() => void decide(true)}>อนุมัติ</Button>
+          {gen ? (
+            <Button size="small" variant="primary" leadingVisual={SparklesFillIcon} disabled={busy} onClick={() => setDialog(true)}>
+              ดูรายละเอียดและค่าใช้จ่าย
+            </Button>
+          ) : (
+            <Button size="small" variant="primary" leadingVisual={CheckIcon} disabled={busy} onClick={() => void decide(true)}>อนุมัติ</Button>
+          )}
           <Button size="small" leadingVisual={XIcon} disabled={busy} onClick={() => void decide(false)}>ไม่เอา</Button>
         </div>
       )}
@@ -114,21 +149,33 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
   // cards from outside agents (MCP) arrive live; decisions made elsewhere update the card
   // permission requests from an outside agent (ACP) — the user decides, nothing is answered automatically
   const [asks, setAsks] = useState<PermissionAsk[]>([])
-  const [agentName, setAgentName] = useState<string | null>(null)
+  // who answers here: the built-in assistant (provider + model) or an outside agent through ACP
+  const [who, setWho] = useState<{ name: string; detail: string } | null>(null)
   useEffect(() => {
     void api5.permissions(seriesId).then(setAsks).catch(() => undefined)
+  }, [seriesId])
+  useEffect(() => {
     void Promise.all([api2.settings(), api5.agents()])
       .then(([st, ag]) => {
-        const id = st.settings.chatAgent
-        setAgentName(id === 'builtin' ? null : id === 'custom' ? st.settings.chatAgentCommand.split(/\s+/)[0] : (ag.find((a) => a.id === id)?.label ?? id))
+        const s = st.settings
+        const id = s.chatAgent
+        if (id === 'builtin') {
+          const prov = st.chatProviders.find((p) => p.id === s.chatProvider)?.label ?? s.chatProvider
+          setWho({ name: 'AI ในแอป', detail: `${prov} · ${s.chatModel}` })
+        } else {
+          const name = id === 'custom' ? s.chatAgentCommand.split(/\s+/)[0] || 'agent ของคุณ' : (ag.find((a) => a.id === id)?.label ?? id)
+          setWho({ name, detail: 'agent ภายนอก ผ่าน ACP' })
+        }
       })
       .catch(() => undefined)
-  }, [seriesId])
+  }, [seriesId, pathname])
+  const [clearing, setClearing] = useState(false)
   useEffect(
     () =>
       api5.listen(seriesId, (e) => {
         if (e.type === 'permission') return setAsks((cur) => [...cur.filter((a) => a.id !== e.ask.id), e.ask])
         if (e.type === 'permission_done') return setAsks((cur) => cur.filter((a) => a.id !== e.id))
+        if (e.type === 'cleared') return setItems([])
         setItems((cur) => {
           const list = cur ?? []
           const has = list.some((x) => x.type === 'proposal' && x.proposal.id === e.proposal.id)
@@ -147,13 +194,60 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
     return `${label[m[1]] ?? m[1]}${id ? ` id=${id}${names[id] ? ` (${names[id]})` : ''}` : ''}`
   })()
 
+  // "/" in the chat box: pick a skill (knowledge file) to attach to this message
+  const [kfiles, setKfiles] = useState<KnowledgeFile[]>([])
+  const [skills, setSkills] = useState<string[]>([])
+  const [slash, setSlash] = useState<{ start: number; end: number; query: string; active: number } | null>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => void api2.knowledge().then(setKfiles).catch(() => undefined), [])
+  const cmd = (name: string) => name.replace(/\.md$/, '')
+  const matches = slash
+    ? kfiles.filter((f) => !skills.includes(f.name) && (cmd(f.name).toLowerCase().includes(slash.query.toLowerCase()) || f.title.toLowerCase().includes(slash.query.toLowerCase())))
+    : []
+  const detectSlash = (value: string, pos: number) => {
+    const m = value.slice(0, pos).match(/(^|\s)\/([^\s/]*)$/)
+    setSlash(m ? { start: pos - m[2].length - 1, end: pos, query: m[2], active: 0 } : null)
+  }
+  const pickSkill = (f: KnowledgeFile) => {
+    if (!slash) return
+    const next = (text.slice(0, slash.start) + text.slice(slash.end)).replace(/^\s+/, '')
+    setText(next)
+    setSkills((cur) => (cur.includes(f.name) ? cur : [...cur, f.name]))
+    setSlash(null)
+    requestAnimationFrame(() => input.current?.focus())
+  }
+
+  // files for the next message: uploaded as soon as they are picked, dropped or pasted
+  const [files, setFiles] = useState<ChatFile[]>([])
+  const [uploading, setUploading] = useState(0)
+  const [dropping, setDropping] = useState(false)
+  const filePick = useRef<HTMLInputElement>(null)
+  const addFiles = async (list: File[]) => {
+    if (!list.length) return
+    setError(null)
+    setUploading((n) => n + list.length)
+    try {
+      const up = await api5.chatFiles(seriesId, list)
+      setFiles((cur) => [...cur, ...up].slice(0, 8))
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setUploading((n) => n - list.length)
+    }
+  }
+
   const send = async () => {
-    const t = text.trim()
-    if (!t || busy) return
+    const t = text.trim() || (files.length ? 'ดูไฟล์ที่แนบ' : '')
+    if (!t || busy || uploading) return
+    const sk = skills
+    const fl = files
     setText('')
+    setSkills([])
+    setFiles([])
+    setSlash(null)
     setError(null)
     setBusy(true)
-    setItems((cur) => [...(cur ?? []), { type: 'user', text: t }, { type: 'assistant', text: '' }])
+    setItems((cur) => [...(cur ?? []), { type: 'user', text: withSkills(sk, t, fl) }, { type: 'assistant', text: '' }])
     const appendText = (delta: string) =>
       setItems((cur) => {
         const list = [...(cur ?? [])]
@@ -169,7 +263,7 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
       } else if (e.type === 'tool') setTool(e.name)
       else if (e.type === 'proposal') setItems((cur) => [...(cur ?? []), { type: 'proposal', proposal: e.proposal }, { type: 'assistant', text: '' }])
       else if (e.type === 'error') setError(e.message)
-    })
+    }, sk, fl)
     setTool(null)
     setBusy(false)
     setItems((cur) => (cur ?? []).filter((x) => x.type !== 'assistant' || x.text.trim()))
@@ -180,16 +274,21 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
 
   return (
     <div className="chat">
+      {who && (
+        <div className="agent-line">
+          <Text size="small" className="muted">ตอบโดย</Text> <b>{who.name}</b> <Text size="small" className="muted">· {who.detail} ·</Text>{' '}
+          <Link to="/settings#chat">เปลี่ยน</Link>
+        </div>
+      )}
       <div className="chat-log" role="log" aria-live="polite" aria-busy={busy} aria-label="บทสนทนากับ AI ผู้ช่วย">
         {!items && <Spinner size="small" />}
-        {agentName && <Text as="p" size="small" className="muted agent-line">ตอบโดย {agentName} (ผ่าน ACP) · เปลี่ยนได้ที่ <Link to="/settings#chat">ตั้งค่า</Link></Text>}
         {items?.length === 0 && (
           <div className="chat-empty">
             <Text as="p" className="muted">
               ถามหรือสั่งได้เลย เช่น "คิดชื่อตอนที่ 2 ให้ 5 ชื่อ", "เพิ่มตัวละครคู่แข่งของนางเอก", "แตกตอน 1 เป็น 4 ซีน"
             </Text>
             <Text as="p" size="small" className="muted">
-              ทุกอย่างที่ AI จะบันทึกขึ้นเป็นการ์ดให้กดอนุมัติก่อน · AI สร้างภาพ/วิดีโอเองไม่ได้ · ต้องเข้าสู่ระบบ ChatGPT ที่ <Link to="/settings#chat">ตั้งค่า</Link>
+              ทุกอย่างที่ AI จะบันทึกขึ้นเป็นการ์ดให้กดอนุมัติก่อน · ภาพและวิดีโอจะสร้างเมื่อคุณกดยืนยันในหน้ารายละเอียดค่าใช้จ่ายเท่านั้น · AI ในแอปต้องเข้าสู่ระบบ ChatGPT ที่ <Link to="/settings#chat">ตั้งค่า</Link>
             </Text>
           </div>
         )}
@@ -197,7 +296,22 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
           it.type === 'proposal' ? (
             <ProposalCard key={it.proposal.id} p={it.proposal} names={names} onDecided={update} />
           ) : it.type === 'user' ? (
-            <div key={i} className="msg user">{it.text}</div>
+            <div key={i} className="msg user">
+              {(() => {
+                const m = splitSkills(it.text)
+                return (
+                  <>
+                    {m.skills.length > 0 && (
+                      <div className="skill-chips in-msg">
+                        {m.skills.map((s) => <span key={s} className="skill-chip">/{cmd(s)}</span>)}
+                      </div>
+                    )}
+                    {m.files.length > 0 && <FileStrip files={m.files} />}
+                    {m.text}
+                  </>
+                )
+              })()}
+            </div>
           ) : (
             <div key={i} className="msg assistant">{it.text ? <Md text={it.text} /> : busy && i === items.length - 1 ? <Spinner size="small" /> : null}</div>
           ),
@@ -245,42 +359,180 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
           </Button>
         </div>
       )}
-      <div className="chat-input">
+      <div
+        className={`chat-input${dropping ? ' dropping' : ''}`}
+        onDragOver={(e) => {
+          if (![...e.dataTransfer.types].includes('Files')) return
+          e.preventDefault()
+          setDropping(true)
+        }}
+        onDragLeave={() => setDropping(false)}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length) return
+          e.preventDefault()
+          setDropping(false)
+          void addFiles([...e.dataTransfer.files])
+        }}
+      >
+        {(files.length > 0 || uploading > 0) && (
+          <FileStrip
+            files={files}
+            uploading={uploading}
+            onRemove={(p) => setFiles((cur) => cur.filter((f) => f.path !== p))}
+          />
+        )}
+        {slash && (
+          <ul className="slash-menu" role="listbox" id="slash-menu" aria-label="แนบ skill">
+            {matches.length === 0 ? (
+              <li className="muted small">ไม่พบ skill ที่ตรงกับ "/{slash.query}"</li>
+            ) : (
+              matches.map((f, i) => (
+                <li
+                  key={f.name}
+                  id={`slash-${i}`}
+                  role="option"
+                  aria-selected={i === slash.active}
+                  className={i === slash.active ? 'on' : ''}
+                  onMouseDown={(e) => { e.preventDefault(); pickSkill(f) }}
+                  onMouseEnter={() => setSlash({ ...slash, active: i })}
+                >
+                  <code>/{cmd(f.name)}</code>
+                  <span>{f.title}</span>
+                </li>
+              ))
+            )}
+          </ul>
+        )}
+        {skills.length > 0 && (
+          <div className="skill-chips">
+            {skills.map((s) => (
+              <span key={s} className="skill-chip" title={kfiles.find((f) => f.name === s)?.title}>
+                /{cmd(s)}
+                <button type="button" aria-label={`เอา skill ${cmd(s)} ออก`} onClick={() => setSkills((cur) => cur.filter((x) => x !== s))}>
+                  <XIcon size={12} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <Textarea
+          ref={input}
+          role="combobox"
+          aria-expanded={!!slash}
+          aria-controls="slash-menu"
+          aria-autocomplete="list"
+          aria-activedescendant={slash && matches.length ? `slash-${slash.active}` : undefined}
           block
           rows={3}
           resize="none"
           aria-label="ข้อความถึง AI ผู้ช่วย"
           value={text}
-          placeholder="พิมพ์ข้อความ · Enter ส่ง · Shift+Enter ขึ้นบรรทัด"
-          onChange={(e) => setText(e.target.value)}
+          placeholder="พิมพ์ข้อความ · / แนบ skill · ลากไฟล์หรือวางภาพได้ · Enter ส่ง"
+          onChange={(e) => {
+            setText(e.target.value)
+            detectSlash(e.target.value, e.target.selectionStart ?? e.target.value.length)
+          }}
+          onClick={(e) => detectSlash(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+          onPaste={(e) => {
+            const pasted = [...e.clipboardData.files]
+            if (!pasted.length) return
+            e.preventDefault()
+            void addFiles(pasted)
+          }}
+          onBlur={() => setSlash(null)}
           onKeyDown={(e) => {
+            if (slash && !e.nativeEvent.isComposing) {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                return setSlash(null)
+              }
+              if (matches.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                e.preventDefault()
+                const d = e.key === 'ArrowDown' ? 1 : -1
+                return setSlash({ ...slash, active: (slash.active + d + matches.length) % matches.length })
+              }
+              if (matches.length && (e.key === 'Enter' || e.key === 'Tab')) {
+                e.preventDefault()
+                return pickSkill(matches[slash.active])
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
               void send()
             }
           }}
         />
-        <div className="row-between">
+        <div className="chat-actions">
           <IconButton
             size="small"
             variant="invisible"
             icon={TrashIcon}
             aria-label="ล้างแชต"
             disabled={busy || !items?.length}
-            onClick={async () => {
-              if (!confirm('ล้างประวัติแชตของเรื่องนี้? (การ์ดที่อนุมัติแล้วไม่ถูกย้อนกลับ)')) return
-              await api5.clear(seriesId)
-              setItems([])
+            onClick={() => setClearing(true)}
+          />
+          <IconButton
+            size="small"
+            variant="invisible"
+            icon={PaperclipIcon}
+            aria-label="แนบภาพหรือไฟล์"
+            disabled={busy || files.length >= 8}
+            onClick={() => filePick.current?.click()}
+          />
+          <input
+            ref={filePick}
+            type="file"
+            multiple
+            hidden
+            accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.markdown,.csv,.tsv,.json,.srt,.vtt,.fountain,.html,.htm,.xml,.yaml,.yml,.pdf,.docx"
+            onChange={(e) => {
+              void addFiles([...(e.target.files ?? [])])
+              e.target.value = ''
             }}
           />
+          <span className="spacer" />
           {busy ? (
             <Button size="small" leadingVisual={SquareFillIcon} onClick={() => void api5.stop(seriesId)}>หยุด</Button>
           ) : (
-            <Button size="small" variant="primary" leadingVisual={PaperAirplaneIcon} disabled={!text.trim()} onClick={() => void send()}>ส่ง</Button>
+            <Button size="small" variant="primary" leadingVisual={PaperAirplaneIcon} disabled={(!text.trim() && !files.length) || uploading > 0} onClick={() => void send()}>ส่ง</Button>
           )}
         </div>
       </div>
+      {clearing && (
+        <ConfirmDelete
+          what="ประวัติแชตของเรื่องนี้"
+          detail="ข้อความและการ์ดในแชตจะถูกลบ การ์ดที่ยังไม่ได้ตัดสินจะหายไปด้วย ส่วนที่อนุมัติแล้วยังอยู่ในข้อมูลตามเดิม"
+          onClose={() => setClearing(false)}
+          onConfirm={async () => {
+            await api5.clear(seriesId)
+            setItems([])
+            setAsks([])
+            setClearing(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Attached files: image thumbnails and document names (with remove buttons while composing). */
+function FileStrip({ files, uploading = 0, onRemove }: { files: { path: string; name: string }[]; uploading?: number; onRemove?: (path: string) => void }) {
+  const isImg = (p: string) => /\.(png|jpe?g|webp|gif)$/i.test(p)
+  return (
+    <div className="file-strip">
+      {files.map((f) => (
+        <span key={f.path} className={`file-chip${isImg(f.path) ? ' img' : ''}`} title={f.name}>
+          <a href={fileUrl(f.path)} target="_blank" rel="noreferrer">
+            {isImg(f.path) ? <img {...thumbProps(f.path, 160)} alt={f.name} /> : <><FileIcon size={14} /><span>{f.name}</span></>}
+          </a>
+          {onRemove && (
+            <button type="button" aria-label={`เอา ${f.name} ออก`} onClick={() => onRemove(f.path)}>
+              <XIcon size={12} />
+            </button>
+          )}
+        </span>
+      ))}
+      {uploading > 0 && <span className="file-chip"><Spinner size="small" /><span>กำลังอัปโหลด…</span></span>}
     </div>
   )
 }

@@ -11,11 +11,13 @@ const usd = (n: number | null | undefined, digits = 3) => (n == null ? '—' : `
  * Nothing is sent to OpenRouter until the user presses the confirm button.
  */
 export function GenerateImageDialog({
-  kind, id, onDone, onClose,
+  kind, id, onDone, onStarted, onClose,
 }: {
   kind: ImageTarget
   id: string
   onDone: () => void
+  /** called once the user confirmed and the generation started */
+  onStarted?: (g: Generation) => void
   onClose: () => void
 }) {
   const [plan, setPlan] = useState<ImagePlan | null>(null)
@@ -35,6 +37,7 @@ export function GenerateImageDialog({
     try {
       const g = await api3.startImage(kind, id, plan.prompt)
       setGen(g)
+      onStarted?.(g)
       const t0 = Date.now()
       timer.current = setInterval(async () => {
         setElapsed(Math.floor((Date.now() - t0) / 1000))

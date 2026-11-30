@@ -249,6 +249,8 @@ export type SeriesEvent =
   | { type: 'proposal' | 'decided'; proposal: Proposal }
   | { type: 'permission'; ask: PermissionAsk }
   | { type: 'permission_done'; id: string }
+  | { type: 'cleared' }
+export interface ChatFile { path: string; name: string; kind: 'image' | 'text'; size: number }
 export type ChatItem = { type: 'user' | 'assistant'; text: string } | { type: 'proposal'; proposal: Proposal }
 export type ChatEvent =
   | { type: 'text'; delta: string }
@@ -261,7 +263,9 @@ export const api5 = {
   history: (sid: string) => req<ChatItem[]>('GET', `/api/series/${sid}/chat`),
   clear: (sid: string) => req<{ ok: boolean }>('DELETE', `/api/series/${sid}/chat`),
   stop: (sid: string) => req<{ ok: boolean }>('POST', `/api/series/${sid}/chat/stop`),
-  decide: (id: string, approve: boolean) => req<Proposal>('POST', `/api/proposals/${id}/${approve ? 'approve' : 'reject'}`),
+  /** a generation proposal is approved with the id of the generation its cost dialog started */
+  decide: (id: string, approve: boolean, generationId?: string) =>
+    req<Proposal>('POST', `/api/proposals/${id}/${approve ? 'approve' : 'reject'}`, generationId ? { generationId } : undefined),
   proposals: (sid: string) => req<Proposal[]>('GET', `/api/series/${sid}/proposals`),
   agents: () => req<AgentInfo[]>('GET', '/api/acp/agents'),
   permissions: (sid: string) => req<PermissionAsk[]>('GET', `/api/series/${sid}/permissions`),
@@ -275,8 +279,18 @@ export const api5 = {
     return () => es.close()
   },
   /** POST and read the SSE stream. */
-  async send(sid: string, text: string, page: string, onEvent: (e: ChatEvent) => void) {
-    const r = await fetch(`/api/series/${sid}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, page }) })
+  /** upload files for the next chat message; send their {path, name} with it */
+  chatFiles: (sid: string, files: File[]) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return req<ChatFile[]>('POST', `/api/series/${sid}/chat/files`, fd)
+  },
+  async send(sid: string, text: string, page: string, onEvent: (e: ChatEvent) => void, skills: string[] = [], files: ChatFile[] = []) {
+    const r = await fetch(`/api/series/${sid}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, page, skills, files: files.map((f) => ({ path: f.path, name: f.name })) }),
+    })
     if (!r.ok || !r.body) {
       const j = await r.json().catch(() => ({}))
       onEvent({ type: 'error', message: (j as { error?: string }).error ?? `HTTP ${r.status}` })

@@ -3,6 +3,8 @@
 // own ACP session whose MCP server is this app's /mcp pinned to that series, so the agent reads the series and
 // PROPOSES changes as approval cards exactly like the built-in assistant. File system and terminal delegation are not
 // offered; anything the agent asks permission for is shown to the user in the chat.
+import { withSkills, type FileRef } from '../shared/skills.ts'
+import * as ATT from './attachments.ts'
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -179,20 +181,20 @@ function primer(seriesId: string) {
     `You are the AI assistant inside "Series Studio" for the AI-generated series "${s.title}" (series id ${seriesId}).`,
     'Answer in Thai, short and practical. Work ONLY through the "series-studio" MCP tools: get_overview / get_item / view_image / read_knowledge to read,',
     'propose_* to change anything (each call shows the user an approval card; nothing is saved until they approve — never claim it is saved).',
-    'Do not edit files or run commands for this. You cannot generate images or videos or spend money; plan_image / plan_video only estimate.',
+    'Do not edit files or run commands for this. You never start a paid generation yourself: propose_generate_image / propose_generate_video put a card the user confirms in the cost dialog.',
     'To write a scene\'s storyboard or video prompt: get_prompt_guide first, then propose_update_scene with storyboardPrompt / videoPrompt (not only in chat).',
     'Use the series details and lore as the source of truth; read story_craft.md and shot_direction.md before planning episodes or scenes.',
   ].join('\n')
 }
 
 // ---------------------------------------------------------------- a chat turn
-export async function runAcpChat(seriesId: string, userText: string, page: string, emit: (e: AG.ChatEvent) => void) {
+export async function runAcpChat(seriesId: string, userText: string, page: string, emit: (e: AG.ChatEvent) => void, skills: string[] = [], files: FileRef[] = []) {
   if (busy.has(seriesId)) throw new Error('กำลังตอบอยู่ — รอสักครู่หรือกดหยุด')
   busy.add(seriesId)
   const agentId = getSettings().chatAgent
   let reply = ''
   try {
-    AG.saveTurn(seriesId, 'user', userText)
+    AG.saveTurn(seriesId, 'user', withSkills(skills, userText, files))
     let r = running.get(seriesId)
     if (r && r.agentId !== agentId) {
       stopAgent(seriesId)
@@ -202,7 +204,18 @@ export async function runAcpChat(seriesId: string, userText: string, page: strin
       emit({ type: 'tool', name: `เปิด ${commandFor(agentId).label}…` })
       r = await start(seriesId, agentId)
     }
-    const text = `${r.primed ? '' : primer(seriesId) + '\n\n'}(ผู้ใช้กำลังดูหน้า: ${page || 'รายละเอียดเรื่อง'})\n\n${userText}`
+    const attached = AG.skillBlock(skills)
+    // documents go in as text; images are named by path for the MCP view_image tool
+    const fileParts: string[] = []
+    for (const f of files) {
+      const abs = ATT.check(seriesId, f.path)
+      fileParts.push(
+        ATT.isImage(f.path)
+          ? `Attached image "${f.name}": look at it with the series-studio view_image tool, path "${f.path}".`
+          : `=== Attached file "${f.name}" ===\n${await ATT.documentText(abs)}\n=== end of "${f.name}" ===`,
+      )
+    }
+    const text = `${r.primed ? '' : primer(seriesId) + '\n\n'}(ผู้ใช้กำลังดูหน้า: ${page || 'รายละเอียดเรื่อง'})\n\n${attached ? attached + '\n\n## The user\'s message\n' : ''}${userText}${fileParts.length ? '\n\n' + fileParts.join('\n\n') : ''}`
     r.primed = true
     const done = r.session.prompt(text)
     for (;;) {

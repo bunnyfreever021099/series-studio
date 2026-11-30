@@ -1,6 +1,8 @@
 // AI assistant in the right-hand chat. It can read the whole series and PROPOSE changes;
 // every write becomes a proposal card that the user approves or rejects. It cannot generate images or videos.
 import { randomUUID } from 'node:crypto'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { AssistantMessage, Context, Message, Tool, ToolCall } from '@earendil-works/pi-ai'
 import * as D from './db.ts'
@@ -11,7 +13,11 @@ import type { Data, Scene } from '../shared/types.ts'
 import { mainImage, landmarkImage, locationImageKind } from '../shared/mainImage.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI } from '../shared/validate.ts'
 import { getSettings } from './settings.ts'
-import { planImage } from './images.ts'
+import { withSkills, type FileRef } from '../shared/skills.ts'
+import * as ATT from './attachments.ts'
+import { planImage, getGeneration, type Target } from './images.ts'
+import { planVideo } from './videos.ts'
+import { landmarkTarget } from './landmarks.ts'
 
 D.db.exec(`
 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -87,6 +93,28 @@ export const TOOLS: Tool[] = [
       storyboardPrompt: str('English line-art storyboard image prompt — call get_prompt_guide(kind "storyboard") first and follow its rules'),
       videoPrompt: str('video prompt for the video model in Settings — call get_prompt_guide(kind "video") first and follow its rules and reference numbering'),
     }, ['id']),
+  },
+  {
+    name: 'propose_generate_image',
+    description:
+      'Propose generating ONE image: an item\'s sheet (character/location/prop), a scene\'s storyboard, or a landmark picture. The user sees a card and approves in the same cost dialog as the app\'s own button (model, price, references, exact prompt). The prompt used is the one saved in the app — put it in first with a proposal if needed.',
+    parameters: obj({
+      target: { type: 'string', enum: ['sheet', 'storyboard', 'landmark'] },
+      id: str('character/location/prop id for sheet or landmark; scene id for storyboard'),
+      landmark: str('landmark name (target landmark only)'),
+    }, ['target', 'id']),
+  },
+  {
+    name: 'propose_generate_video',
+    description:
+      'Propose generating the video of ONE scene with the video model in Settings. The user approves in the app\'s cost dialog (model, length, resolution, price, references, prompt check). Only one video runs at a time.',
+    parameters: obj({ sceneId: str('scene id') }, ['sceneId']),
+  },
+  {
+    name: 'view_item_image',
+    description:
+      'Look at an image of the series: the main image of a character/location/prop, a landmark picture (id = location id + landmark), or a scene\'s current storyboard (id = scene id). Use it to compare with images the user attached.',
+    parameters: obj({ id: str('character / location / prop / scene id'), landmark: str('landmark name (only with a location id)') }, ['id']),
   },
   {
     name: 'get_prompt_guide',
@@ -297,6 +325,46 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
       if (v.errors.length) checkerNote = ` Prompt checker found ${v.errors.length} error(s) for ${model}: ${v.errors.join(' | ')} — fix them with a new proposal.`
       else if (v.warnings.length) checkerNote = ` Prompt checker warnings: ${v.warnings.join(' | ')}`
     }
+  } else if (call.name === 'propose_generate_image') {
+    let targetKind: Target
+    let targetId: string
+    if (a.target === 'storyboard') {
+      const sc = D.getScene(String(a.id))
+      const ep = sc ? D.getEpisode(sc.episodeId) : null
+      if (!sc || !ep || ep.seriesId !== seriesId) return { text: `error: no scene ${String(a.id)}` }
+      targetKind = 'scene'
+      targetId = sc.id
+    } else {
+      const x = D.getAsset(String(a.id))
+      if (!x || x.seriesId !== seriesId) return { text: `error: no character/location/prop ${String(a.id)}` }
+      if (a.target === 'landmark') {
+        const name = String(a.landmark ?? '').trim()
+        if (x.kind !== 'locations' || !((x.data.landmarks as string[] | undefined) ?? []).includes(name))
+          return { text: `error: "${name}" is not a landmark of ${x.name} — use one from its landmark list` }
+        targetKind = 'landmark'
+        targetId = landmarkTarget(x.id, name)
+      } else {
+        targetKind = 'asset'
+        targetId = x.id
+      }
+    }
+    const plan = planImage(targetKind, targetId)
+    if (plan.problems.length) return { text: `error: cannot generate yet: ${plan.problems.join(' | ')}` }
+    args = { targetKind, targetId, model: plan.model, estimate: costText(plan.mock, plan.model.startsWith('chatgpt/'), plan.estimate.usd), refs: plan.refs.length }
+    summary = `สร้างภาพ · ${plan.title}`
+    checkerNote = ` Estimate: ${String(args.estimate)}.`
+  } else if (call.name === 'propose_generate_video') {
+    const sc = D.getScene(String(a.sceneId))
+    const ep = sc ? D.getEpisode(sc.episodeId) : null
+    if (!sc || !ep || ep.seriesId !== seriesId) return { text: `error: no scene ${String(a.sceneId)}` }
+    const plan = planVideo(sc.id)
+    if (plan.problems.length) return { text: `error: cannot generate yet: ${plan.problems.join(' | ')}` }
+    args = {
+      targetKind: 'scene', targetId: sc.id, model: plan.model, estimate: costText(plan.mock, false, plan.estimate.usd),
+      clip: `${plan.duration} วิ · ${plan.resolution} · ${plan.aspect}`, refs: plan.refs.length,
+    }
+    summary = `สร้างวิดีโอ · ${plan.title}`
+    checkerNote = ` Estimate: ${String(args.estimate)}.${plan.running ? ' Another video is running now; the user can confirm after it finishes.' : ''}`
   } else {
     return { text: `error: unknown tool ${call.name}` }
   }
@@ -311,15 +379,33 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
   }
 }
 
+const costText = (mock: boolean, quota: boolean, usd: number | null) =>
+  mock ? '$0 (โหมดทดสอบ)' : quota ? 'ใช้โควตา ChatGPT' : usd != null ? `ประมาณ $${usd.toFixed(3)}` : 'ไม่ทราบราคาล่วงหน้า'
+
+const GENERATE = /^propose_generate_(image|video)$/
+
 const promptData = (storyboardPrompt: unknown, videoPrompt: unknown): Data => ({
   ...(storyboardPrompt !== undefined ? { storyboardPrompt } : {}),
   ...(videoPrompt !== undefined ? { videoPrompt } : {}),
 })
 
-export function decideProposal(id: string, approve: boolean): Proposal {
+/**
+ * Approve or reject a proposal. A generation proposal is approved only through the app's cost dialog: the dialog
+ * starts the generation itself and passes its id here, so nothing is ever generated by approving a card alone.
+ */
+export function decideProposal(id: string, approve: boolean, generationId?: string): Proposal {
   const p = getProposal(id)
   if (!p) throw new Error('ไม่พบข้อเสนอ')
   if (p.status !== 'pending') throw new Error('ข้อเสนอนี้ตัดสินไปแล้ว')
+  if (approve && GENERATE.test(p.tool)) {
+    const g = generationId ? getGeneration(generationId) : null
+    if (!g || g.targetKind !== p.args.targetKind || g.targetId !== p.args.targetId || g.media !== (p.tool.endsWith('video') ? 'video' : 'image') || g.createdAt < p.createdAt)
+      throw new Error('ยืนยันได้จากหน้ารายละเอียดค่าใช้จ่ายเท่านั้น')
+    D.db.prepare('UPDATE proposals SET status=?, result=?, decided_at=? WHERE id=?').run('approved', g.id, new Date().toISOString(), id)
+    const np = getProposal(id)!
+    seriesEvents.emit(np.seriesId, { type: 'decided', proposal: np })
+    return np
+  }
   const done = (status: Proposal['status'], result: string | null) => {
     D.db.prepare('UPDATE proposals SET status=?, result=?, decided_at=? WHERE id=?').run(status, result, new Date().toISOString(), id)
     const np = getProposal(id)!
@@ -364,12 +450,46 @@ export function decideProposal(id: string, approve: boolean): Proposal {
 }
 
 // ---------------------------------------------------------------- chat transcript
-function loadMessages(seriesId: string, limit = 60): Message[] {
+async function loadMessages(seriesId: string, limit = 60): Promise<Message[]> {
   const rows = D.db.prepare('SELECT message FROM chat_messages WHERE series_id=? ORDER BY seq DESC LIMIT ?').all(seriesId, limit) as Row[]
   const msgs = rows.reverse().map((r) => JSON.parse(String(r.message)) as Message)
   // never start the window with a dangling tool result
   while (msgs.length && msgs[0].role === 'toolResult') msgs.shift()
+  // images are stored as "file:<path under data>" (keeps the database small); load them for the model here
+  for (const m of msgs) {
+    if ((m.role !== 'user' && m.role !== 'toolResult') || typeof m.content === 'string') continue
+    const parts: typeof m.content = []
+    for (const c of m.content) {
+      if (c.type === 'image' && c.data.startsWith('file:')) {
+        const img = await ATT.imageData(c.data.slice(5))
+        parts.push(img ? { type: 'image', ...img } : { type: 'text', text: '(ภาพนี้ถูกลบไปแล้ว)' })
+      } else parts.push(c)
+    }
+    ;(m as { content: unknown }).content = parts
+  }
   return msgs
+}
+
+/** Path of the image an item stands for: main image, landmark picture, or a scene's current storyboard. */
+export function itemImagePath(seriesId: string, id: string, landmark?: string): { path: string; label: string } | { error: string } {
+  const a = D.getAsset(id)
+  if (a && a.seriesId === seriesId) {
+    if (landmark) {
+      const p = landmarkImage(a, landmark)
+      return p ? { path: p.path, label: `landmark "${landmark}" of ${a.name}` } : { error: `landmark "${landmark}" of ${a.name} has no picture` }
+    }
+    const m = mainImage(a)
+    return m ? { path: m.path, label: `main image of ${a.name} (${m.source === 'upload' ? 'uploaded' : 'generated sheet'})` } : { error: `${a.name} has no main image` }
+  }
+  const sc = D.getScene(id)
+  const ep = sc ? D.getEpisode(sc.episodeId) : null
+  if (sc && ep && ep.seriesId === seriesId) {
+    const list = (sc.data.storyboards as { path: string }[] | undefined) ?? []
+    const pick = sc.data.activeStoryboard as string | undefined
+    const path = pick && list.some((v) => v.path === pick) ? pick : list[list.length - 1]?.path
+    return path ? { path, label: `current storyboard of scene "${sc.title}" (EP${String(ep.number).padStart(2, '0')})` } : { error: `scene "${sc.title}" has no storyboard yet` }
+  }
+  return { error: `no item ${id} in this series — call get_overview for ids` }
 }
 function saveMessage(seriesId: string, m: Message) {
   const seq = Number((D.db.prepare('SELECT COALESCE(MAX(seq),0)+1 n FROM chat_messages WHERE series_id=?').get(seriesId) as Row).n)
@@ -384,8 +504,12 @@ export function saveTurn(seriesId: string, role: 'user' | 'assistant', text: str
     stopReason: 'stop', timestamp: Date.now(),
   } as unknown as Message)
 }
+/** Clear the conversation: messages and every card in it (cards from outside agents too, pending ones included). */
 export function clearChat(seriesId: string) {
   D.db.prepare('DELETE FROM chat_messages WHERE series_id=?').run(seriesId)
+  D.db.prepare('DELETE FROM proposals WHERE series_id=?').run(seriesId)
+  rmSync(join(D.DATA_DIR, 'series', seriesId, 'chat'), { recursive: true, force: true }) // files attached in the chat
+  seriesEvents.emit(seriesId, { type: 'cleared' }) // other open views drop their cards and pending count
 }
 
 /** Transcript for the UI: user text, assistant text, and proposal cards (in order). */
@@ -402,7 +526,7 @@ export function chatHistory(seriesId: string) {
   for (const r of rows) {
     flushExternal(String(r.created_at))
     const m = JSON.parse(String(r.message)) as Message
-    if (m.role === 'user') out.push({ type: 'user', text: typeof m.content === 'string' ? m.content : m.content.map((c) => ('text' in c ? c.text : '')).join('') })
+    if (m.role === 'user') out.push({ type: 'user', text: typeof m.content === 'string' ? m.content : (m.content.find((c) => c.type === 'text') as { text: string } | undefined)?.text ?? '' })
     else if (m.role === 'assistant') {
       const text = m.content.filter((c) => c.type === 'text').map((c) => (c as { text: string }).text).join('')
       if (text.trim()) out.push({ type: 'assistant', text })
@@ -422,8 +546,9 @@ function systemPrompt(seriesId: string, page: string) {
     'You help think up episode titles, characters, locations, props, plot and scenes, using the series details and lore as the source of truth. Never contradict the lore.',
     'Call get_overview whenever you need current data or ids. To change anything, call a propose_* tool: each call shows the user a card to approve. Nothing is saved until they approve, so never say it is saved. One proposal per item; keep proposals small and concrete.',
     'Items you propose to create do not exist yet: wait for approval before referencing them in scenes.',
-    'You cannot generate images or videos and cannot spend money: the user presses สร้าง sheet / สร้าง storyboard / สร้างวิดีโอ in the app.',
+    'Generating images and videos costs money or quota: you never start one yourself. Use propose_generate_image / propose_generate_video; the user sees the cost dialog (model, price, references, prompt) and confirms there. Make sure the prompt is in the app first. Never say an image or video is made until the user confirms; one video at a time.',
     'You CAN write prompts into the app: a scene\'s storyboard and video prompts (propose_update_scene with storyboardPrompt / videoPrompt — call get_prompt_guide first and follow its rules exactly) and an item\'s sheet prompt (sheetPrompt). When the user asks for a prompt, put it in with a proposal instead of only pasting it in chat.',
+    'The user can attach images and documents to a message. Images: look carefully and compare with the series (view_item_image shows a main image, landmark picture or a scene storyboard). Documents (story details, dialogue): use them as the user asks — e.g. propose the details into the app, or suggest edits to the dialogue — always through propose_* cards.',
     'Whether an item has a picture is in get_overview (mainImage: uploaded image / generated sheet / none). Never tell the user something has no picture without checking that.',
     'Field values are Thai. Dialogue: write it only if the user asks; keep Thai lines in Thai script, and add an English-letter pronunciation in brackets only in the spelling style the user already uses. Scene durations are whole seconds.',
     `The user is currently looking at: ${page || 'the series'}.`,
@@ -444,15 +569,40 @@ export type ChatEvent =
 const running = new Map<string, AbortController>()
 export const stopChat = (seriesId: string) => running.get(seriesId)?.abort()
 
-export async function runChat(seriesId: string, userText: string, page: string, emit: (e: ChatEvent) => void) {
+/** The full text of the skills (knowledge files) the user attached to this message, for this turn only. */
+export function skillBlock(skills: string[]): string {
+  if (!skills.length) return ''
+  return [
+    '## Skills the user attached to this message',
+    'Follow these instructions for this request; they take priority over your general habits (not over the approval rules).',
+    knowledgeFor(...skills),
+  ].join('\n\n')
+}
+
+/** The user's message with its attachments: images as pictures, documents as their text. */
+async function userMessage(seriesId: string, userText: string, skills: string[], files: FileRef[]): Promise<Message> {
+  if (!files.length) return { role: 'user', content: withSkills(skills, userText), timestamp: Date.now() }
+  const content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[] = [{ type: 'text', text: withSkills(skills, userText, files) }]
+  for (const f of files) {
+    const abs = ATT.check(seriesId, f.path)
+    if (ATT.isImage(f.path)) {
+      content.push({ type: 'text', text: `Attached image "${f.name}":` })
+      content.push({ type: 'image', data: `file:${f.path}`, mimeType: 'image/webp' })
+    } else content.push({ type: 'text', text: `=== Attached file "${f.name}" ===\n${await ATT.documentText(abs)}\n=== end of "${f.name}" ===` })
+  }
+  return { role: 'user', content, timestamp: Date.now() }
+}
+
+export async function runChat(seriesId: string, userText: string, page: string, emit: (e: ChatEvent) => void, skills: string[] = [], files: FileRef[] = []) {
   if (running.has(seriesId)) throw new Error('กำลังตอบอยู่ — รอสักครู่หรือกดหยุด')
   const abort = new AbortController()
   running.set(seriesId, abort)
   try {
-    const user: Message = { role: 'user', content: userText, timestamp: Date.now() }
+    const user = await userMessage(seriesId, userText, skills, files)
+    const attached = skillBlock(skills)
     saveMessage(seriesId, user)
     for (let round = 0; round < 8; round++) {
-      const context: Context = { systemPrompt: systemPrompt(seriesId, page), messages: loadMessages(seriesId), tools: TOOLS }
+      const context: Context = { systemPrompt: systemPrompt(seriesId, page) + (attached ? `\n\n${attached}` : ''), messages: await loadMessages(seriesId), tools: TOOLS }
       const stream = await streamChat(context, abort.signal)
       for await (const ev of stream) {
         if (ev.type === 'text_delta') emit({ type: 'text', delta: ev.delta })
@@ -469,7 +619,17 @@ export async function runChat(seriesId: string, userText: string, page: string, 
       for (const call of calls) {
         let text: string
         let proposalId: string | undefined
+        let image: string | undefined
         if (call.name === 'get_overview') text = JSON.stringify(overview(seriesId))
+        else if (call.name === 'view_item_image') {
+          const a = call.arguments as { id?: string; landmark?: string }
+          const r = itemImagePath(seriesId, String(a.id ?? ''), a.landmark ? String(a.landmark) : undefined)
+          if ('error' in r) text = `error: ${r.error}`
+          else {
+            text = `Image: ${r.label}`
+            image = r.path
+          }
+        }
         else if (call.name === 'get_prompt_guide') {
           const a = call.arguments as { sceneId?: string; kind?: string }
           text = JSON.stringify(promptGuide(seriesId, String(a.sceneId ?? ''), a.kind === 'video' ? 'video' : 'storyboard'))
@@ -482,7 +642,8 @@ export async function runChat(seriesId: string, userText: string, page: string, 
           }
         }
         saveMessage(seriesId, {
-          role: 'toolResult', toolCallId: call.id, toolName: call.name, content: [{ type: 'text', text }],
+          role: 'toolResult', toolCallId: call.id, toolName: call.name,
+          content: image ? [{ type: 'text', text }, { type: 'image', data: `file:${image}`, mimeType: 'image/webp' }] : [{ type: 'text', text }],
           isError: text.startsWith('error'), timestamp: Date.now(), details: proposalId ? { proposalId } : undefined,
         } as Message)
       }

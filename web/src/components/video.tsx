@@ -2,14 +2,14 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
-import { api4, fileUrl, thumbProps, type TakeRef, type VideoPlan } from '../api.ts'
+import { api4, fileUrl, thumbProps, type Generation, type TakeRef, type VideoPlan } from '../api.ts'
 import { ValidationView } from './suggest.tsx'
 
 const usd = (n: number | null | undefined, d = 3) => (n == null ? '—' : `$${n.toFixed(d)}`)
 const kindTh: Record<string, string> = { storyboard: 'storyboard', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', prop: 'ภาพหลักพร็อพ' }
 
 /** Confirm a paid video generation. Submits only on the confirm button; then the scene card tracks progress. */
-export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: string; onStarted: () => void; onClose: () => void }) {
+export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: string; onStarted: (g: Generation) => void; onClose: () => void }) {
   const [plan, setPlan] = useState<VideoPlan | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -21,8 +21,8 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
     setBusy(true)
     setErr(null)
     try {
-      await api4.startVideo(sceneId, plan.prompt, plan.estimate.usd)
-      onStarted()
+      const g = await api4.startVideo(sceneId, plan.prompt, plan.estimate.usd)
+      onStarted(g)
       onClose()
     } catch (e) {
       setErr((e as Error).message)

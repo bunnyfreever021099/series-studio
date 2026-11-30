@@ -16,6 +16,7 @@ import * as K from './knowledge.ts'
 import * as P from './prompts.ts'
 import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
+import * as ATT from './attachments.ts'
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
@@ -466,15 +467,45 @@ app.post('/api/series/:sid/chat/stop', (c) => {
   void ACP.cancelAcp(c.req.param('sid'))
   return c.json({ ok: true })
 })
+// files for the next chat message (multipart field "files"); returns their paths to send with the message
+app.post('/api/series/:sid/chat/files', async (c) => {
+  const sid = c.req.param('sid')
+  if (!D.getSeries(sid)) return c.json(notFound, 404)
+  const form = await c.req.formData()
+  const list = form.getAll('files').filter((f): f is File => f instanceof File)
+  if (!list.length) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  if (list.length > ATT.MAX_FILES) return c.json({ error: `แนบได้ไม่เกิน ${ATT.MAX_FILES} ไฟล์` }, 400)
+  try {
+    const out = []
+    for (const f of list) out.push(ATT.save(sid, f.name, Buffer.from(await f.arrayBuffer())))
+    return c.json(out)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 app.post('/api/series/:sid/chat', async (c) => {
   const sid = c.req.param('sid')
   if (!D.getSeries(sid)) return c.json(notFound, 404)
-  const { text, page } = await c.req.json<{ text: string; page?: string }>()
+  const { text, page, skills: asked, files: rawFiles } = await c.req.json<{ text: string; page?: string; skills?: string[]; files?: { path: string; name: string }[] }>()
   if (!text?.trim()) return c.json({ error: 'ข้อความว่าง' }, 400)
+  // files uploaded first through /chat/files; only this series' chat folder
+  const files = (Array.isArray(rawFiles) ? rawFiles : []).map((f) => ({ path: String(f.path), name: String(f.name ?? f.path) }))
+  if (files.length > ATT.MAX_FILES) return c.json({ error: `แนบได้ไม่เกิน ${ATT.MAX_FILES} ไฟล์ต่อข้อความ` }, 400)
+  try {
+    for (const f of files) ATT.check(sid, f.path)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+  // skills = knowledge files picked with "/" in the chat box
+  const known = new Set(K.listKnowledge().map((k) => k.name))
+  const skills = [...new Set((Array.isArray(asked) ? asked : []).map(String))]
+  const unknown = skills.filter((s) => !known.has(s))
+  if (unknown.length) return c.json({ error: `ไม่พบ skill ${unknown.join(', ')}` }, 400)
+  if (skills.length > 6) return c.json({ error: 'แนบ skill ได้ไม่เกิน 6 อันต่อข้อความ' }, 400)
   return streamSSE(c, async (sse) => {
     const emit = (e: AG.ChatEvent) => void sse.writeSSE({ data: JSON.stringify(e) })
-    if (getSettings().chatAgent === 'builtin') await AG.runChat(sid, text.trim(), page ?? '', emit)
-    else await ACP.runAcpChat(sid, text.trim(), page ?? '', emit)
+    if (getSettings().chatAgent === 'builtin') await AG.runChat(sid, text.trim(), page ?? '', emit, skills, files)
+    else await ACP.runAcpChat(sid, text.trim(), page ?? '', emit, skills, files)
   })
 })
 // ---------- Google Flow hand-off (see server/flow.ts and extension/) ----------
@@ -545,11 +576,12 @@ app.get('/api/series/:sid/events', (c) => {
 
 // ---------- MCP (for outside agents; see server/mcp.ts) ----------
 app.all('/mcp', (c) => handleMcp(c.req.raw))
-app.post('/api/proposals/:id/:decision', (c) => {
+app.post('/api/proposals/:id/:decision', async (c) => {
   const d = c.req.param('decision')
   if (d !== 'approve' && d !== 'reject') return c.json(notFound, 404)
   try {
-    return c.json(AG.decideProposal(c.req.param('id'), d === 'approve'))
+    const body = await c.req.json<{ generationId?: string }>().catch(() => ({}) as { generationId?: string })
+    return c.json(AG.decideProposal(c.req.param('id'), d === 'approve', body.generationId))
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }
