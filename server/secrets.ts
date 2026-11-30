@@ -47,6 +47,8 @@ export const secrets = {
       else delete s.openrouterKey
       save(s)
     }),
+  /** Is a pi-ai credential stored for this provider id (sync, for plan checks)? */
+  hasPiCredential: (id: string) => !!load().pi?.[id],
   deviceId(): string {
     const s = load()
     if (s.deviceId) return s.deviceId

@@ -9,6 +9,7 @@ import { getSettings } from './settings.ts'
 import { placeholderPng } from './png.ts'
 import type { ImageRef } from '../shared/types.ts'
 import { mainImage } from '../shared/mainImage.ts'
+import { CHATGPT_IMAGE, CHATGPT_MAX_REFS, generateChatGPTImage } from './chatgpt-image.ts'
 
 // Capabilities and prices read from GET /api/v1/images/models/<id>/endpoints (2026-11-29).
 export const IMAGE_CAPS: Record<string, {
@@ -19,6 +20,14 @@ export const IMAGE_CAPS: Record<string, {
   price: (o: { resolution?: string; refs: number }) => number | null // null = token priced
   priceNote: string
 }> = {
+  // the user's own ChatGPT (Codex) sign-in: no per-image price, uses their plan quota (see chatgpt-image.ts)
+  [CHATGPT_IMAGE]: {
+    maxRefs: CHATGPT_MAX_REFS,
+    quality: ['low', 'medium', 'high'],
+    aspects: ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16', '21:9', '4:5', '5:4', '2:1', '1:2'],
+    price: () => 0,
+    priceNote: 'ไม่ผ่าน OpenRouter — ใช้โควตาแพ็กเกจ ChatGPT ของคุณ · ได้ภาพ 1536×1024, 1024×1536 หรือ 1024×1024 ตามสัดส่วนที่ใกล้สุด · คุณภาพจริงมักเป็นระดับกลาง',
+  },
   'bytedance-seed/seedream-5-5': {
     maxRefs: 10,
     resolution: ['1K', '1.5K', '2K'],
@@ -179,8 +188,10 @@ export function planImage(targetKind: 'asset' | 'scene', targetId: string): Imag
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   const usable = refs.slice(0, caps.maxRefs)
   const droppedRefs = refs.length - usable.length
-  const hasKey = !!secrets.getOpenRouterKey()
-  if (!hasKey && !s.mockGeneration) problems.push('ยังไม่ได้ใส่ OpenRouter API key (หน้าตั้งค่า)')
+  const viaChatGPT = s.imageModel === CHATGPT_IMAGE
+  const hasKey = viaChatGPT ? secrets.hasPiCredential('openai-codex') : !!secrets.getOpenRouterKey()
+  if (!hasKey && !s.mockGeneration)
+    problems.push(viaChatGPT ? 'ยังไม่ได้เข้าสู่ระบบ "ChatGPT Codex" (ตั้งค่า → AI ผู้ช่วย)' : 'ยังไม่ได้ใส่ OpenRouter API key (หน้าตั้งค่า)')
 
   const quality = caps.quality ? s.imageQuality : undefined
   const resolution = caps.resolution ? s.imageResolution : undefined
@@ -239,6 +250,16 @@ async function run(id: string, plan: ImagePlan) {
     await new Promise((r) => setTimeout(r, 1500))
     const [w, h] = DIMS[plan.aspect] ?? [1280, 720]
     bytes = placeholderPng(w, h)
+  } else if (plan.model === CHATGPT_IMAGE) {
+    const out = await generateChatGPTImage({
+      prompt: plan.prompt,
+      aspect: plan.aspect,
+      quality: plan.quality ?? 'high',
+      references: plan.refs.map((r) => dataUrl(r.path)),
+    })
+    bytes = out.bytes
+    ext = out.ext
+    cost = 0 // ChatGPT plan quota, not money
   } else {
     const body: Record<string, unknown> = {
       model: plan.model,

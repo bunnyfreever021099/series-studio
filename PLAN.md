@@ -198,7 +198,11 @@
 - agent ที่ไม่ต่อ MCP ที่ส่งไป: แสดงคำเตือนพร้อมคำสั่งตั้ง MCP ด้วยมือ
 - เวอร์ชันและชื่อแพ็กเกจ adapter ต้องเช็กจาก ACP registry ตอนลงมือ (เปลี่ยนบ่อย)
 
-### 10.4 เฟส C — ChatGPT Image ผ่าน Codex OAuth
+### 10.4 เฟส C — ChatGPT Image ผ่าน Codex OAuth ✅ โค้ดเสร็จ 30 พ.ย. 2026
+
+ทำแล้ว: `server/chatgpt-image.ts` เรียก `chatgpt.com/backend-api/codex/images/generations` และ `images/edits` แบบเดียวกับ plugin ของ Hermes (ไม่ผ่าน chat model) ใช้ token จากการเข้าสู่ระบบ "ChatGPT Codex" ของ pi-ai (ต้องมี `chatgpt_account_id` — token ของ "Sign in with ChatGPT" แบบ openai ไม่มี) แอประบุตัวเป็น `series-studio` ตามที่ OpenAI ขอจาก client ภายนอก, แนบภาพอ้างอิงได้ 16, ขนาด 1536×1024 / 1024×1536 / 1024×1024, หน้ายืนยันแสดง "ใช้โควตา ChatGPT" แทนราคา
+ยังไม่ได้ทดสอบเจนจริง: ต้องให้ผู้ใช้เข้าสู่ระบบ ChatGPT Codex ก่อน
+
 - provider ภาพตัวที่ 2 ข้าง OpenRouter: เรียก Codex Responses API พร้อม tool `image_generation` ด้วย token OAuth ที่แอปมีอยู่แล้ว (แนวทาง plugin `image_gen/openai-codex` ของ Hermes Agent)
 - รองรับภาพอ้างอิงเป็น `input_image` (สูงสุด 16) → ใช้กับ sheet และ storyboard ได้
 - ข้อจำกัดที่ทราบ: คุณภาพราว medium ไม่ว่าขอระดับไหน, ใช้โควตา ChatGPT ของผู้ใช้ (หน้าเว็บแสดง "$0 · ใช้โควตา ChatGPT"), ไม่มีราคาต่อภาพ

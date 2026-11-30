@@ -52,7 +52,8 @@ export function GenerateImageDialog({
 
   const running = gen?.status === 'running'
   const blocked = !plan || plan.problems.length > 0
-  const costLabel = plan?.mock ? 'ไม่เสียเงิน (โหมดทดสอบ)' : plan?.estimate.usd != null ? `ประมาณ ${usd(plan.estimate.usd)}` : 'ยังไม่ทราบราคาแน่นอน'
+  const viaChatGPT = plan?.model.startsWith('chatgpt/')
+  const costLabel = plan?.mock ? 'ไม่เสียเงิน (โหมดทดสอบ)' : viaChatGPT ? 'ใช้โควตา ChatGPT' : plan?.estimate.usd != null ? `ประมาณ ${usd(plan.estimate.usd)}` : 'ยังไม่ทราบราคาแน่นอน'
 
   return (
     <Dialog
@@ -84,7 +85,7 @@ export function GenerateImageDialog({
             </Flash>
           ) : (
             <Flash variant="warning">
-              <AlertIcon /> การกดยืนยันจะเรียก OpenRouter และ<b>เสียเงินจริง</b> {costLabel}
+              <AlertIcon /> {viaChatGPT ? <>การกดยืนยันจะส่งงานไปที่ ChatGPT ด้วยบัญชีของคุณ และ<b>ใช้โควตาแพ็กเกจ ChatGPT</b> (ไม่ผ่าน OpenRouter ไม่คิดเงินเพิ่ม)</> : <>การกดยืนยันจะเรียก OpenRouter และ<b>เสียเงินจริง</b> {costLabel}</>}
             </Flash>
           )}
           {plan.problems.map((p) => (
@@ -100,7 +101,7 @@ export function GenerateImageDialog({
               <tr>
                 <th>ราคา</th>
                 <td>
-                  <b>{plan.mock ? '$0 (ทดสอบ)' : plan.estimate.usd != null ? `≈ ${usd(plan.estimate.usd)}` : 'ไม่ทราบล่วงหน้า'}</b>
+                  <b>{plan.mock ? '$0 (ทดสอบ)' : viaChatGPT ? 'ใช้โควตา ChatGPT (ไม่คิดเงินเพิ่ม)' : plan.estimate.usd != null ? `≈ ${usd(plan.estimate.usd)}` : 'ไม่ทราบล่วงหน้า'}</b>
                   <div className="muted small">{plan.estimate.basis}</div>
                 </td>
               </tr>

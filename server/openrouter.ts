@@ -53,7 +53,7 @@ export async function modelCatalog() {
         pricing: (v?.pricing_skus as Record<string, string>) ?? {},
       }
     }),
-    image: IMAGE_MODELS.map((m) => {
+    image: IMAGE_MODELS.filter((m) => !m.id.startsWith('chatgpt/')).map((m) => {
       const i = ilist.find((x) => x.id === m.id)
       return { ...m, found: !!i, pricing: (i?.pricing as Record<string, string>) ?? {} }
     }),

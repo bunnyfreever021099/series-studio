@@ -87,6 +87,14 @@ export function loginStatus() {
   return { provider, state, authUrl, message, error }
 }
 
+/** A fresh access token of the "ChatGPT Codex" sign-in (refreshed by pi-ai when near expiry). */
+export async function codexAccessToken(): Promise<string> {
+  const a = await models.getAuth('openai-codex')
+  const token = a?.auth.apiKey
+  if (!token) throw new Error('ยังไม่ได้เข้าสู่ระบบ "ChatGPT Codex" — ตั้งค่า → AI ผู้ช่วย → เลือก ChatGPT Codex แล้วเข้าสู่ระบบ')
+  return token
+}
+
 export async function chatStatus() {
   const out: Record<string, { signedIn: boolean; expires?: number }> = {}
   for (const p of CHAT_PROVIDERS) {

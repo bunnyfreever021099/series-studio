@@ -177,6 +177,25 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
               <FormControl.Caption>คิดเงินตาม token — คุณภาพสูงขึ้นแพงขึ้น ราคาจริงจะถูกบันทึกหลังเจนครั้งแรกและใช้เป็นราคาประมาณครั้งต่อไป</FormControl.Caption>
             </FormControl>
           )}
+          {s.imageModel === 'chatgpt/gpt-image-2' && (
+            <>
+              <FormControl>
+                <FormControl.Label>คุณภาพ (ChatGPT Image)</FormControl.Label>
+                <Select value={['low', 'medium', 'high'].includes(s.imageQuality) ? s.imageQuality : 'high'} onChange={(e) => void set({ imageQuality: e.target.value })}>
+                  {['low', 'medium', 'high'].map((q) => (
+                    <Select.Option key={q} value={q}>{q}</Select.Option>
+                  ))}
+                </Select>
+              </FormControl>
+              <Flash variant={data.chat['openai-codex']?.signedIn ? 'default' : 'warning'}>
+                สร้างภาพด้วยบัญชี ChatGPT ของคุณ (gpt-image-2) <b>ไม่ผ่าน OpenRouter และไม่คิดเงินเพิ่ม</b> แต่ใช้โควตาแพ็กเกจ ChatGPT · แนบภาพอ้างอิงได้สูงสุด 16 ภาพ
+                <br />
+                ต้องเข้าสู่ระบบแบบ <b>ChatGPT Codex</b> ในแท็บ AI ผู้ช่วย{data.chat['openai-codex']?.signedIn ? ' (เข้าสู่ระบบแล้ว)' : ' — ยังไม่ได้เข้าสู่ระบบ'}
+                <br />
+                ข้อจำกัด: เป็นช่องทางของ Codex ไม่ใช่ API สาธารณะ อาจเปลี่ยนได้ · ได้ภาพ 3 ขนาด (1536×1024, 1024×1536, 1024×1024) · คุณภาพจริงมักเป็นระดับกลางแม้ขอ high
+              </Flash>
+            </>
+          )}
           {s.imageModel === 'bytedance-seed/seedream-5-5' && (
             <FormControl>
               <FormControl.Label>ความละเอียด (Seedream)</FormControl.Label>

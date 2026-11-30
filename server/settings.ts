@@ -3,6 +3,7 @@ import { db } from './db.ts'
 export const IMAGE_MODELS = [
   { id: 'bytedance-seed/seedream-5-5', label: 'Seedream 5.5' },
   { id: 'openai/gpt-image-2.6-sunburst', label: 'GPT Image 2.6 Sunburst' },
+  { id: 'chatgpt/gpt-image-2', label: 'ChatGPT Image (gpt-image-2 · โควตา ChatGPT)' },
 ] as const
 export const VIDEO_MODELS = [
   { id: 'bytedance/seedance-2.5', label: 'Seedance 2.5' },
