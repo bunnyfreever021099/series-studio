@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, ImageIcon, StarFillIcon, StarIcon, TrashIcon, SparklesFillIcon } from '@primer/octicons-react'
-import { api3, fileUrl, thumbProps, thumbUrl, type Generation, type ImagePlan, type VersionRef } from '../api.ts'
+import { api3, fileUrl, thumbProps, thumbUrl, type Generation, type ImagePlan, type VersionRef, type ImageTarget } from '../api.ts'
 
 const usd = (n: number | null | undefined, digits = 3) => (n == null ? '—' : `$${n.toFixed(digits)}`)
 
@@ -13,7 +13,7 @@ const usd = (n: number | null | undefined, digits = 3) => (n == null ? '—' : `
 export function GenerateImageDialog({
   kind, id, onDone, onClose,
 }: {
-  kind: 'asset' | 'scene'
+  kind: ImageTarget
   id: string
   onDone: () => void
   onClose: () => void

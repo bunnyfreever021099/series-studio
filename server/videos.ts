@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import * as D from './db.ts'
 import { secrets } from './secrets.ts'
 import { getSettings } from './settings.ts'
-import { mainImage } from '../shared/mainImage.ts'
+import { mainImage, landmarkImage } from '../shared/mainImage.ts'
 import { dataUrl, finish, getGeneration, type Generation } from './images.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
@@ -84,9 +84,14 @@ export function planVideo(sceneId: string): VideoPlan {
   const series = D.getSeries(ep.seriesId)!
   const all = [...D.listAssets(series.id, 'characters'), ...D.listAssets(series.id, 'locations'), ...D.listAssets(series.id, 'props')]
   const byId = Object.fromEntries(all.map((a) => [a.id, a]))
-  const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name]))).map((r) => ({
+  const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId).map((r) => ({
     ...r,
-    path: r.kind === 'storyboard' ? activePath(sc.data, 'storyboards', 'activeStoryboard') : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
+    path:
+      r.kind === 'storyboard'
+        ? activePath(sc.data, 'storyboards', 'activeStoryboard')
+        : r.kind === 'landmark'
+          ? (r.id && byId[r.id] ? (landmarkImage(byId[r.id], r.name)?.path ?? null) : null)
+          : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
   }))
   const prompt = String(sc.data.videoPrompt ?? '').trim()
   const aspect = String(series.data.aspect ?? '16:9')

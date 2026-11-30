@@ -8,7 +8,8 @@ import { secrets } from './secrets.ts'
 import { getSettings } from './settings.ts'
 import { placeholderPng } from './png.ts'
 import type { ImageRef } from '../shared/types.ts'
-import { mainImage } from '../shared/mainImage.ts'
+import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind } from '../shared/mainImage.ts'
+import * as LM from './landmarks.ts'
 import { CHATGPT_IMAGE, CHATGPT_MAX_REFS, generateChatGPTImage } from './chatgpt-image.ts'
 
 // Capabilities and prices read from GET /api/v1/images/models/<id>/endpoints (2026-11-29).
@@ -59,9 +60,9 @@ function db() {
 export interface Generation {
   id: string
   seriesId: string
-  targetKind: 'asset' | 'scene'
+  targetKind: Target
   targetId: string
-  purpose: 'sheet' | 'storyboard' | 'video'
+  purpose: 'sheet' | 'storyboard' | 'landmark' | 'video'
   media: 'image' | 'video'
   model: string
   params: Record<string, unknown>
@@ -77,6 +78,8 @@ export interface Generation {
   finishedAt: string | null
 }
 type Row = Record<string, unknown>
+/** 'landmark' targets one spot of a location: targetId = "<assetId>~<landmark name>" (see landmarks.ts) */
+export type Target = 'asset' | 'scene' | 'landmark'
 const toGen = (r: Row): Generation => ({
   id: String(r.id), seriesId: String(r.series_id), targetKind: r.target_kind as Generation['targetKind'],
   targetId: String(r.target_id), purpose: r.purpose as Generation['purpose'], media: r.media as Generation['media'],
@@ -108,10 +111,10 @@ function lastActual(model: string, key: string) {
 
 // ---------- what to generate for a target ----------
 export interface ImagePlan {
-  targetKind: 'asset' | 'scene'
+  targetKind: Target
   targetId: string
   seriesId: string
-  purpose: 'sheet' | 'storyboard'
+  purpose: 'sheet' | 'storyboard' | 'landmark'
   title: string
   model: string
   modelLabel: string
@@ -129,7 +132,7 @@ export interface ImagePlan {
   problems: string[]
 }
 
-export function planImage(targetKind: 'asset' | 'scene', targetId: string): ImagePlan {
+export function planImage(targetKind: Target, targetId: string): ImagePlan {
   const s = getSettings()
   const caps = IMAGE_CAPS[s.imageModel]
   if (!caps) throw new Error('โมเดลภาพไม่รองรับ')
@@ -138,7 +141,32 @@ export function planImage(targetKind: 'asset' | 'scene', targetId: string): Imag
   let seriesId: string, prompt: string, title: string, purpose: ImagePlan['purpose'], refs: { path: string; name: string }[]
   let aspect = '16:9'
 
-  if (targetKind === 'asset') {
+  if (targetKind === 'landmark') {
+    const { asset: a, name } = LM.parseLandmarkTarget(targetId)
+    seriesId = a.seriesId
+    purpose = 'landmark'
+    title = `ภาพ landmark · ${name} · ${a.name}`
+    const v = landmarkViews(a)[name] ?? {}
+    prompt = (v.prompt ?? '').trim() || defaultLandmarkPrompt(a, name)
+    aspect = String(D.getSeries(seriesId)?.data.aspect ?? '16:9')
+    // the location's main image keeps the spot in the same place; the spot's own photos show what it looks like
+    refs = []
+    const m = mainImage(a)
+    if (m) refs.push({ path: m.path, name: a.name })
+    else warnings.push(`${a.name} ยังไม่มีภาพหลัก — ภาพ landmark อาจไม่เข้ากับสถานที่`)
+    for (const i of v.images ?? []) refs.push({ path: i.path, name: `${name} · ${i.name}` })
+    if (refs.length)
+      prompt = [
+        'Reference images:',
+        ...refs.map((r, i) =>
+          i === 0 && m
+            ? `Image 1: the whole location "${a.name}" — ${locationImageKind(a) === 'layout' ? 'isometric layout map (where things are, materials, colours; not the camera view)' : 'photo of the place (keep its look)'}`
+            : `Image ${i + 1}: photo of this spot "${name}"`,
+        ),
+        '',
+        prompt,
+      ].join('\n')
+  } else if (targetKind === 'asset') {
     const a = D.getAsset(targetId)
     if (!a) throw new Error('ไม่พบข้อมูล')
     seriesId = a.seriesId
@@ -168,10 +196,18 @@ export function planImage(targetKind: 'asset' | 'scene', targetId: string): Imag
       const m = mainImage(a)
       if (!m) {
         warnings.push(`${a.name} ยังไม่มีภาพหลัก — จะวาดจากคำบรรยายอย่างเดียว`)
-        continue
+      } else {
+        refs.push({ path: m.path, name: a.name })
+        legend.push(`Image ${refs.length}: ${KIND[a.kind]} "${a.name}"`)
       }
-      refs.push({ path: m.path, name: a.name })
-      legend.push(`Image ${refs.length}: ${KIND[a.kind]} "${a.name}"`)
+      // the landmarks picked for this scene that have their own picture: an exact look of each spot
+      if (a.kind === 'locations')
+        for (const lm of sc.landmarks) {
+          const p = landmarkImage(a, lm)
+          if (!p) continue
+          refs.push({ path: p.path, name: `${a.name} · ${lm}` })
+          legend.push(`Image ${refs.length}: landmark "${lm}" (one spot inside location "${a.name}")`)
+        }
     }
     legend.length = Math.min(legend.length, caps.maxRefs) // the rest is dropped below and reported as droppedRefs
     if (prompt && legend.length)
@@ -211,7 +247,7 @@ export function planImage(targetKind: 'asset' | 'scene', targetId: string): Imag
 // ---------- run ----------
 const DIMS: Record<string, [number, number]> = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1024, 1024] }
 
-export function startImage(targetKind: 'asset' | 'scene', targetId: string, confirmedPrompt: string): Generation {
+export function startImage(targetKind: Target, targetId: string, confirmedPrompt: string): Generation {
   const plan = planImage(targetKind, targetId)
   if (plan.problems.length) throw new Error(plan.problems.join(' · '))
   if (confirmedPrompt.trim() !== plan.prompt) throw new Error('prompt เปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
@@ -293,6 +329,7 @@ async function run(id: string, plan: ImagePlan) {
     cost = typeof json.usage?.cost === 'number' ? json.usage.cost : null
   }
 
+  if (plan.targetKind === 'landmark') return saveLandmark(id, plan, bytes, ext, cost)
   // save + attach as a new version
   const dir =
     plan.targetKind === 'asset'
@@ -322,8 +359,24 @@ async function run(id: string, plan: ImagePlan) {
   finish(id, { status: 'done', cost, output: ref.path })
 }
 
+function saveLandmark(id: string, plan: ImagePlan, bytes: Buffer, ext: string, cost: number | null) {
+  const { asset: a, name } = LM.parseLandmarkTarget(plan.targetId)
+  const dir = join(D.DATA_DIR, 'series', a.seriesId, a.kind, a.id, 'landmarks')
+  mkdirSync(dir, { recursive: true })
+  const n = ((landmarkViews(a)[name]?.versions ?? []).length) + 1
+  const file = join(dir, `${randomUUID().slice(0, 8)}_v${n}${plan.mock ? '_mock' : ''}.${ext}`)
+  writeFileSync(file, bytes)
+  const ref = { path: relative(D.DATA_DIR, file), name: `v${n}`, addedAt: new Date().toISOString(), genId: id, model: plan.model, cost, mock: plan.mock }
+  LM.updateView(a.id, name, (v) => ({ ...v, versions: [...(v.versions ?? []), ref], active: ref.path }))
+  finish(id, { status: 'done', cost, output: ref.path })
+}
+
 /** Delete one generated version (file + list entry). If it was the pick, the pick falls back to the default. */
-export function deleteVersion(targetKind: 'asset' | 'scene', targetId: string, path: string) {
+export function deleteVersion(targetKind: Target, targetId: string, path: string) {
+  if (targetKind === 'landmark') {
+    const { asset, name } = LM.parseLandmarkTarget(targetId)
+    return LM.deletePicture(asset.id, name, path)
+  }
   const target = targetKind === 'asset' ? D.getAsset(targetId) : D.getScene(targetId)
   if (!target) throw new Error('ไม่พบข้อมูล')
   const listKey = targetKind === 'asset' ? 'sheets' : 'storyboards'
@@ -339,7 +392,11 @@ export function deleteVersion(targetKind: 'asset' | 'scene', targetId: string, p
 }
 
 /** Pick which version is used (later attached to the video). */
-export function setActive(targetKind: 'asset' | 'scene', targetId: string, path: string) {
+export function setActive(targetKind: Target, targetId: string, path: string) {
+  if (targetKind === 'landmark') {
+    const { asset, name } = LM.parseLandmarkTarget(targetId)
+    return LM.setPicked(asset.id, name, path)
+  }
   if (targetKind === 'asset') {
     const a = D.getAsset(targetId)
     // main image: any generated sheet or any uploaded reference image

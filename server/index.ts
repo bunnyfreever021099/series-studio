@@ -15,6 +15,8 @@ import * as AI from './ai.ts'
 import * as K from './knowledge.ts'
 import * as P from './prompts.ts'
 import * as IMG from './images.ts'
+import * as LM from './landmarks.ts'
+import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
 import { thumb } from './thumbs.ts'
@@ -111,6 +113,24 @@ app.post('/api/assets/:id/duplicate', async (c) => {
   const data: Record<string, unknown> = { ...a.data, sheets }
   const pick = a.data.activeSheet as string | undefined
   data.activeSheet = pick && moved[pick] ? moved[pick] : null
+  const views = (a.data.landmarkViews as Record<string, LandmarkView> | undefined) ?? {}
+  if (Object.keys(views).length) {
+    const lmDir = join(dir, 'landmarks')
+    mkdirSync(lmDir, { recursive: true })
+    const copyLm = (path: string) => {
+      const src = resolve(D.DATA_DIR, path)
+      if (!src.startsWith(resolve(D.DATA_DIR)) || !existsSync(src)) return null
+      const dst = join(lmDir, basename(src))
+      copyFileSync(src, dst)
+      return (moved[path] = relative(D.DATA_DIR, dst))
+    }
+    data.landmarkViews = Object.fromEntries(
+      Object.entries(views).map(([n, v]) => {
+        const list = (l?: ImageRef[]) => (l ?? []).flatMap((x) => { const p = copyLm(x.path); return p ? [{ ...x, path: p }] : [] })
+        return [n, { ...v, images: list(v.images), versions: list(v.versions), active: v.active && moved[v.active] ? moved[v.active] : undefined }]
+      }),
+    )
+  }
   return c.json(D.updateAsset(b.id, { data, images }), 201)
 })
 
@@ -141,6 +161,47 @@ app.delete('/api/assets/:id/images', async (c) => {
   const abs = resolve(D.DATA_DIR, path)
   if (a.images.some((i) => i.path === path) && abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
   return c.json(D.updateAsset(a.id, { images: a.images.filter((i) => i.path !== path) }))
+})
+
+// ---------- landmark pictures (one spot of a location; see landmarks.ts) ----------
+app.post('/api/assets/:id/landmarks/images', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a || a.kind !== 'locations') return c.json(notFound, 404)
+  const form = await c.req.formData()
+  const name = String(form.get('name') ?? '').trim()
+  if (!name) return c.json({ error: 'ไม่ได้ระบุ landmark' }, 400)
+  const files = form.getAll('files').filter((f): f is File => f instanceof File)
+  if (!files.length) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const dir = join(D.DATA_DIR, 'series', a.seriesId, a.kind, a.id, 'landmarks')
+  mkdirSync(dir, { recursive: true })
+  const added: ImageRef[] = []
+  for (const f of files) {
+    const ext = extname(f.name).toLowerCase()
+    if (!IMG_EXT.has(ext)) return c.json({ error: `ไฟล์ ${f.name} ไม่ใช่รูปภาพ` }, 400)
+    const file = join(dir, `${Date.now()}_${randomUUID().slice(0, 8)}${ext}`)
+    writeFileSync(file, Buffer.from(await f.arrayBuffer()))
+    added.push({ path: relative(D.DATA_DIR, file), name: f.name, addedAt: new Date().toISOString() })
+  }
+  return c.json(LM.updateView(a.id, name, (v) => ({ ...v, images: [...(v.images ?? []), ...added] })))
+})
+// prompt / rename (move pictures) / drop all pictures of one landmark
+app.patch('/api/assets/:id/landmarks', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a || a.kind !== 'locations') return c.json(notFound, 404)
+  try {
+    const b = await c.req.json<{ name: string; prompt?: string; moveTo?: string; drop?: boolean }>()
+    const name = String(b.name ?? '')
+    if (!name) return c.json({ error: 'ไม่ได้ระบุ landmark' }, 400)
+    if (b.drop) return c.json(LM.dropView(a.id, name))
+    if (b.moveTo) return c.json(LM.moveView(a.id, name, String(b.moveTo)))
+    if (typeof b.prompt === 'string') {
+      if (b.prompt.length > 20_000) return c.json({ error: 'prompt ยาวเกินไป' }, 400)
+      return c.json(LM.updateView(a.id, name, (v) => ({ ...v, prompt: b.prompt })))
+    }
+    return c.json({ error: 'ไม่มีอะไรให้เปลี่ยน' }, 400)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
 })
 
 // ---------- episodes ----------
@@ -316,7 +377,7 @@ app.post('/api/scenes/:id/suggest', async (c) => {
 })
 
 // ---------- image generation (phase 3) ----------
-const isTarget = (k: string): k is 'asset' | 'scene' => k === 'asset' || k === 'scene'
+const isTarget = (k: string): k is IMG.Target => k === 'asset' || k === 'scene' || k === 'landmark'
 app.get('/api/generate/image/:kind/:id/plan', (c) => {
   const k = c.req.param('kind')
   if (!isTarget(k)) return c.json(notFound, 404)

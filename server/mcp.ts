@@ -104,7 +104,7 @@ function getItem(id: string) {
   if (sc) {
     const ep = D.getEpisode(sc.episodeId)!
     const all = [...D.listAssets(ep.seriesId, 'characters'), ...D.listAssets(ep.seriesId, 'locations'), ...D.listAssets(ep.seriesId, 'props')]
-    const refs = sceneRefs(sc, Object.fromEntries(all.map((x) => [x.id, x.name])))
+    const refs = sceneRefs(sc, Object.fromEntries(all.map((x) => [x.id, x.name])), Object.fromEntries(all.map((x) => [x.id, x])))
     const model = getSettings().videoModel
     const vp = String(sc.data.videoPrompt ?? '')
     return {

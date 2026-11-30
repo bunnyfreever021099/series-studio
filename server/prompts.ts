@@ -131,7 +131,7 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
   const all = [...D.listAssets(s.id, 'characters'), ...D.listAssets(s.id, 'locations'), ...D.listAssets(s.id, 'props')]
   const byId = Object.fromEntries(all.map((a) => [a.id, a]))
   const names = Object.fromEntries(all.map((a) => [a.id, a.name]))
-  const refs = sceneRefs(sc, names)
+  const refs = sceneRefs(sc, names, byId)
   const loc = sc.locationId ? byId[sc.locationId] : null
   const locKind = loc ? locationImageKind(loc) : null // 'photo' | 'layout' | null (no image)
   const locLandmarks = (loc?.data.landmarks as string[] | undefined) ?? []
@@ -158,12 +158,14 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
       const a = r.id ? byId[r.id] : null
       const look = a ? [a.data.hair, a.data.outfit, a.data.description].filter((v) => typeof v === 'string' && v).join('; ') : ''
       if (r.kind === 'storyboard') return `Image ${r.n} (in send order): the line-art storyboard sheet you are designing now`
+      if (r.kind === 'landmark') return `Image ${r.n} (in send order): picture of the landmark "${r.name}" — one spot inside the location ${loc?.name ?? ''}`
       if (r.kind === 'location')
         return `Image ${r.n} (in send order): ${locKind === 'photo' ? 'location PHOTO' : 'location SHEET (isometric cutaway layout)'} of ${r.name}${look ? ` — shows: ${look}` : ''}`
       return `Image ${r.n} (in send order): ${r.kind} main image of ${r.name}${look ? ` — shows: ${look}` : ''}`
     }
     if (r.kind === 'storyboard') return `@img${r.n} = the line-art storyboard sheet you are designing now (one panel per shot)`
     if (r.kind === 'character') return `@img${r.n} = character sheet of ${r.name}`
+    if (r.kind === 'landmark') return `@img${r.n} = picture of the landmark "${r.name}" (one spot inside ${loc?.name ?? 'the location'} — the exact look of that spot; use it when the action is there)`
     if (r.kind === 'location')
       return locKind === 'photo'
         ? `@img${r.n} = location PHOTO of ${r.name} (a normal picture of the real place — use its look, light and layout; it may be the background)`

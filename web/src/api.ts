@@ -128,10 +128,10 @@ export const api2 = {
 
 // ---------- phase 3: image generation ----------
 export interface ImagePlan {
-  targetKind: 'asset' | 'scene'
+  targetKind: 'asset' | 'scene' | 'landmark'
   targetId: string
   seriesId: string
-  purpose: 'sheet' | 'storyboard'
+  purpose: 'sheet' | 'storyboard' | 'landmark'
   title: string
   model: string
   modelLabel: string
@@ -165,13 +165,26 @@ export interface Generation {
 }
 export interface VersionRef { path: string; name: string; addedAt: string; genId?: string; model?: string; cost?: number | null; mock?: boolean }
 
+/** 'landmark' = one spot of a location; its id is landmarkTarget(assetId, name) */
+export type ImageTarget = 'asset' | 'scene' | 'landmark'
+export const landmarkTarget = (assetId: string, name: string) => `${assetId}~${name}`
+const tid = (id: string) => encodeURIComponent(id)
+
 export const api3 = {
-  planImage: (kind: 'asset' | 'scene', id: string) => req<ImagePlan>('GET', `/api/generate/image/${kind}/${id}/plan`),
-  startImage: (kind: 'asset' | 'scene', id: string, prompt: string) =>
-    req<Generation>('POST', `/api/generate/image/${kind}/${id}`, { prompt, confirm: true }),
+  planImage: (kind: ImageTarget, id: string) => req<ImagePlan>('GET', `/api/generate/image/${kind}/${tid(id)}/plan`),
+  startImage: (kind: ImageTarget, id: string, prompt: string) =>
+    req<Generation>('POST', `/api/generate/image/${kind}/${tid(id)}`, { prompt, confirm: true }),
   generation: (id: string) => req<Generation>('GET', `/api/generations/${id}`),
-  setActive: (kind: 'asset' | 'scene', id: string, path: string) => req<unknown>('PUT', `/api/generate/image/${kind}/${id}/active`, { path }),
-  deleteVersion: (kind: 'asset' | 'scene', id: string, path: string) => req<{ data: Record<string, unknown> }>('DELETE', `/api/generate/image/${kind}/${id}/version`, { path }),
+  setActive: (kind: ImageTarget, id: string, path: string) => req<unknown>('PUT', `/api/generate/image/${kind}/${tid(id)}/active`, { path }),
+  deleteVersion: (kind: ImageTarget, id: string, path: string) => req<{ data: Record<string, unknown> }>('DELETE', `/api/generate/image/${kind}/${tid(id)}/version`, { path }),
+  uploadLandmarkImages: (assetId: string, name: string, files: File[]) => {
+    const fd = new FormData()
+    fd.append('name', name)
+    files.forEach((f) => fd.append('files', f))
+    return req<Asset>('POST', `/api/assets/${assetId}/landmarks/images`, fd)
+  },
+  landmark: (assetId: string, body: { name: string; prompt?: string; moveTo?: string; drop?: boolean }) =>
+    req<Asset>('PATCH', `/api/assets/${assetId}/landmarks`, body),
   seriesGenerations: (sid: string) => req<{ items: Generation[]; spend: { count: number; usd: number } }>('GET', `/api/series/${sid}/generations`),
 }
 

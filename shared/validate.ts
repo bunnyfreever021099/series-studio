@@ -1,9 +1,10 @@
+import { landmarkImage } from './mainImage.ts'
 // Code-level checker for Seedance video prompts ("Prompt style — MUST").
 // Runs in the browser (live) and on the server (after the AI writes a prompt).
 
 export interface RefItem {
   n: number // @imgN
-  kind: 'storyboard' | 'character' | 'location' | 'prop'
+  kind: 'storyboard' | 'character' | 'location' | 'landmark' | 'prop'
   id: string | null
   name: string
 }
@@ -105,13 +106,19 @@ export function validateVideoPrompt(prompt: string, refs: RefItem[], duration: n
 
 /** Fixed reference order for a scene: storyboard (unless switched off), characters, location, props. */
 export function sceneRefs(
-  scene: { characterIds: string[]; locationId: string | null; propIds: string[]; data?: Record<string, unknown> },
+  scene: { characterIds: string[]; locationId: string | null; propIds: string[]; landmarks?: string[]; data?: Record<string, unknown> },
   names: Record<string, string>,
+  /** assets by id: with it, the scene's landmarks that have their own picture are attached after the location */
+  assets?: Record<string, { data: Record<string, unknown> }>,
 ): RefItem[] {
   const out: RefItem[] = []
   if (scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
   for (const id of scene.characterIds) out.push({ n: out.length + 1, kind: 'character', id, name: names[id] ?? '?' })
-  if (scene.locationId) out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
+  if (scene.locationId) {
+    out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
+    const loc = assets?.[scene.locationId]
+    if (loc) for (const lm of scene.landmarks ?? []) if (landmarkImage(loc, lm)) out.push({ n: out.length + 1, kind: 'landmark', id: scene.locationId, name: lm })
+  }
   for (const id of scene.propIds) out.push({ n: out.length + 1, kind: 'prop', id, name: names[id] ?? '?' })
   return out
 }

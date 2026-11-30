@@ -241,7 +241,7 @@ export function SuggestSceneDialog({ sceneId, onApply, onClose }: { sceneId: str
 }
 
 export function RefList({ refs }: { refs: { n: number; kind: string; name: string }[] }) {
-  const kindTh: Record<string, string> = { storyboard: 'storyboard', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', prop: 'ภาพหลักพร็อพ' }
+  const kindTh: Record<string, string> = { storyboard: 'storyboard', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ' }
   return (
     <div className="ref-list">
       <Text size="small" weight="semibold">ไฟล์ที่จะแนบตอนเจน (ตามลำดับ):</Text>

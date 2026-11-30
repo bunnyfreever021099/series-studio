@@ -30,7 +30,7 @@ import { sceneRefs, validateForModel, GEMINI_OMNI } from '../../../shared/valida
 import { api } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
 import { useSortable } from '../components/sortable.ts'
-import { mainImage } from '../../../shared/mainImage.ts'
+import { mainImage, landmarkImage } from '../../../shared/mainImage.ts'
 import type { Asset, Data, Episode, Scene } from '../../../shared/types.ts'
 
 export interface Pools {
@@ -396,7 +396,8 @@ export function SceneCard({
     () => Object.fromEntries([...pools.characters, ...pools.locations, ...pools.props].map((a) => [a.id, a.name])),
     [pools],
   )
-  const refs = useMemo(() => sceneRefs(scene, allNames), [scene, allNames])
+  const locById = useMemo(() => Object.fromEntries(pools.locations.map((a) => [a.id, a])), [pools])
+  const refs = useMemo(() => sceneRefs(scene, allNames, locById), [scene, allNames, locById])
   const videoPrompt = String(scene.data.videoPrompt ?? '')
   const videoModel = useVideoModel()
   const gemini = videoModel === GEMINI_OMNI
@@ -530,10 +531,17 @@ export function SceneCard({
                           checked={scene.landmarks.includes(m)}
                           onChange={(e) => patch({ landmarks: e.target.checked ? [...scene.landmarks, m] : scene.landmarks.filter((x) => x !== m) })}
                         />
+                        {(() => {
+                          const img = landmarkImage(location, m)
+                          return img ? <img className="lm-chip-thumb" {...thumbProps(img.path, 160)} alt="" title="มีภาพของจุดนี้ — แนบไปกับ storyboard และวิดีโอ" /> : null
+                        })()}
                         {m}
                       </label>
                     ))}
                   </div>
+                )}
+                {landmarks.some((m) => landmarkImage(location, m)) && (
+                  <Text as="p" size="small" className="muted">จุดที่มีภาพ (รูปเล็กหน้าชื่อ) และถูกเลือก จะแนบภาพของจุดนั้นไปกับ storyboard และวิดีโอด้วย</Text>
                 )}
               </div>
             )}
