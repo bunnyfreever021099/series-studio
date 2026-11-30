@@ -5,7 +5,7 @@ import {
 import { CheckCircleFillIcon, KeyIcon, SignInIcon, SignOutIcon, SyncIcon, XCircleFillIcon, BookIcon, CpuIcon, SparklesFillIcon } from '@primer/octicons-react'
 import TopBar from '../components/TopBar.tsx'
 import KnowledgePanel from '../components/KnowledgePanel.tsx'
-import { api2, type Catalog, type LoginStatus, type SettingsResponse } from '../api.ts'
+import { api2, api5, type AgentInfo, type Catalog, type LoginStatus, type SettingsResponse } from '../api.ts'
 import { PromptBox } from '../components/suggest.tsx'
 
 type Tab = 'models' | 'chat' | 'knowledge'
@@ -295,8 +295,9 @@ function ChatTab({ data, onChange }: { data: SettingsResponse; onChange: () => v
 
   return (
     <>
+      <AgentPicker data={data} onChange={onChange} />
       <section className="box">
-        <div className="box-header">บัญชี ChatGPT สำหรับ AI ผู้ช่วยและปุ่ม "สร้าง prompt แนะนำ"</div>
+        <div className="box-header">บัญชี ChatGPT สำหรับ AI ผู้ช่วยในตัวและปุ่ม "สร้าง prompt แนะนำ"</div>
         <div className="box-body">
           <FormControl>
             <FormControl.Label>วิธีเข้าสู่ระบบ</FormControl.Label>
@@ -393,6 +394,50 @@ function ChatTab({ data, onChange }: { data: SettingsResponse; onChange: () => v
       </section>
       {data.mcp && <McpBox url={data.mcp.url} appDir={data.mcp.appDir} />}
     </>
+  )
+}
+
+/** Which agent answers in the chat: the built-in assistant (ChatGPT) or an outside agent over ACP. */
+function AgentPicker({ data, onChange }: { data: SettingsResponse; onChange: () => void }) {
+  const s = data.settings
+  const [agents, setAgents] = useState<AgentInfo[] | null>(null)
+  const [cmd, setCmd] = useState(s.chatAgentCommand)
+  useEffect(() => { void api5.agents().then(setAgents).catch(() => setAgents([])) }, [])
+  const pick = (id: string) => void api2.updateSettings({ chatAgent: id }).then(onChange)
+  const choices = [
+    { id: 'builtin', label: 'ในตัว (ChatGPT)', hint: 'ใช้บัญชี ChatGPT ที่เข้าสู่ระบบด้านล่าง', installed: true },
+    ...(agents ?? []),
+    { id: 'custom', label: 'กำหนดเอง', hint: 'คำสั่งของ agent ที่พูด ACP ผ่าน stdio', installed: true },
+  ]
+  return (
+    <section className="box">
+      <div className="box-header">Agent ที่ตอบในแชต</div>
+      <div className="box-body">
+        <Text as="p" size="small" className="muted box-note">
+          เลือกได้ว่าจะให้ใครตอบในแชตของแต่ละเรื่อง agent ภายนอกเชื่อมผ่าน ACP และใช้ข้อมูลเรื่องผ่าน MCP ของแอป
+          — ทุกการแก้ไขยังเป็นการ์ดให้อนุมัติ และถ้า agent ขอสิทธิ์ทำอะไร จะขึ้นถามในแชตให้คุณตัดสินเอง
+        </Text>
+        <fieldset className="agent-pick">
+          <legend className="sr-only">agent</legend>
+          {choices.map((a) => (
+            <label key={a.id} className={`mode-card${s.chatAgent === a.id ? ' on' : ''}${a.installed ? '' : ' off'}`}>
+              <input type="radio" name="chat-agent" checked={s.chatAgent === a.id} onChange={() => pick(a.id)} />
+              <span>
+                <b>{a.label}</b>
+                <span className="muted small">{a.installed ? a.hint : `ยังไม่ได้ติดตั้งในเครื่องนี้ · ${a.hint}`}</span>
+              </span>
+            </label>
+          ))}
+          {!agents && <Spinner size="small" />}
+        </fieldset>
+        {s.chatAgent === 'custom' && (
+          <FormControl>
+            <FormControl.Label>คำสั่ง (เช่น <code>npx -y some-agent-acp</code>)</FormControl.Label>
+            <TextInput block value={cmd} onChange={(e) => setCmd(e.target.value)} onBlur={() => void api2.updateSettings({ chatAgentCommand: cmd.trim() }).then(onChange)} />
+          </FormControl>
+        )}
+      </div>
+    </section>
   )
 }
 

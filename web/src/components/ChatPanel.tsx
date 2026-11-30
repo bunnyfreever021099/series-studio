@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Button, Flash, IconButton, Label, Spinner, Text, Textarea } from '@primer/react'
 import { CheckIcon, XIcon, PaperAirplaneIcon, SquareFillIcon, TrashIcon, ToolsIcon } from '@primer/octicons-react'
-import { api5, notifyDataChanged, proposalSourceLabel, type ChatItem, type Proposal } from '../api.ts'
+import { api2, api5, notifyDataChanged, proposalSourceLabel, type ChatItem, type PermissionAsk, type Proposal } from '../api.ts'
 import { ASSET_META, SERIES_FIELDS, EPISODE_FIELDS } from '../../../shared/fields.ts'
 
 const FIELD_LABEL: Record<string, string> = Object.fromEntries(
@@ -111,16 +111,30 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
     bottom.current?.scrollIntoView({ block: 'end' })
   }, [items, tool])
   // cards from outside agents (MCP) arrive live; decisions made elsewhere update the card
+  // permission requests from an outside agent (ACP) — the user decides, nothing is answered automatically
+  const [asks, setAsks] = useState<PermissionAsk[]>([])
+  const [agentName, setAgentName] = useState<string | null>(null)
+  useEffect(() => {
+    void api5.permissions(seriesId).then(setAsks).catch(() => undefined)
+    void Promise.all([api2.settings(), api5.agents()])
+      .then(([st, ag]) => {
+        const id = st.settings.chatAgent
+        setAgentName(id === 'builtin' ? null : id === 'custom' ? st.settings.chatAgentCommand.split(/\s+/)[0] : (ag.find((a) => a.id === id)?.label ?? id))
+      })
+      .catch(() => undefined)
+  }, [seriesId])
   useEffect(
     () =>
-      api5.listen(seriesId, (e) =>
+      api5.listen(seriesId, (e) => {
+        if (e.type === 'permission') return setAsks((cur) => [...cur.filter((a) => a.id !== e.ask.id), e.ask])
+        if (e.type === 'permission_done') return setAsks((cur) => cur.filter((a) => a.id !== e.id))
         setItems((cur) => {
           const list = cur ?? []
           const has = list.some((x) => x.type === 'proposal' && x.proposal.id === e.proposal.id)
           if (has) return list.map((x) => (x.type === 'proposal' && x.proposal.id === e.proposal.id ? { ...x, proposal: e.proposal } : x))
           return e.type === 'proposal' ? [...list, { type: 'proposal', proposal: e.proposal }] : list
-        }),
-      ),
+        })
+      }),
     [seriesId],
   )
 
@@ -167,6 +181,7 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
     <div className="chat">
       <div className="chat-log" role="log" aria-live="polite" aria-busy={busy} aria-label="บทสนทนากับ AI ผู้ช่วย">
         {!items && <Spinner size="small" />}
+        {agentName && <Text as="p" size="small" className="muted agent-line">ตอบโดย {agentName} (ผ่าน ACP) · เปลี่ยนได้ที่ <Link to="/settings#chat">ตั้งค่า</Link></Text>}
         {items?.length === 0 && (
           <div className="chat-empty">
             <Text as="p" className="muted">
@@ -186,6 +201,27 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
             <div key={i} className="msg assistant">{it.text ? <Md text={it.text} /> : busy && i === items.length - 1 ? <Spinner size="small" /> : null}</div>
           ),
         )}
+        {asks.map((a) => (
+          <div key={a.id} className="permission" role="alertdialog" aria-label={`${a.agent} ขอสิทธิ์`}>
+            <div className="proposal-head">
+              <ToolsIcon size={14} />
+              <b>{a.agent} ขอสิทธิ์</b>
+            </div>
+            <Text as="p" size="small">{a.title}</Text>
+            <div className="row-gap wrap">
+              {a.options.map((o) => (
+                <Button
+                  key={o.optionId}
+                  size="small"
+                  variant={o.kind.startsWith('allow') ? (o.kind === 'allow_once' ? 'primary' : 'default') : 'danger'}
+                  onClick={() => void api5.answerPermission(a.id, o.optionId).then(() => setAsks((cur) => cur.filter((x) => x.id !== a.id)))}
+                >
+                  {o.name}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ))}
         {tool && (
           <Text size="small" className="muted tool-line">
             <ToolsIcon size={12} /> {tool === 'get_overview' ? 'กำลังอ่านข้อมูลเรื่อง…' : 'กำลังเตรียมข้อเสนอ…'}

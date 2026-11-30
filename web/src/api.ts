@@ -79,6 +79,8 @@ export interface SettingsResponse {
     imageQuality: string
     imageResolution: string
     mockGeneration: boolean
+    chatAgent: string
+    chatAgentCommand: string
   }
   imageModels: { id: string; label: string }[]
   videoModels: { id: string; label: string }[]
@@ -217,7 +219,12 @@ export interface Proposal {
 }
 /** "mcp:claude-code" → "claude-code" (shown on cards from outside agents) */
 export const proposalSourceLabel = (s?: string | null) => (s?.startsWith('mcp:') ? s.slice(4) : s ?? null)
-export type SeriesEvent = { type: 'proposal' | 'decided'; proposal: Proposal }
+export interface AgentInfo { id: string; label: string; command: string[]; needs: string | null; hint: string; installed: boolean }
+export interface PermissionAsk { id: string; seriesId: string; agent: string; title: string; options: { optionId: string; name: string; kind: string }[] }
+export type SeriesEvent =
+  | { type: 'proposal' | 'decided'; proposal: Proposal }
+  | { type: 'permission'; ask: PermissionAsk }
+  | { type: 'permission_done'; id: string }
 export type ChatItem = { type: 'user' | 'assistant'; text: string } | { type: 'proposal'; proposal: Proposal }
 export type ChatEvent =
   | { type: 'text'; delta: string }
@@ -232,6 +239,9 @@ export const api5 = {
   stop: (sid: string) => req<{ ok: boolean }>('POST', `/api/series/${sid}/chat/stop`),
   decide: (id: string, approve: boolean) => req<Proposal>('POST', `/api/proposals/${id}/${approve ? 'approve' : 'reject'}`),
   proposals: (sid: string) => req<Proposal[]>('GET', `/api/series/${sid}/proposals`),
+  agents: () => req<AgentInfo[]>('GET', '/api/acp/agents'),
+  permissions: (sid: string) => req<PermissionAsk[]>('GET', `/api/series/${sid}/permissions`),
+  answerPermission: (id: string, optionId: string | null) => req<{ ok: boolean }>('POST', `/api/permissions/${id}`, { optionId }),
   /** Live proposal cards from outside agents (MCP). Returns a function that stops listening. */
   listen(sid: string, onEvent: (e: SeriesEvent) => void) {
     const es = new EventSource(`/api/series/${sid}/events`)

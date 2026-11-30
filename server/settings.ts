@@ -20,6 +20,8 @@ export interface Settings {
   imageQuality: string // GPT Image: auto|low|medium|high|xhigh|max
   imageResolution: string // Seedream: 1K|1.5K|2K
   mockGeneration: boolean // true = never call the paid API, write a placeholder instead
+  chatAgent: string // 'builtin' (ChatGPT via OAuth) or an ACP agent id from server/acp.ts, or 'custom'
+  chatAgentCommand: string // command line for chatAgent = 'custom'
 }
 
 const DEFAULTS: Settings = {
@@ -33,6 +35,8 @@ const DEFAULTS: Settings = {
   imageQuality: 'high',
   imageResolution: '2K',
   mockGeneration: false,
+  chatAgent: 'builtin',
+  chatAgentCommand: '',
 }
 
 db.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
@@ -56,6 +60,7 @@ export function updateSettings(patch: Partial<Settings>): Settings {
     if (k === 'imageQuality' && !['auto', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(v))) throw new Error('คุณภาพภาพไม่ถูกต้อง')
     if (k === 'imageResolution' && !['1K', '1.5K', '2K'].includes(String(v))) throw new Error('ความละเอียดภาพไม่ถูกต้อง')
     if (k === 'chatProvider' && v !== 'openai' && v !== 'openai-codex') throw new Error('ผู้ให้บริการแชตไม่รองรับ')
+    if (k === 'chatAgent' && !/^[a-z-]{2,20}$/.test(String(v))) throw new Error('agent ไม่ถูกต้อง')
     st.run(k, JSON.stringify(v))
   }
   return getSettings()

@@ -19,6 +19,7 @@ import * as VID from './videos.ts'
 import * as AG from './agent.ts'
 import { thumb } from './thumbs.ts'
 import { handleMcp } from './mcp.ts'
+import * as ACP from './acp.ts'
 import { streamSSE } from 'hono/streaming'
 
 const app = new Hono()
@@ -194,7 +195,10 @@ app.get('/api/settings', async (c) =>
 )
 app.patch('/api/settings', async (c) => {
   try {
-    return c.json(updateSettings(await c.req.json()))
+    const patch = await c.req.json<Record<string, unknown>>()
+    const out = updateSettings(patch)
+    if ('chatAgent' in patch || 'chatAgentCommand' in patch) ACP.stopAll() // the next message starts the newly chosen agent
+    return c.json(out)
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }
@@ -392,10 +396,12 @@ app.put('/api/scenes/:id/active-take', async (c) => {
 app.get('/api/series/:sid/chat', (c) => c.json(AG.chatHistory(c.req.param('sid'))))
 app.delete('/api/series/:sid/chat', (c) => {
   AG.clearChat(c.req.param('sid'))
+  ACP.stopAgent(c.req.param('sid')) // a cleared chat also starts the outside agent afresh
   return c.json({ ok: true })
 })
 app.post('/api/series/:sid/chat/stop', (c) => {
   AG.stopChat(c.req.param('sid'))
+  void ACP.cancelAcp(c.req.param('sid'))
   return c.json({ ok: true })
 })
 app.post('/api/series/:sid/chat', async (c) => {
@@ -404,8 +410,22 @@ app.post('/api/series/:sid/chat', async (c) => {
   const { text, page } = await c.req.json<{ text: string; page?: string }>()
   if (!text?.trim()) return c.json({ error: 'ข้อความว่าง' }, 400)
   return streamSSE(c, async (sse) => {
-    await AG.runChat(sid, text.trim(), page ?? '', (e) => void sse.writeSSE({ data: JSON.stringify(e) }))
+    const emit = (e: AG.ChatEvent) => void sse.writeSSE({ data: JSON.stringify(e) })
+    if (getSettings().chatAgent === 'builtin') await AG.runChat(sid, text.trim(), page ?? '', emit)
+    else await ACP.runAcpChat(sid, text.trim(), page ?? '', emit)
   })
+})
+// ---------- outside agents (ACP) ----------
+app.get('/api/acp/agents', (c) => c.json(ACP.listAgents()))
+app.get('/api/series/:sid/permissions', (c) => c.json(ACP.pendingAsks(c.req.param('sid'))))
+app.post('/api/permissions/:id', async (c) => {
+  const { optionId } = await c.req.json<{ optionId: string | null }>()
+  try {
+    ACP.answerPermission(c.req.param('id'), optionId ?? null)
+    return c.json({ ok: true })
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 404)
+  }
 })
 app.get('/api/series/:sid/proposals', (c) => c.json(AG.listProposals(c.req.param('sid'))))
 // live events for one series (proposal cards from MCP agents, decisions) — the chat panel listens
@@ -458,6 +478,8 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 VID.resumeVideoJobs()
+// outside agents are child processes: end them with the server
+for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { ACP.stopAll(); process.exit(0) })
 
 serve({ fetch: app.fetch, port: PORT, hostname: '127.0.0.1' }, () =>
   console.log(`Series Studio server: http://127.0.0.1:${PORT}  (data: ${D.DATA_DIR})`),

@@ -1,0 +1,237 @@
+// ACP client: the chat can use an outside agent (Claude Code, Codex, OpenCode, Antigravity, Pi, or a custom command)
+// instead of the built-in assistant. The agent runs as a child process speaking ACP over stdio; each series gets its
+// own ACP session whose MCP server is this app's /mcp pinned to that series, so the agent reads the series and
+// PROPOSES changes as approval cards exactly like the built-in assistant. File system and terminal delegation are not
+// offered; anything the agent asks permission for is shown to the user in the chat.
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { Readable, Writable } from 'node:stream'
+import { randomUUID } from 'node:crypto'
+import * as acp from '@agentclientprotocol/sdk'
+import * as D from './db.ts'
+import * as AG from './agent.ts'
+import { getSettings } from './settings.ts'
+
+export interface AgentDef {
+  id: string
+  label: string
+  command: string[]
+  /** CLI whose presence (and login) the agent needs */
+  needs: string | null
+  hint: string
+}
+
+// Adapter versions pinned (checked 2026-11-30 on npm); OpenCode and Antigravity speak ACP natively.
+export const AGENTS: AgentDef[] = [
+  { id: 'claude', label: 'Claude Code', command: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.113.0'], needs: 'claude', hint: 'ต้องติดตั้งและล็อกอิน Claude Code ในเครื่อง' },
+  { id: 'codex', label: 'Codex', command: ['npx', '-y', '@agentclientprotocol/codex-acp@2.12.1'], needs: 'codex', hint: 'ต้องติดตั้งและล็อกอิน Codex CLI ในเครื่อง' },
+  { id: 'opencode', label: 'OpenCode', command: ['opencode', 'acp'], needs: 'opencode', hint: 'ต้องติดตั้ง OpenCode' },
+  { id: 'antigravity', label: 'Antigravity', command: ['agy', 'acp'], needs: 'agy', hint: 'ต้องติดตั้งและล็อกอิน Antigravity CLI (agy)' },
+  { id: 'pi', label: 'Pi', command: ['npx', '-y', 'pi-acp@0.0.35'], needs: 'pi', hint: 'adapter จากชุมชน · ต้องติดตั้ง pi · บางเวอร์ชันไม่เชื่อม MCP ที่แอปส่งให้' },
+]
+
+const has = (cmd: string) => {
+  try {
+    execFileSync('sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function listAgents() {
+  return AGENTS.map((a) => ({ ...a, installed: a.needs ? has(a.needs) : true }))
+}
+
+/** The command for an agent id ('custom' reads the command from settings). */
+function commandFor(agentId: string): { label: string; command: string[] } {
+  if (agentId === 'custom') {
+    const raw = getSettings().chatAgentCommand.trim()
+    if (!raw) throw new Error('ยังไม่ได้ใส่คำสั่งของ agent (ตั้งค่า → AI ผู้ช่วย)')
+    return { label: raw.split(/\s+/)[0], command: raw.split(/\s+/) }
+  }
+  const a = AGENTS.find((x) => x.id === agentId)
+  if (!a) throw new Error(`ไม่รู้จัก agent ${agentId}`)
+  if (a.needs && !has(a.needs)) throw new Error(`ยังไม่ได้ติดตั้ง ${a.label} (${a.needs}) ในเครื่องนี้ — ${a.hint}`)
+  return a
+}
+
+// ---------------------------------------------------------------- permission requests (answered from the chat)
+export interface PermissionAsk {
+  id: string
+  seriesId: string
+  agent: string
+  title: string
+  options: { optionId: string; name: string; kind: string }[]
+}
+const asks = new Map<string, { ask: PermissionAsk; resolve: (r: acp.RequestPermissionResponse) => void }>()
+
+export function answerPermission(id: string, optionId: string | null) {
+  const x = asks.get(id)
+  if (!x) throw new Error('คำขอนี้หมดอายุแล้ว')
+  asks.delete(id)
+  x.resolve({ outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } })
+  AG.seriesEvents.emit(x.ask.seriesId, { type: 'permission_done', id })
+}
+export const pendingAsks = (seriesId: string) => [...asks.values()].map((x) => x.ask).filter((a) => a.seriesId === seriesId)
+
+// ---------------------------------------------------------------- one running agent per series
+interface Running {
+  agentId: string
+  label: string
+  child: ChildProcess
+  conn: acp.ClientConnection
+  session: acp.ActiveSession
+  stderr: string[]
+  primed: boolean
+}
+const running = new Map<string, Running>()
+const busy = new Set<string>()
+
+export function stopAgent(seriesId: string) {
+  const r = running.get(seriesId)
+  if (!r) return
+  running.delete(seriesId)
+  r.conn.close()
+  r.child.kill()
+  for (const [id, x] of asks) if (x.ask.seriesId === seriesId) answerPermission(id, null)
+}
+export const stopAll = () => [...running.keys()].forEach(stopAgent)
+
+const tsxCli = join(D.ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs')
+
+async function start(seriesId: string, agentId: string): Promise<Running> {
+  const { label, command } = commandFor(agentId)
+  const child = spawn(command[0], command.slice(1), {
+    cwd: workspace(seriesId),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, NO_COLOR: '1' },
+  })
+  const stderr: string[] = []
+  child.stderr!.on('data', (b: Buffer) => {
+    stderr.push(...b.toString().split('\n').filter(Boolean))
+    stderr.splice(0, Math.max(0, stderr.length - 20))
+  })
+  const spawned = new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve)
+    child.once('error', (e) => reject(new Error(`เปิด ${label} ไม่ได้: ${e.message}`)))
+  })
+  await spawned
+  child.once('exit', () => running.get(seriesId)?.child === child && running.delete(seriesId))
+
+  const stream = acp.ndJsonStream(Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>)
+  const app = acp
+    .client({ name: 'series-studio' })
+    .onRequest(acp.methods.client.session.requestPermission, async ({ params }) => {
+      const ask: PermissionAsk = {
+        id: randomUUID(),
+        seriesId,
+        agent: label,
+        title: String(params.toolCall.title ?? params.toolCall.toolCallId ?? 'คำขอสิทธิ์'),
+        options: params.options.map((o) => ({ optionId: o.optionId, name: o.name, kind: o.kind })),
+      }
+      return new Promise<acp.RequestPermissionResponse>((resolve) => {
+        asks.set(ask.id, { ask, resolve })
+        AG.seriesEvents.emit(seriesId, { type: 'permission', ask })
+        // nobody answered within 10 minutes → decline
+        setTimeout(() => asks.has(ask.id) && answerPermission(ask.id, null), 600_000).unref()
+      })
+    })
+  const conn = app.connect(stream)
+  const timeout = (ms: number) => ({ cancellationSignal: AbortSignal.timeout(ms), stopWaitingOnCancel: true })
+  let init: acp.InitializeResponse
+  try {
+    init = await conn.agent.request(
+      acp.methods.agent.initialize,
+      {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: 'series-studio', version: '1.0.0' },
+      },
+      timeout(120_000), // npx may download the adapter on first use
+    )
+  } catch (e) {
+    child.kill()
+    throw new Error(`${label} ไม่ตอบ ACP: ${(e as Error).message}${stderr.length ? ` — ${stderr.slice(-3).join(' | ')}` : ''}`)
+  }
+  // our MCP server pinned to this series: HTTP when the agent supports it, else the stdio bridge
+  const port = Number(process.env.SERIES_STUDIO_API_PORT ?? 5181)
+  const mcp: acp.McpServer = init.agentCapabilities?.mcpCapabilities?.http
+    ? { type: 'http', name: 'series-studio', url: `http://127.0.0.1:${port}/mcp?series=${seriesId}`, headers: [] }
+    : { name: 'series-studio', command: process.execPath, args: [tsxCli, join(D.ROOT, 'server', 'mcp-stdio.ts'), '--series', seriesId], env: [] }
+  const session = await conn.agent.buildSession(workspace(seriesId)).withMcpServer(mcp).start(timeout(120_000))
+  const r: Running = { agentId, label, child, conn, session, stderr, primed: false }
+  running.set(seriesId, r)
+  return r
+}
+
+/** An empty folder per series as the agent's working directory — the series itself is reached through MCP only. */
+function workspace(seriesId: string) {
+  const dir = join(D.DATA_DIR, 'agent-workspace', seriesId)
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+function primer(seriesId: string) {
+  const s = D.getSeries(seriesId)!
+  return [
+    `You are the AI assistant inside "Series Studio" for the AI-generated series "${s.title}" (series id ${seriesId}).`,
+    'Answer in Thai, short and practical. Work ONLY through the "series-studio" MCP tools: get_overview / get_item / view_image / read_knowledge to read,',
+    'propose_* to change anything (each call shows the user an approval card; nothing is saved until they approve — never claim it is saved).',
+    'Do not edit files or run commands for this. You cannot generate images or videos or spend money; plan_image / plan_video only estimate.',
+    'Use the series details and lore as the source of truth; read story_craft.md and shot_direction.md before planning episodes or scenes.',
+  ].join('\n')
+}
+
+// ---------------------------------------------------------------- a chat turn
+export async function runAcpChat(seriesId: string, userText: string, page: string, emit: (e: AG.ChatEvent) => void) {
+  if (busy.has(seriesId)) throw new Error('กำลังตอบอยู่ — รอสักครู่หรือกดหยุด')
+  busy.add(seriesId)
+  const agentId = getSettings().chatAgent
+  let reply = ''
+  try {
+    AG.saveTurn(seriesId, 'user', userText)
+    let r = running.get(seriesId)
+    if (r && r.agentId !== agentId) {
+      stopAgent(seriesId)
+      r = undefined
+    }
+    if (!r) {
+      emit({ type: 'tool', name: `เปิด ${commandFor(agentId).label}…` })
+      r = await start(seriesId, agentId)
+    }
+    const text = `${r.primed ? '' : primer(seriesId) + '\n\n'}(ผู้ใช้กำลังดูหน้า: ${page || 'รายละเอียดเรื่อง'})\n\n${userText}`
+    r.primed = true
+    const done = r.session.prompt(text)
+    for (;;) {
+      const m = await r.session.nextUpdate()
+      if (m.kind === 'stop') break
+      const u = m.update
+      if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
+        reply += u.content.text
+        emit({ type: 'text', delta: u.content.text })
+      } else if (u.sessionUpdate === 'tool_call') emit({ type: 'tool', name: u.title })
+    }
+    const res = await done
+    if (res.stopReason === 'cancelled') throw new Error('หยุดแล้ว')
+    if (res.stopReason === 'refusal') throw new Error(`${r.label} ปฏิเสธคำขอนี้`)
+    emit({ type: 'done' })
+  } catch (e) {
+    const r = running.get(seriesId)
+    const tail = r?.stderr.length ? ` — ${r.stderr.slice(-2).join(' | ')}` : ''
+    emit({ type: 'error', message: `${(e as Error).message}${tail}` })
+    if (r && !r.child.exitCode) {
+      /* keep the agent for the next turn unless it died */
+    } else stopAgent(seriesId)
+  } finally {
+    if (reply.trim()) AG.saveTurn(seriesId, 'assistant', reply)
+    busy.delete(seriesId)
+  }
+}
+
+export async function cancelAcp(seriesId: string) {
+  const r = running.get(seriesId)
+  if (!r) return
+  await r.conn.agent.notify(acp.methods.agent.session.cancel, { sessionId: r.session.sessionId }).catch(() => undefined)
+}

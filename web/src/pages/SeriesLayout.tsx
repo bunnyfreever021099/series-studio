@@ -66,7 +66,11 @@ export default function SeriesLayout() {
   // cards waiting for approval (built-in assistant or outside agents through MCP) — shown on the ✨ button
   const [pending, setPending] = useState(0)
   useEffect(() => {
-    const count = () => api5.proposals(sid).then((l) => setPending(l.filter((p) => p.status === 'pending').length)).catch(() => undefined)
+    // pending cards + permission requests from an outside agent
+    const count = () =>
+      Promise.all([api5.proposals(sid), api5.permissions(sid)])
+        .then(([l, asks]) => setPending(l.filter((p) => p.status === 'pending').length + asks.length))
+        .catch(() => undefined)
     void count()
     const stop = api5.listen(sid, () => void count())
     window.addEventListener(DATA_CHANGED, count)

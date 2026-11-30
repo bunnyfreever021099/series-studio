@@ -281,6 +281,15 @@ function saveMessage(seriesId: string, m: Message) {
   const seq = Number((D.db.prepare('SELECT COALESCE(MAX(seq),0)+1 n FROM chat_messages WHERE series_id=?').get(seriesId) as Row).n)
   D.db.prepare('INSERT INTO chat_messages (id,series_id,seq,message,created_at) VALUES (?,?,?,?,?)').run(randomUUID(), seriesId, seq, JSON.stringify(m), new Date().toISOString())
 }
+/** Plain text turn in the transcript (used for outside ACP agents, whose own context lives in their session). */
+export function saveTurn(seriesId: string, role: 'user' | 'assistant', text: string) {
+  if (role === 'user') return saveMessage(seriesId, { role: 'user', content: text, timestamp: Date.now() })
+  saveMessage(seriesId, {
+    role: 'assistant', content: [{ type: 'text', text }], api: 'acp', provider: 'acp', model: 'acp',
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason: 'stop', timestamp: Date.now(),
+  } as unknown as Message)
+}
 export function clearChat(seriesId: string) {
   D.db.prepare('DELETE FROM chat_messages WHERE series_id=?').run(seriesId)
 }
