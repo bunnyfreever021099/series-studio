@@ -180,7 +180,7 @@
 ### 10.3 เฟส B — ACP client (เลือก agent ได้) ✅ โค้ดเสร็จ 30 พ.ย. 2026
 
 ทำแล้ว: `server/acp.ts` (ACP client ด้วย `@agentclientprotocol/sdk` 2.12), ตัวเลือก agent ในตั้งค่าพร้อมสถานะติดตั้ง, ส่ง MCP ที่ pin เรื่องให้ agent (HTTP ถ้ารองรับ ไม่งั้น stdio), สตรีมข้อความและชื่อ tool เข้าแชต, กล่องขอสิทธิ์ในแชต (ผู้ใช้ตอบเอง), หยุด/ล้างแชต, ปิด agent เมื่อเปลี่ยนตัวเลือกหรือปิด server
-ทดสอบด้วย ACP agent จำลองจาก SDK ทั้งเส้นทาง (รวมกดปฏิเสธในหน้าเว็บ) · ยังไม่ได้ทดสอบกับ agent จริงจนจบ เพราะ agent จริงขอสิทธิ์ซึ่งผู้ใช้ต้องกดเอง
+ทดสอบด้วย ACP agent จำลองจาก SDK ทั้งเส้นทาง (รวมกดปฏิเสธในหน้าเว็บ) และผู้ใช้ทดสอบกับ Claude Code จริงในแชตแล้ว ใช้งานได้ (30 พ.ย. 2026)
 
 - server เป็น ACP client (JSON-RPC 2.0 ผ่าน stdio): spawn agent → `initialize` → `session/new` (cwd = โฟลเดอร์ข้อมูลของเรื่อง, mcpServers = Series Studio MCP) → `session/prompt` → stream `session/update` ไปที่แชตผ่าน SSE เดิม
 - agent ที่รองรับ (คำสั่งเริ่มต้น แก้ได้ในตั้งค่า):
