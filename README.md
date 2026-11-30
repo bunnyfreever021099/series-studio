@@ -46,7 +46,7 @@ npm run typecheck
 
 1. **Provider และโมเดล**
    - ใส่ OpenRouter API key
-   - เลือกโมเดลภาพ: Seedream 5.5, GPT Image 2.6 Sunburst หรือ **ChatGPT Image** (gpt-image-2 ผ่านบัญชี ChatGPT ของคุณ ไม่ผ่าน OpenRouter ไม่คิดเงินเพิ่ม ใช้โควตาแพ็กเกจ ChatGPT ต้องเข้าสู่ระบบแบบ "ChatGPT Codex" ในแท็บ AI ผู้ช่วย · เป็นช่องทางของ Codex ไม่ใช่ API สาธารณะ อาจเปลี่ยนได้)
+   - เลือกโมเดลภาพ: Seedream 5.5, GPT Image 2.6 Sunburst หรือ **ChatGPT Image** (gpt-image-2 ผ่านบัญชี ChatGPT ของคุณ ไม่ผ่าน OpenRouter ไม่คิดเงินเพิ่ม ใช้โควตาแพ็กเกจ ChatGPT ต้องเข้าสู่ระบบแบบ "ChatGPT Codex" ในแท็บ AI ผู้ช่วย · เป็นช่องทางของ Codex ไม่ใช่ API สาธารณะ อาจเปลี่ยนได้ และระบบเลือกขนาด/คุณภาพภาพเองได้)
    - เลือกโมเดลวิดีโอ: Seedance 2.5 หรือ Gemini Omni Flash 1.2
    - เลือกความละเอียด
    - เปิด **โหมดทดสอบ** ได้ จะสร้างภาพหรือวิดีโอปลอมโดยไม่เรียก API และไม่เสียเงิน
