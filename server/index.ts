@@ -17,6 +17,7 @@ import * as P from './prompts.ts'
 import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
 import * as ATT from './attachments.ts'
+import * as Q from './queue.ts'
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
@@ -508,6 +509,36 @@ app.post('/api/series/:sid/chat', async (c) => {
     else await ACP.runAcpChat(sid, text.trim(), page ?? '', emit, skills, files)
   })
 })
+// ---------- batch generation for an episode (see server/queue.ts) ----------
+const isQueueKind = (k: unknown): k is Q.QueueKind => k === 'storyboard' || k === 'video'
+app.get('/api/episodes/:id/batch/:kind', (c) => {
+  const k = c.req.param('kind')
+  if (!isQueueKind(k)) return c.json(notFound, 404)
+  try {
+    return c.json(Q.planBatch(c.req.param('id'), k))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+// Spends money (or quota) unless mock mode is on. The web app only calls this from the batch confirm dialog.
+app.post('/api/episodes/:id/batch/:kind', async (c) => {
+  const k = c.req.param('kind')
+  if (!isQueueKind(k)) return c.json(notFound, 404)
+  try {
+    const { items, confirm } = await c.req.json<{ items: { sceneId: string; prompt: string; usd: number | null }[]; confirm: boolean }>()
+    if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
+    return c.json(Q.enqueue(c.req.param('id'), k, Array.isArray(items) ? items : []), 202)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.get('/api/episodes/:id/queue', (c) => c.json(Q.listQueue(c.req.param('id'))))
+app.post('/api/episodes/:id/queue/cancel', async (c) => {
+  const b = await c.req.json<{ id?: string; kind?: string }>().catch(() => ({}) as { id?: string; kind?: string })
+  return c.json(Q.cancel(c.req.param('id'), b.id, isQueueKind(b.kind) ? b.kind : undefined))
+})
+app.post('/api/episodes/:id/queue/clear', (c) => c.json(Q.clearFinished(c.req.param('id'))))
+
 // ---------- Google Flow hand-off (see server/flow.ts and extension/) ----------
 app.get('/api/flow/ping', (c) => c.json({ app: 'series-studio', ok: true }))
 app.post('/api/scenes/:id/flow-job', (c) => {

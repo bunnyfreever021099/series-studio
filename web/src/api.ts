@@ -317,3 +317,23 @@ export const api5 = {
 /** Pages listen to this to reload after the assistant's proposals are approved. */
 export const DATA_CHANGED = 'series-data-changed'
 export const notifyDataChanged = () => window.dispatchEvent(new Event(DATA_CHANGED))
+
+// ---------- batch generation for an episode ----------
+export type QueueKind = 'storyboard' | 'video'
+export interface BatchRow {
+  sceneId: string; n: number; title: string; has: boolean; queued: boolean; prompt: string
+  usd: number | null; model: string; refs: number; mock: boolean; problems: string[]
+}
+export interface QueueItem {
+  id: string; episodeId: string; sceneId: string; sceneTitle: string; kind: QueueKind; usd: number | null
+  status: 'queued' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled'
+  generationId: string | null; error: string | null; createdAt: string; startedAt: string | null; finishedAt: string | null
+}
+export const api6 = {
+  planBatch: (eid: string, kind: QueueKind) => req<{ kind: QueueKind; rows: BatchRow[]; quota: boolean }>('GET', `/api/episodes/${eid}/batch/${kind}`),
+  startBatch: (eid: string, kind: QueueKind, items: { sceneId: string; prompt: string; usd: number | null }[]) =>
+    req<QueueItem[]>('POST', `/api/episodes/${eid}/batch/${kind}`, { items, confirm: true }),
+  queue: (eid: string) => req<QueueItem[]>('GET', `/api/episodes/${eid}/queue`),
+  cancel: (eid: string, body: { id?: string; kind?: QueueKind }) => req<QueueItem[]>('POST', `/api/episodes/${eid}/queue/cancel`, body),
+  clear: (eid: string) => req<QueueItem[]>('POST', `/api/episodes/${eid}/queue/clear`),
+}

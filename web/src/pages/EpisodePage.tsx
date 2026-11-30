@@ -156,7 +156,7 @@ export default function EpisodePage() {
         </UnderlineNav.Item>
       </UnderlineNav>
 
-      {tab === 'progress' && <ProgressBoard scenes={scenes} pools={pools} videoModel={videoModel} />}
+      {tab === 'progress' && <ProgressBoard scenes={scenes} pools={pools} videoModel={videoModel} episodeId={ep.id} onChanged={() => void reloadScenes()} />}
 
       {tab === 'details' && (
         <>

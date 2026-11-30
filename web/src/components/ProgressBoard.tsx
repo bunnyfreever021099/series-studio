@@ -5,6 +5,7 @@ import { AlertIcon, CheckCircleFillIcon, CircleIcon, DashIcon } from '@primer/oc
 import { mainImage } from '../../../shared/mainImage.ts'
 import { sceneRefs, validateForModel } from '../../../shared/validate.ts'
 import { thumbProps, type TakeRef, type VersionRef } from '../api.ts'
+import { BatchQueue } from './BatchQueue.tsx'
 import type { Asset, Scene } from '../../../shared/types.ts'
 
 type State = 'done' | 'warn' | 'todo' | 'skip'
@@ -73,7 +74,7 @@ const ICON: Record<State, ReactElement> = {
 }
 const STATE_LABEL: Record<State, string> = { done: 'เสร็จ', warn: 'ต้องแก้', todo: 'ยังไม่ทำ', skip: 'ไม่ใช้' }
 
-export function ProgressBoard({ scenes, pools, videoModel }: { scenes: Scene[]; pools: Pools; videoModel: string }) {
+export function ProgressBoard({ scenes, pools, videoModel, episodeId, onChanged }: { scenes: Scene[]; pools: Pools; videoModel: string; episodeId: string; onChanged: () => void }) {
   const [onlyOpen, setOnlyOpen] = useState(false)
   const byId = useMemo(() => Object.fromEntries([...pools.characters, ...pools.locations, ...pools.props].map((a) => [a.id, a])), [pools])
   const names = useMemo(() => Object.fromEntries(Object.values(byId).map((a) => [a.id, a.name])), [byId])
@@ -103,6 +104,8 @@ export function ProgressBoard({ scenes, pools, videoModel }: { scenes: Scene[]; 
           <Text size="small">แสดงเฉพาะซีนที่ยังไม่ครบ</Text>
         </label>
       </div>
+
+      <BatchQueue episodeId={episodeId} onChanged={onChanged} />
 
       <div className="pb-scroll">
         <table className="pb-table">

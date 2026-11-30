@@ -989,3 +989,26 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .flash-target { animation: flash-target 1.6s ease-out; }
 @keyframes flash-target { 0%, 40% { box-shadow: 0 0 0 3px var(--borderColor-accent-emphasis); } 100% { box-shadow: 0 0 0 3px transparent; } }
 @media (prefers-reduced-motion: reduce) { .flash-target { animation: none; } }
+
+/* ---------- batch generation + queue (progress tab) ---------- */
+.batch .box-body { display: flex; flex-direction: column; gap: var(--base-size-8); }
+.batch .box-body p { margin: 0; }
+.queue-head { gap: var(--base-size-8); }
+.queue-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; border: 1px solid var(--borderColor-muted); border-radius: var(--borderRadius-medium); }
+.queue-item { display: flex; align-items: center; gap: var(--base-size-8); padding: 6px var(--base-size-8); min-height: 36px; }
+.queue-item + .queue-item { border-top: 1px solid var(--borderColor-muted); }
+.queue-item.cancelled, .queue-item.done { color: var(--fgColor-muted); }
+.queue-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: inherit; }
+.queue-item .muted.small { font-variant-numeric: tabular-nums; }
+.queue-error { flex: 1; min-width: 0; color: var(--fgColor-attention); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-item > button { margin-left: auto; }
+.batch-rows { margin: 0; padding: 0; list-style: none; border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); }
+.batch-rows > li { padding: var(--base-size-8) var(--base-size-12); }
+.batch-rows > li + li { border-top: 1px solid var(--borderColor-muted); }
+.batch-rows > li.blocked .batch-title b { color: var(--fgColor-muted); }
+.batch-row { display: flex; align-items: center; gap: var(--base-size-8); cursor: pointer; }
+.batch-title { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.batch-price { min-width: 64px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.batch-problem { margin: 4px 0 0 28px; }
+.batch-prompt { margin: 4px 0 0 28px; }
+.batch-prompt pre { max-height: 220px; overflow: auto; margin-top: 4px; }
