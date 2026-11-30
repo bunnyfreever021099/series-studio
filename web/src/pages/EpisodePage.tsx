@@ -10,6 +10,7 @@ import {
 import { useSeries } from './SeriesLayout.tsx'
 import { SaveIndicator } from '../components/inputs.tsx'
 import { ProgressBoard } from '../components/ProgressBoard.tsx'
+import { EpisodePlayer } from '../components/EpisodePlayer.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
 import { api4, thumbProps, type TakeRef, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
@@ -73,8 +74,8 @@ export default function EpisodePage() {
   )
   const [open, setOpen] = useState<string | null>(null)
   const [params, setParams] = useSearchParams()
-  type Tab = 'details' | 'scenes' | 'progress'
-  const tab: Tab = params.get('tab') === 'details' ? 'details' : params.get('tab') === 'progress' ? 'progress' : 'scenes'
+  type Tab = 'details' | 'scenes' | 'progress' | 'watch'
+  const tab: Tab = (['details', 'progress', 'watch'] as const).find((t) => t === params.get('tab')) ?? 'scenes'
   const setTab = (t: Tab) => setParams(t === 'scenes' ? {} : { tab: t }, { replace: true })
   const videoModel = useVideoModel()
   const [view, setViewState] = useState<View>(readView)
@@ -150,12 +151,17 @@ export default function EpisodePage() {
           onSelect={(e) => { e.preventDefault(); setTab('progress') }}>
           ความคืบหน้า
         </UnderlineNav.Item>
+        <UnderlineNav.Item href="?tab=watch" aria-current={tab === 'watch' ? 'page' : undefined} icon={PlayIcon}
+          onSelect={(e) => { e.preventDefault(); setTab('watch') }}>
+          ดูทั้งตอน
+        </UnderlineNav.Item>
         <UnderlineNav.Item href="?tab=details" aria-current={tab === 'details' ? 'page' : undefined} icon={FileIcon}
           onSelect={(e) => { e.preventDefault(); setTab('details') }}>
           รายละเอียดตอน
         </UnderlineNav.Item>
       </UnderlineNav>
 
+      {tab === 'watch' && <EpisodePlayer episodeId={ep.id} scenes={scenes} />}
       {tab === 'progress' && <ProgressBoard scenes={scenes} pools={pools} videoModel={videoModel} episodeId={ep.id} onChanged={() => void reloadScenes()} />}
 
       {tab === 'details' && (

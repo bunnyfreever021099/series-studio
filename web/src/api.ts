@@ -337,3 +337,12 @@ export const api6 = {
   cancel: (eid: string, body: { id?: string; kind?: QueueKind }) => req<QueueItem[]>('POST', `/api/episodes/${eid}/queue/cancel`, body),
   clear: (eid: string) => req<QueueItem[]>('POST', `/api/episodes/${eid}/queue/clear`),
 }
+
+// ---------- whole-episode player + export ----------
+export interface ExportJob { episodeId: string; status: 'running' | 'done' | 'error'; progress: number; file: string | null; skipped: string[]; error: string | null; startedAt: string }
+export interface ExportFile { path: string; name: string; size: number; createdAt: string }
+export const api7 = {
+  exports: (eid: string) => req<{ job: ExportJob | null; files: ExportFile[] }>('GET', `/api/episodes/${eid}/export`),
+  startExport: (eid: string) => req<ExportJob>('POST', `/api/episodes/${eid}/export`),
+  deleteExport: (eid: string, path: string) => req<ExportFile[]>('DELETE', `/api/episodes/${eid}/export`, { path }),
+}

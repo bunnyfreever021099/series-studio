@@ -18,6 +18,7 @@ import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
 import * as ATT from './attachments.ts'
 import * as Q from './queue.ts'
+import * as EXP from './export.ts'
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
@@ -538,6 +539,24 @@ app.post('/api/episodes/:id/queue/cancel', async (c) => {
   return c.json(Q.cancel(c.req.param('id'), b.id, isQueueKind(b.kind) ? b.kind : undefined))
 })
 app.post('/api/episodes/:id/queue/clear', (c) => c.json(Q.clearFinished(c.req.param('id'))))
+
+// ---------- whole-episode player + export (see server/export.ts) ----------
+app.get('/api/episodes/:id/clips', (c) => c.json(EXP.episodeClips(c.req.param('id'))))
+app.get('/api/episodes/:id/export', (c) => c.json({ job: EXP.getJob(c.req.param('id')), files: EXP.listExports(c.req.param('id')) }))
+app.post('/api/episodes/:id/export', (c) => {
+  try {
+    return c.json(EXP.startExport(c.req.param('id')), 202)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.delete('/api/episodes/:id/export', async (c) => {
+  try {
+    return c.json(EXP.deleteExport(c.req.param('id'), (await c.req.json<{ path: string }>()).path))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 
 // ---------- Google Flow hand-off (see server/flow.ts and extension/) ----------
 app.get('/api/flow/ping', (c) => c.json({ app: 'series-studio', ok: true }))
