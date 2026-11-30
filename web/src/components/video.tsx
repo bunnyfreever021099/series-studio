@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
-import { api4, fileUrl, thumbProps, type Generation, type TakeRef, type VideoPlan } from '../api.ts'
+import { api4, fileUrl, thumbProps, type Generation, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
+import { TakeReview } from './TakeReview.tsx'
 import { ValidationView } from './suggest.tsx'
 
 const usd = (n: number | null | undefined, d = 3) => (n == null ? '—' : `$${n.toFixed(d)}`)
@@ -105,12 +106,21 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
 }
 
 /** All takes of a scene, newest first; star = the take used in the final edit. */
-export function TakesGallery({ takes, active, onSetActive }: { takes: TakeRef[]; active?: string; onSetActive: (p: string) => void }) {
+export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}, onReviewed }: {
+  takes: TakeRef[]
+  active?: string
+  onSetActive: (p: string) => void
+  sceneId?: string
+  /** data.takeReviews of the scene, by take path */
+  reviews?: Record<string, TakeReviewResult>
+  onReviewed?: (path: string, r: TakeReviewResult) => void
+}) {
   if (!takes.length) return <Text size="small" className="muted">ยังไม่มีวิดีโอ</Text>
   const cur = takes.find((t) => t.path === active) ?? takes[takes.length - 1]
   return (
     <div className="versions">
       <video key={cur.path} className="take-player" src={fileUrl(cur.path)} controls preload="metadata" />
+      {sceneId && onReviewed && <TakeReview key={`r-${cur.path}`} sceneId={sceneId} takePath={cur.path} review={reviews[cur.path]} onReviewed={(r) => onReviewed(cur.path, r)} />}
       <div className="version-strip">
         {[...takes].reverse().map((t) => {
           const on = t.path === cur.path
@@ -121,9 +131,16 @@ export function TakesGallery({ takes, active, onSetActive }: { takes: TakeRef[];
                 {on ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
                 <b>{t.name}</b>
                 {t.mock && <Label size="small">ทดสอบ</Label>}
+                {reviews[t.path] && (
+                  <Label size="small" variant={reviews[t.path].score >= 8 ? 'success' : reviews[t.path].score >= 5 ? 'attention' : 'danger'} title="คะแนนจากการตรวจกับ storyboard">
+                    {reviews[t.path].score}/10
+                  </Label>
+                )}
               </span>
               <span className="muted small">
-                {String(t.model ?? '').split('/')[1]} · {String(p.resolution ?? '')} · {String(p.duration ?? '')} วิ
+                {p.source
+                  ? p.source === 'flow' ? 'จาก Google Flow' : 'นำเข้าไฟล์'
+                  : `${String(t.model ?? '').split('/')[1] ?? ''} · ${String(p.resolution ?? '')} · ${String(p.duration ?? '')} วิ`}
               </span>
               <span className="small">{t.mock ? '$0' : usd(t.cost)}</span>
             </button>

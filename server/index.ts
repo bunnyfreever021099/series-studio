@@ -19,6 +19,7 @@ import * as LM from './landmarks.ts'
 import * as ATT from './attachments.ts'
 import * as Q from './queue.ts'
 import * as EXP from './export.ts'
+import * as REV from './review.ts'
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
@@ -539,6 +540,16 @@ app.post('/api/episodes/:id/queue/cancel', async (c) => {
   return c.json(Q.cancel(c.req.param('id'), b.id, isQueueKind(b.kind) ? b.kind : undefined))
 })
 app.post('/api/episodes/:id/queue/clear', (c) => c.json(Q.clearFinished(c.req.param('id'))))
+
+// ---------- check a take against its storyboard (see server/review.ts); uses the ChatGPT sign-in ----------
+app.post('/api/scenes/:id/review', async (c) => {
+  try {
+    const { path } = await c.req.json<{ path: string }>()
+    return c.json(await REV.reviewTake(c.req.param('id'), String(path)))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 
 // ---------- whole-episode player + export (see server/export.ts) ----------
 app.get('/api/episodes/:id/clips', (c) => c.json(EXP.episodeClips(c.req.param('id'))))

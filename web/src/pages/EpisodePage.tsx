@@ -12,7 +12,7 @@ import { SaveIndicator } from '../components/inputs.tsx'
 import { ProgressBoard } from '../components/ProgressBoard.tsx'
 import { EpisodePlayer } from '../components/EpisodePlayer.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
-import { api4, thumbProps, type TakeRef, DATA_CHANGED } from '../api.ts'
+import { api4, thumbProps, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
 import { api2, api3, type VersionRef } from '../api.ts'
@@ -676,6 +676,11 @@ export function SceneCard({
                   await api4.setActiveTake(scene.id, path)
                   onChange({ ...scene, data: { ...scene.data, activeTake: path } })
                 }}
+                sceneId={scene.id}
+                reviews={(scene.data.takeReviews as Record<string, TakeReviewResult> | undefined) ?? {}}
+                onReviewed={(path, r) =>
+                  onChange({ ...scene, data: { ...scene.data, takeReviews: { ...((scene.data.takeReviews as Record<string, TakeReviewResult> | undefined) ?? {}), [path]: r } } })
+                }
               />
             </div>
           </section>

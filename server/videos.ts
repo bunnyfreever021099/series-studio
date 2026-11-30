@@ -10,6 +10,7 @@ import { secrets } from './secrets.ts'
 import { getSettings } from './settings.ts'
 import { mainImage, landmarkImage } from '../shared/mainImage.ts'
 import { dataUrl, finish, getGeneration, type Generation } from './images.ts'
+import { maybeAutoReview } from './review.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
@@ -222,6 +223,7 @@ async function saveTake(id: string, bytes: Buffer, cost: number | null) {
   }
   takes.push(ref)
   D.updateScene(sc.id, { data: { takes, activeTake: ref.path } })
+  maybeAutoReview(sc.id, ref.path)
   finish(id, { status: 'done', cost, output: ref.path })
 }
 

@@ -23,6 +23,7 @@ export interface Settings {
   mockGeneration: boolean // true = never call the paid API, write a placeholder instead
   chatAgent: string // 'builtin' (ChatGPT via OAuth) or an ACP agent id from server/acp.ts, or 'custom'
   chatAgentCommand: string // command line for chatAgent = 'custom'
+  autoReview: boolean // check every new video take against its storyboard with the chat model (uses ChatGPT quota)
 }
 
 const DEFAULTS: Settings = {
@@ -38,6 +39,7 @@ const DEFAULTS: Settings = {
   mockGeneration: false,
   chatAgent: 'builtin',
   chatAgentCommand: '',
+  autoReview: false,
 }
 
 db.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)

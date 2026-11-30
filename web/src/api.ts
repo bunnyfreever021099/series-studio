@@ -79,6 +79,7 @@ export interface SettingsResponse {
     imageQuality: string
     imageResolution: string
     mockGeneration: boolean
+    autoReview: boolean
     chatAgent: string
     chatAgentCommand: string
   }
@@ -207,6 +208,13 @@ export interface VideoPlan {
   problems: string[]
   running: string | null
 }
+export interface TakeReviewResult {
+  at: string; model: string; score: number; verdict: 'keep' | 'usable' | 'redo'; summary: string
+  checks: { area: string; ok: boolean; note: string }[]
+  panels: { panel: number; frame: number; match: 'yes' | 'partly' | 'no'; note: string }[]
+  promptFixes: string[]
+  frames: { path: string; time: number }[]
+}
 export interface TakeRef extends VersionRef { params?: Record<string, unknown> }
 
 export const api4 = {
@@ -215,6 +223,8 @@ export const api4 = {
     req<Generation>('POST', `/api/generate/video/${sceneId}`, { prompt, usd, confirm: true }),
   sceneGenerations: (sceneId: string) => req<(Generation & { params: Record<string, unknown> })[]>('GET', `/api/scenes/${sceneId}/generations`),
   setActiveTake: (sceneId: string, path: string) => req<unknown>('PUT', `/api/scenes/${sceneId}/active-take`, { path }),
+  /** compare a take with the storyboard + main images (chat model, ChatGPT quota) */
+  reviewTake: (sceneId: string, path: string) => req<TakeReviewResult>('POST', `/api/scenes/${sceneId}/review`, { path }),
   /** Google Flow hand-off: queue the scene for the Chrome extension */
   flowJob: (sceneId: string) => req<{ id: string }>('POST', `/api/scenes/${sceneId}/flow-job`),
   /** import a downloaded video file as a take */

@@ -161,6 +161,31 @@ export async function completeJson<T>(systemPrompt: string, user: string): Promi
   }
 }
 
+export type Part = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+
+/** Like completeJson, with images in the user message (the chat model must accept images). */
+export async function completeJsonWithImages<T>(systemPrompt: string, parts: Part[], signal?: AbortSignal): Promise<T> {
+  const s = getSettings()
+  const signedIn = (await credentialStore.read(s.chatProvider))?.type === 'oauth'
+  if (!signedIn) throw new Error('ยังไม่ได้เข้าสู่ระบบ ChatGPT')
+  const model = currentModel()
+  if (!model.input.includes('image')) throw new Error(`โมเดลแชต ${s.chatModel} ดูภาพไม่ได้ — เลือกโมเดลอื่นที่หน้าตั้งค่า`)
+  const context: Context = {
+    systemPrompt: systemPrompt + '\n\nAnswer with ONE JSON object only. No markdown, no code fences, no text before or after.',
+    messages: [{ role: 'user', content: parts, timestamp: Date.now() }],
+  }
+  const msg = await models.completeSimple(model, context, { signal, reasoning: 'low' })
+  if (msg.stopReason === 'error' || msg.stopReason === 'aborted') throw new Error(msg.errorMessage ?? `โมเดลตอบกลับไม่สำเร็จ (${msg.stopReason})`)
+  const text = msg.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('')
+  const start = text.indexOf('{'), end = text.lastIndexOf('}')
+  if (start < 0 || end < start) throw new Error('AI ไม่ได้ตอบเป็น JSON')
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as T
+  } catch {
+    throw new Error('อ่าน JSON จาก AI ไม่ได้ — ลองกดใหม่อีกครั้ง')
+  }
+}
+
 /** Streaming call with tools, for the chat agent. */
 export async function streamChat(context: Context, signal?: AbortSignal) {
   const s = getSettings()

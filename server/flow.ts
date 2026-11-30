@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import * as D from './db.ts'
 import { planVideo } from './videos.ts'
+import { maybeAutoReview } from './review.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 D.db.exec(`CREATE TABLE IF NOT EXISTS flow_jobs (
@@ -95,6 +96,7 @@ export function addTake(sceneId: string, bytes: Buffer, source: string) {
   const ref = { path: relative(D.DATA_DIR, file), name: `take ${takes.length + 1}`, addedAt: new Date().toISOString(), model: source, cost: null, mock: false, params: { source } }
   takes.push(ref)
   D.updateScene(sc.id, { data: { takes, activeTake: ref.path } })
+  maybeAutoReview(sc.id, ref.path)
   return ref
 }
 

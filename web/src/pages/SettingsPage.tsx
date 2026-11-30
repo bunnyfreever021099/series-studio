@@ -211,6 +211,19 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
       </section>
 
       <section className="box">
+        <div className="box-header">ตรวจวิดีโออัตโนมัติ</div>
+        <div className="box-body row-between">
+          <div>
+            <Text as="div" weight="semibold" id="review-label">ตรวจทุก take ใหม่กับ storyboard ทันทีที่เสร็จ</Text>
+            <Text as="div" size="small" className="muted">
+              ใช้ AI ผู้ช่วย (ChatGPT ที่เข้าสู่ระบบไว้) ดูภาพจากคลิปเทียบกับ storyboard และภาพหลัก — ใช้โควตา ChatGPT ไม่เสียเงิน · ปิดไว้ก็กดตรวจเองได้ที่ใต้วิดีโอของแต่ละซีน
+            </Text>
+          </div>
+          <ToggleSwitch aria-labelledby="review-label" size="small" checked={s.autoReview} onClick={() => void set({ autoReview: !s.autoReview })} />
+        </div>
+      </section>
+
+      <section className="box">
         <div className="box-header">โหมดทดสอบ</div>
         <div className="box-body row-between">
           <div>
