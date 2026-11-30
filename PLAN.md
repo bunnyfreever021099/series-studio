@@ -141,10 +141,12 @@
 ตัดต่อ, upscale, lip-sync, หลาย provider, หลายผู้ใช้/ออนไลน์, Blender previz, import ข้อมูลจากโปรเจกต์เดิมอัตโนมัติ (ทำทีหลังได้)
 
 
-## 10. เพิ่มเครื่องมือต่างๆ
+## 10. แผนปรับระบบ
+- ACP-first: รองรับ Claude Code, Codex, Antigravity, OpenCode และ Pi Agent ให้ผู้ใช้เลือกได้
+- MCP: ให้ทุก Agent เข้าถึงข้อมูลโปรเจกต์และเครื่องมือร่วมกัน
+- ChatGPT Image: ใช้ Codex OAuth ตามแนวทาง Hermes Agent (**https://github.com/NousResearch/hermes-agent**)
+- Google Flow: เชื่อมผ่าน Chrome Extension
+- OpenRouter: คงระบบเดิม รองรับภาพและวิดีโอ
+- Architecture: คง UI, Hono, SQLite และ Local-first
 
-- เปลี่ยน oauth gpt ไปใช้ตาม hermes agent
-- เลือก provider สร้างรูป และวิดีโอแยกกันได้ เพราะ มี image_gen ของ gpt ใน hermes ด้วย
-- เช็คว่า hermess ใช้ oauth เจ้าไหนได้บ้าง
 
-**https://github.com/NousResearch/hermes-agent**
