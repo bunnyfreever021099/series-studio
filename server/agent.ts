@@ -1,6 +1,7 @@
 // AI assistant in the right-hand chat. It can read the whole series and PROPOSE changes;
 // every write becomes a proposal card that the user approves or rejects. It cannot generate images or videos.
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import type { AssistantMessage, Context, Message, Tool, ToolCall } from '@earendil-works/pi-ai'
 import * as D from './db.ts'
 import { streamChat } from './ai.ts'
@@ -19,6 +20,13 @@ CREATE TABLE IF NOT EXISTS proposals (
 );
 CREATE INDEX IF NOT EXISTS idx_prop_series ON proposals(series_id, created_at);
 `)
+// where a proposal came from: null = the built-in chat, otherwise e.g. "mcp:claude-code"
+if (!(D.db.prepare('PRAGMA table_info(proposals)').all() as { name: string }[]).some((c) => c.name === 'source'))
+  D.db.exec('ALTER TABLE proposals ADD COLUMN source TEXT')
+
+/** Live events per series (proposal cards from MCP clients, decisions) for the web app's event stream. */
+export const seriesEvents = new EventEmitter()
+seriesEvents.setMaxListeners(100)
 
 // ---------------------------------------------------------------- tools
 const KIND_OF: Record<string, AssetKind> = { character: 'characters', location: 'locations', prop: 'props' }
@@ -30,7 +38,7 @@ const obj = (properties: Record<string, unknown>, required: string[] = []) => ({
 const str = (description: string) => ({ type: 'string', description })
 const fieldsParam = (doc: string) => ({ type: 'object', description: `Field values in Thai. Allowed keys: ${doc}`, additionalProperties: true })
 
-const TOOLS: Tool[] = [
+export const TOOLS: Tool[] = [
   { name: 'get_overview', description: 'Read the whole series: details, every character/location/prop with all fields, episodes and scenes with ids.', parameters: obj({}) },
   { name: 'propose_update_series', description: 'Propose changes to the series title or details (logline, synopsis, genres, lore, visual style…).', parameters: obj({ title: str('New title (optional)'), fields: fieldsParam(fieldDoc(SERIES_FIELDS)) }) },
   ...(['character', 'location', 'prop'] as const).flatMap((k) => [
@@ -76,7 +84,7 @@ const TOOLS: Tool[] = [
   },
 ]
 
-function overview(seriesId: string) {
+export function overview(seriesId: string) {
   const s = D.getSeries(seriesId)!
   const pick = (d: Data) => Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake)$/.test(k) && v !== '' && v != null))
   const assets = (k: AssetKind) => D.listAssets(seriesId, k).map((a) => ({ id: a.id, name: a.name, fields: pick(a.data), hasSheet: !!a.data.activeSheet }))
@@ -107,12 +115,14 @@ export interface Proposal {
   status: 'pending' | 'approved' | 'rejected' | 'failed'
   result: string | null
   createdAt: string
+  source: string | null
 }
 type Row = Record<string, unknown>
 const toProposal = (r: Row): Proposal => ({
   id: String(r.id), seriesId: String(r.series_id), tool: String(r.tool), args: JSON.parse(String(r.args)), summary: String(r.summary),
   before: r.before ? JSON.parse(String(r.before)) : null, status: r.status as Proposal['status'], result: (r.result as string) ?? null,
   createdAt: String(r.created_at),
+  source: (r.source as string) ?? null,
 })
 export const listProposals = (seriesId: string) =>
   (D.db.prepare('SELECT * FROM proposals WHERE series_id=? ORDER BY created_at').all(seriesId) as Row[]).map(toProposal)
@@ -129,7 +139,7 @@ function cleanFields(kind: 'series' | AssetKind, fields: unknown): Data {
 }
 
 /** Validate a write tool call and store it as a pending proposal. Returns the text the model sees. */
-function propose(seriesId: string, call: ToolCall): { text: string; proposal?: Proposal } {
+export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'arguments'>, source: string | null = null): { text: string; proposal?: Proposal } {
   const a = call.arguments as Record<string, unknown>
   let summary = ''
   let before: Record<string, unknown> | null = null
@@ -202,9 +212,10 @@ function propose(seriesId: string, call: ToolCall): { text: string; proposal?: P
     return { text: `error: unknown tool ${call.name}` }
   }
   const id = randomUUID()
-  D.db.prepare('INSERT INTO proposals (id,series_id,tool,args,summary,before,status,created_at) VALUES (?,?,?,?,?,?,?,?)').run(
-    id, seriesId, call.name, JSON.stringify(args), summary, before ? JSON.stringify(before) : null, 'pending', new Date().toISOString(),
+  D.db.prepare('INSERT INTO proposals (id,series_id,tool,args,summary,before,status,created_at,source) VALUES (?,?,?,?,?,?,?,?,?)').run(
+    id, seriesId, call.name, JSON.stringify(args), summary, before ? JSON.stringify(before) : null, 'pending', new Date().toISOString(), source,
   )
+  if (source) seriesEvents.emit(seriesId, { type: 'proposal', proposal: getProposal(id)! })
   return {
     text: `Proposal ${id} created and shown to the user as a card ("${summary}"). It is NOT saved yet — the user must approve it. Do not claim it is done.`,
     proposal: getProposal(id)!,
@@ -217,7 +228,9 @@ export function decideProposal(id: string, approve: boolean): Proposal {
   if (p.status !== 'pending') throw new Error('ข้อเสนอนี้ตัดสินไปแล้ว')
   const done = (status: Proposal['status'], result: string | null) => {
     D.db.prepare('UPDATE proposals SET status=?, result=?, decided_at=? WHERE id=?').run(status, result, new Date().toISOString(), id)
-    return getProposal(id)!
+    const np = getProposal(id)!
+    seriesEvents.emit(np.seriesId, { type: 'decided', proposal: np })
+    return np
   }
   if (!approve) return done('rejected', null)
   try {
@@ -275,9 +288,16 @@ export function clearChat(seriesId: string) {
 /** Transcript for the UI: user text, assistant text, and proposal cards (in order). */
 export function chatHistory(seriesId: string) {
   const rows = D.db.prepare('SELECT message, created_at FROM chat_messages WHERE series_id=? ORDER BY seq').all(seriesId) as Row[]
-  const proposals = Object.fromEntries(listProposals(seriesId).map((p) => [p.id, p]))
+  const all = listProposals(seriesId)
+  const proposals = Object.fromEntries(all.map((p) => [p.id, p]))
+  // cards proposed by outside agents (MCP) are not in the transcript: slot them in by time
+  const external = all.filter((p) => p.source)
   const out: ({ type: 'user' | 'assistant'; text: string } | { type: 'proposal'; proposal: Proposal })[] = []
+  const flushExternal = (until: string) => {
+    while (external.length && external[0].createdAt <= until) out.push({ type: 'proposal', proposal: external.shift()! })
+  }
   for (const r of rows) {
+    flushExternal(String(r.created_at))
     const m = JSON.parse(String(r.message)) as Message
     if (m.role === 'user') out.push({ type: 'user', text: typeof m.content === 'string' ? m.content : m.content.map((c) => ('text' in c ? c.text : '')).join('') })
     else if (m.role === 'assistant') {
@@ -288,6 +308,7 @@ export function chatHistory(seriesId: string) {
       if (pid && proposals[pid]) out.push({ type: 'proposal', proposal: proposals[pid] })
     }
   }
+  flushExternal('\uffff')
   return out
 }
 
@@ -299,7 +320,7 @@ function systemPrompt(seriesId: string, page: string) {
     'Call get_overview whenever you need current data or ids. To change anything, call a propose_* tool: each call shows the user a card to approve. Nothing is saved until they approve, so never say it is saved. One proposal per item; keep proposals small and concrete.',
     'Items you propose to create do not exist yet: wait for approval before referencing them in scenes.',
     'You cannot generate images or videos and cannot spend money. If the user wants that, tell them to press the buttons in the app (สร้าง sheet / สร้าง storyboard / สร้างวิดีโอ).',
-    'Field values are Thai. Dialogue: write it only if the user asks; Thai lines with the user\'s phonetic spelling in brackets (ไม่ = mai, ไหม/ใหม่ = my, ใคร = cry, ไร = rye, ใจ = jai). Scene durations are whole seconds.',
+    'Field values are Thai. Dialogue: write it only if the user asks; keep Thai lines in Thai script, and add an English-letter pronunciation in brackets only in the spelling style the user already uses. Scene durations are whole seconds.',
     `The user is currently looking at: ${page || 'the series'}.`,
     `Series details: ${JSON.stringify({ title: s.title, ...s.data })}`,
     knowledgeFor('story_craft.md', 'shot_direction.md', 'pipeline_rules.md'),

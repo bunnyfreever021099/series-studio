@@ -86,6 +86,31 @@ npm run typecheck
 - วิดีโอสร้างทีละคลิป งานที่ค้างอยู่ทำต่อเองหลัง restart server
 - ราคาจริงจาก OpenRouter บันทึกไว้ทุกครั้ง
 
+## เชื่อม agent อื่นผ่าน MCP (ไม่บังคับ)
+
+แอปเปิด MCP server ไว้ที่ `http://127.0.0.1:5181/mcp` (Streamable HTTP) ให้ agent ที่คุณใช้อยู่ใช้งานข้อมูลในแอปได้ เช่น Claude Code, Codex, OpenCode, Antigravity และ Pi
+คำสั่งพร้อมปุ่มคัดลอกอยู่ใน **ตั้งค่า → AI ผู้ช่วย → เชื่อม agent อื่นผ่าน MCP**
+
+```bash
+claude mcp add --transport http series-studio http://127.0.0.1:5181/mcp
+```
+
+agent ที่รับแค่คำสั่ง (stdio) ใช้ `npm --prefix <โฟลเดอร์แอป> run --silent mcp` (ต้องเปิดแอปไว้ก่อน)
+ถ้าต้องการให้ agent เห็นแค่เรื่องเดียว เติม `?series=<id>` ท้าย URL หรือ `-- --series <id>` ท้ายคำสั่ง
+
+| tool | ทำอะไร |
+|---|---|
+| `list_series`, `get_overview`, `get_item` | อ่านเรื่อง ตัวละคร สถานที่ พร็อพ ตอน และซีน (รวม prompt และผลตรวจ) |
+| `view_image` | ดูภาพหลัก sheet หรือ storyboard (ส่งเป็น WebP ย่อขนาด) |
+| `list_knowledge`, `read_knowledge` | อ่านกฎในคลังความรู้ (มีเป็น resources ด้วย) |
+| `plan_image`, `plan_video` | ประเมินราคา ภาพที่จะแนบ และปัญหาก่อนเจน **ไม่เจนจริง** |
+| `propose_*` | เสนอเพิ่มหรือแก้ข้อมูล จะขึ้นเป็นการ์ดในแชตของแอป ติดป้ายชื่อ agent ที่เสนอ |
+
+- agent บันทึกข้อมูลเองไม่ได้ ทุกการแก้ไขต้องกดอนุมัติในแอป
+- agent สั่งเจนภาพหรือวิดีโอ หรือใช้เงินไม่ได้
+- รับเฉพาะการเชื่อมต่อจากเครื่องนี้ คำขอจากเว็บไซต์อื่นจะถูกปฏิเสธ (403)
+- การ์ดที่รออนุมัติจะขึ้นตัวเลขบนปุ่ม ✨ ทันที แม้ปิดแชตอยู่
+
 ## คลังความรู้ (`knowledge/`)
 
 ไฟล์กฎ (Markdown ภาษาอังกฤษ) ที่ส่งให้ AI ตอนเขียน prompt แก้ได้ในแอป ทุกครั้งที่บันทึกจะเก็บเวอร์ชันเก่าไว้ใน `knowledge/.history/` (ไม่ขึ้น git)
@@ -122,7 +147,8 @@ npm run typecheck
 
 ```
 server/     Hono API: db.ts (SQLite), images.ts, videos.ts (OpenRouter), ai.ts (ChatGPT OAuth),
-            agent.ts (AI ผู้ช่วย + การ์ดอนุมัติ), prompts.ts (สร้าง prompt แนะนำ), knowledge.ts, thumbs.ts
+            agent.ts (AI ผู้ช่วย + การ์ดอนุมัติ), mcp.ts + mcp-stdio.ts (MCP server),
+            prompts.ts (สร้าง prompt แนะนำ), knowledge.ts, thumbs.ts
 shared/     ชนิดข้อมูล, ช่องกรอก, ตัวตรวจ prompt (Seedance / Gemini), กฎภาพหลัก
 web/src/    React 19 + Primer: pages/ (หน้าแอป), components/ (dialog, gallery, แชต, …)
 knowledge/  กฎที่ AI ใช้ + สำเนาต้นฉบับ

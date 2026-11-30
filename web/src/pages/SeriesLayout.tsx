@@ -8,7 +8,7 @@ import {
 import Resizer from '../components/Resizer.tsx'
 import TopBar from '../components/TopBar.tsx'
 import { NameDialog, LoadError } from '../components/dialogs.tsx'
-import { api, DATA_CHANGED } from '../api.ts'
+import { api, api5, DATA_CHANGED } from '../api.ts'
 import { useMedia } from '../hooks.ts'
 import ChatPanel from '../components/ChatPanel.tsx'
 import type { Episode, Series } from '../../../shared/types.ts'
@@ -63,6 +63,15 @@ export default function SeriesLayout() {
   const [chatW, setChatW] = useState(() => readNum('ss.chatW', CHAT_DEFAULT))
   const [sideOpen, setSideOpen] = useState(() => readNum('ss.sideOpen', 1) === 1)
   const [chatFull, setChatFull] = useState(false)
+  // cards waiting for approval (built-in assistant or outside agents through MCP) — shown on the ✨ button
+  const [pending, setPending] = useState(0)
+  useEffect(() => {
+    const count = () => api5.proposals(sid).then((l) => setPending(l.filter((p) => p.status === 'pending').length)).catch(() => undefined)
+    void count()
+    const stop = api5.listen(sid, () => void count())
+    window.addEventListener(DATA_CHANGED, count)
+    return () => { stop(); window.removeEventListener(DATA_CHANGED, count) }
+  }, [sid])
   const shell = useRef<HTMLDivElement>(null)
   const sideBtn = useRef<HTMLButtonElement>(null)
   useEffect(() => writeNum('ss.sideW', sideW), [sideW])
@@ -165,6 +174,7 @@ export default function SeriesLayout() {
           />
         )}
         end={
+          <span className="toggle-wrap">
           <IconButton
             ref={chatBtn}
             className="topbar-toggle"
@@ -177,6 +187,8 @@ export default function SeriesLayout() {
             aria-controls="series-chat"
             onClick={() => (chatOpen ? closeChat() : setChatOpen(true))}
           />
+          {pending > 0 && <span className="toggle-badge" aria-label={`${pending} การ์ดรออนุมัติ`}>{pending}</span>}
+          </span>
         }
       >
         <Link to="/" className="crumb-link">เรื่องทั้งหมด</Link>

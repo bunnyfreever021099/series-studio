@@ -150,3 +150,63 @@
 - Architecture: คง UI, Hono, SQLite และ Local-first
 
 
+
+### 10.1 ภาพรวม
+
+```
+            ┌──────────── Series Studio (Hono + SQLite, 127.0.0.1) ────────────┐
+ UI (React) │  ACP client ──stdio──▶ agent ที่ผู้ใช้เลือก (Claude Code / Codex /  │
+   แชตขวา ◀─┤                         OpenCode / Antigravity / Pi / ในตัว)       │
+            │        ▲  session/new ส่ง mcpServers = Series Studio MCP          │
+            │  MCP server (/mcp, Streamable HTTP) ◀── agent เรียก tool          │
+            │  Providers: OpenRouter (ภาพ+วิดีโอ) · ChatGPT Image (Codex OAuth)  │
+            │             · Google Flow (ผ่าน Chrome extension)                  │
+            └───────────────────────────────────────────────────────────────────┘
+```
+
+หลักที่คงไว้: ทุกการเขียนข้อมูลยังเป็น **การ์ดให้ผู้ใช้อนุมัติ** และทุกการใช้เงินหรือโควตายังต้อง **กดยืนยันในหน้าเว็บ** ไม่ว่าจะมาจาก agent ตัวไหน
+
+### 10.2 เฟส A — MCP server (ฐานของทุกอย่าง) ✅ เสร็จ 30 พ.ย. 2026
+
+ทำแล้ว: `/mcp` แบบ session (Streamable HTTP, ตอบ JSON), `npm run mcp` (stdio bridge), tools 19 ตัว + knowledge เป็น resources, การ์ดจาก agent ขึ้นในแชตทันทีพร้อมป้ายชื่อ agent และตัวเลขบนปุ่ม ✨, กล่องคำสั่งเชื่อมต่อในหน้าตั้งค่า, ปฏิเสธคำขอที่ไม่ได้มาจากเครื่องนี้ ทดสอบกับ MCP SDK client, stdio และ Claude Code จริง
+
+- endpoint `POST /mcp` (Streamable HTTP, เปิดเฉพาะ 127.0.0.1) + คำสั่ง stdio `npm run mcp` สำหรับ agent ที่รับแค่ stdio
+- tools อ่าน: overview ของเรื่อง, ตัวละคร/สถานที่/พร็อพ (รวมภาพหลัก), ตอน, ซีน, คลังความรู้, ประเมินราคาเจน (plan_image / plan_video)
+- tools เขียน: `propose_*` เดิมทั้งหมด → ขึ้นการ์ดในแชตเหมือนเดิม (agent ไม่มีสิทธิ์บันทึกเอง ไม่มีสิทธิ์สั่งเจน)
+- resources: ไฟล์กฎใน `knowledge/` ให้ agent อ่านได้
+- ย้าย tool logic จาก `server/agent.ts` มาไว้ที่เดียว ให้ chat ในตัวกับ MCP ใช้ร่วมกัน
+- ทดสอบด้วย MCP Inspector และ Claude Code (`claude mcp add --transport http series-studio http://127.0.0.1:5181/mcp`)
+
+### 10.3 เฟส B — ACP client (เลือก agent ได้)
+- server เป็น ACP client (JSON-RPC 2.0 ผ่าน stdio): spawn agent → `initialize` → `session/new` (cwd = โฟลเดอร์ข้อมูลของเรื่อง, mcpServers = Series Studio MCP) → `session/prompt` → stream `session/update` ไปที่แชตผ่าน SSE เดิม
+- agent ที่รองรับ (คำสั่งเริ่มต้น แก้ได้ในตั้งค่า):
+  | Agent | คำสั่ง | หมายเหตุ |
+  |---|---|---|
+  | ในตัว (ChatGPT OAuth) | — | ระบบปัจจุบัน ใช้เป็นค่าเริ่มต้น |
+  | Claude Code | `npx @zed-industries/claude-code-acp` (adapter) | ต้องล็อกอิน Claude ในเครื่อง |
+  | Codex | `npx @agentclientprotocol/codex-acp` (adapter) | ใช้ล็อกอิน Codex/ChatGPT ในเครื่อง |
+  | OpenCode | `opencode acp` | รองรับ ACP ในตัว |
+  | Antigravity | `agy acp` | ACP ทางการของ Antigravity CLI |
+  | Pi | `pi-acp` (community) | adapter บางตัว **ไม่ส่ง mcpServers ต่อ** → ต้องตั้ง MCP ใน config ของ pi เอง |
+- ตรวจหา agent ที่ติดตั้งในเครื่องและแสดงสถานะในหน้าตั้งค่า
+- `session/request_permission` → ขึ้นกล่องถามในแชต (อนุญาตครั้งเดียว / ปฏิเสธ)
+- ปิด fs/terminal delegation จากฝั่ง client (ไม่ให้ agent แก้ไฟล์ในเครื่องผ่านแอป) — agent ทำงานกับข้อมูลผ่าน MCP เท่านั้น
+- agent ที่ไม่ต่อ MCP ที่ส่งไป: แสดงคำเตือนพร้อมคำสั่งตั้ง MCP ด้วยมือ
+- เวอร์ชันและชื่อแพ็กเกจ adapter ต้องเช็กจาก ACP registry ตอนลงมือ (เปลี่ยนบ่อย)
+
+### 10.4 เฟส C — ChatGPT Image ผ่าน Codex OAuth
+- provider ภาพตัวที่ 2 ข้าง OpenRouter: เรียก Codex Responses API พร้อม tool `image_generation` ด้วย token OAuth ที่แอปมีอยู่แล้ว (แนวทาง plugin `image_gen/openai-codex` ของ Hermes Agent)
+- รองรับภาพอ้างอิงเป็น `input_image` (สูงสุด 16) → ใช้กับ sheet และ storyboard ได้
+- ข้อจำกัดที่ทราบ: คุณภาพราว medium ไม่ว่าขอระดับไหน, ใช้โควตา ChatGPT ของผู้ใช้ (หน้าเว็บแสดง "$0 · ใช้โควตา ChatGPT"), ไม่มีราคาต่อภาพ
+- ความเสี่ยง: เป็น endpoint สำหรับ Codex ไม่ใช่ API สาธารณะ อาจเปลี่ยนหรือถูกจำกัดได้ — ทำเป็นตัวเลือก เปิดเองในตั้งค่า
+
+### 10.5 เฟส D — Google Flow ผ่าน Chrome extension
+- extension (MV3) ฝั่งผู้ใช้: รับงานจากแอปที่ 127.0.0.1 (prompt + ภาพอ้างอิง + ความยาว), เปิดแท็บ Flow ที่ผู้ใช้ล็อกอินไว้, กรอกฟอร์มให้ แล้ว **ผู้ใช้กดสร้างเอง** (ไม่กดแทน), ดาวน์โหลดผลแล้วส่งกลับเข้าแอปเป็น take
+- ข้อควรระวัง: Flow ไม่มี API ทางการ, หน้าเว็บเปลี่ยนบ่อย extension จะพังได้, การสั่งงานอัตโนมัติอาจขัดเงื่อนไขของ Google — จึงไม่ทำ batch อัตโนมัติ และทำเป็นเฟสสุดท้าย
+- ราคา: ใช้เครดิต Flow ของผู้ใช้ แอปบันทึกแค่ว่าใช้ไปกี่ครั้ง
+
+### 10.6 ลำดับ
+A (MCP) → B (ACP) → C (ChatGPT Image) → D (Flow)
+B ต้องรอ A · C และ D ไม่ขึ้นกับ A/B ทำแยกได้
+
+แหล่งที่ใช้วางแผน (30 พ.ย. 2026): zed.dev/acp, agentclientprotocol.com (session setup, mcpServers), เอกสาร Hermes Agent (image generation, openai-codex), antigravity.google/docs/cli/acp, github.com/DxTa/pi-acp, Chrome Web Store (ส่วนขยาย Flow ของบุคคลที่สาม)

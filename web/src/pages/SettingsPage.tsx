@@ -6,6 +6,7 @@ import { CheckCircleFillIcon, KeyIcon, SignInIcon, SignOutIcon, SyncIcon, XCircl
 import TopBar from '../components/TopBar.tsx'
 import KnowledgePanel from '../components/KnowledgePanel.tsx'
 import { api2, type Catalog, type LoginStatus, type SettingsResponse } from '../api.ts'
+import { PromptBox } from '../components/suggest.tsx'
 
 type Tab = 'models' | 'chat' | 'knowledge'
 
@@ -390,6 +391,30 @@ function ChatTab({ data, onChange }: { data: SettingsResponse; onChange: () => v
           {test && (test.ok ? <Flash variant="success">{test.text}</Flash> : <Flash variant="danger">{test.error}</Flash>)}
         </div>
       </section>
+      {data.mcp && <McpBox url={data.mcp.url} appDir={data.mcp.appDir} />}
     </>
+  )
+}
+
+/** How to let an outside agent (Claude Code, Codex, OpenCode …) use this app through MCP. */
+function McpBox({ url, appDir }: { url: string; appDir: string }) {
+  const stdio = `npm --prefix ${appDir} run --silent mcp`
+  const noop = () => undefined
+  return (
+    <section className="box">
+      <div className="box-header">เชื่อม agent อื่นผ่าน MCP (ไม่บังคับ)</div>
+      <div className="box-body">
+        <Text as="p" size="small" className="muted box-note">
+          ให้ agent ที่คุณใช้อยู่ (Claude Code, Codex, OpenCode, Antigravity, Pi …) อ่านเรื่อง ตัวละคร ซีน ภาพหลัก และกฎในคลังความรู้ได้ และเสนอการแก้ไขเป็นการ์ดในแชตของแอปให้คุณกดอนุมัติ
+          — agent บันทึกเอง สั่งเจนภาพหรือวิดีโอ หรือใช้เงินไม่ได้ · ใช้ได้เฉพาะในเครื่องนี้ และต้องเปิดแอป (npm run dev) ไว้
+        </Text>
+        <PromptBox label="URL (Streamable HTTP)" value={url} rows={1} onChange={noop} />
+        <PromptBox label="Claude Code" value={`claude mcp add --transport http series-studio ${url}`} rows={1} onChange={noop} />
+        <PromptBox label="Codex" value={`codex mcp add series-studio -- ${stdio}`} rows={1} onChange={noop} />
+        <PromptBox label="OpenCode (opencode.json)" value={JSON.stringify({ mcp: { 'series-studio': { type: 'remote', url } } }, null, 2)} rows={5} onChange={noop} />
+        <PromptBox label="agent ที่รับแค่คำสั่ง (stdio)" value={stdio} rows={1} onChange={noop} />
+        <Text as="p" size="small" className="muted box-note">เพิ่ม <code>?series=&lt;id ของเรื่อง&gt;</code> ท้าย URL (หรือ <code>-- --series &lt;id&gt;</code> ท้ายคำสั่ง stdio) เพื่อจำกัดให้ agent เห็นแค่เรื่องเดียว</Text>
+      </div>
+    </section>
   )
 }

@@ -67,6 +67,7 @@ export const thumbProps = (path: string, width: 160 | 320 | 640) => ({
 import type { RefItem, ValidationResult } from '../../shared/validate.ts'
 
 export interface SettingsResponse {
+  mcp?: { url: string; appDir: string }
   settings: {
     provider: 'openrouter'
     imageModel: string
@@ -211,7 +212,12 @@ export interface Proposal {
   status: 'pending' | 'approved' | 'rejected' | 'failed'
   result: string | null
   createdAt: string
+  /** null = the built-in assistant; "mcp:<client>" = an outside agent through MCP */
+  source?: string | null
 }
+/** "mcp:claude-code" → "claude-code" (shown on cards from outside agents) */
+export const proposalSourceLabel = (s?: string | null) => (s?.startsWith('mcp:') ? s.slice(4) : s ?? null)
+export type SeriesEvent = { type: 'proposal' | 'decided'; proposal: Proposal }
 export type ChatItem = { type: 'user' | 'assistant'; text: string } | { type: 'proposal'; proposal: Proposal }
 export type ChatEvent =
   | { type: 'text'; delta: string }
@@ -225,6 +231,15 @@ export const api5 = {
   clear: (sid: string) => req<{ ok: boolean }>('DELETE', `/api/series/${sid}/chat`),
   stop: (sid: string) => req<{ ok: boolean }>('POST', `/api/series/${sid}/chat/stop`),
   decide: (id: string, approve: boolean) => req<Proposal>('POST', `/api/proposals/${id}/${approve ? 'approve' : 'reject'}`),
+  proposals: (sid: string) => req<Proposal[]>('GET', `/api/series/${sid}/proposals`),
+  /** Live proposal cards from outside agents (MCP). Returns a function that stops listening. */
+  listen(sid: string, onEvent: (e: SeriesEvent) => void) {
+    const es = new EventSource(`/api/series/${sid}/events`)
+    es.onmessage = (m) => {
+      try { onEvent(JSON.parse(m.data) as SeriesEvent) } catch { /* ignore malformed */ }
+    }
+    return () => es.close()
+  },
   /** POST and read the SSE stream. */
   async send(sid: string, text: string, page: string, onEvent: (e: ChatEvent) => void) {
     const r = await fetch(`/api/series/${sid}/chat`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, page }) })

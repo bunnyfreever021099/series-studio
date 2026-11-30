@@ -799,3 +799,21 @@ div.ai-assist { padding: var(--base-size-12); border: 1px dashed var(--borderCol
    clipped by the shell instead of growing the document, which added a second, page-level scrollbar */
 .app-shell { position: relative; }
 html, body { overscroll-behavior: none; }
+.toggle-wrap { position: relative; display: inline-flex; }
+.toggle-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  box-sizing: border-box;
+  border-radius: var(--borderRadius-full);
+  background: var(--bgColor-attention-emphasis);
+  color: var(--fgColor-onEmphasis);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}

@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Button, Flash, IconButton, Label, Spinner, Text, Textarea } from '@primer/react'
 import { CheckIcon, XIcon, PaperAirplaneIcon, SquareFillIcon, TrashIcon, ToolsIcon } from '@primer/octicons-react'
-import { api5, notifyDataChanged, type ChatItem, type Proposal } from '../api.ts'
+import { api5, notifyDataChanged, proposalSourceLabel, type ChatItem, type Proposal } from '../api.ts'
 import { ASSET_META, SERIES_FIELDS, EPISODE_FIELDS } from '../../../shared/fields.ts'
 
 const FIELD_LABEL: Record<string, string> = Object.fromEntries(
@@ -65,6 +65,7 @@ function ProposalCard({ p, names, onDecided }: { p: Proposal; names: Record<stri
       <div className="proposal-head">
         <ToolsIcon size={14} />
         <b>{p.summary}</b>
+        {proposalSourceLabel(p.source) && <Label variant="accent" title="เสนอผ่าน MCP จาก agent ภายนอก">จาก {proposalSourceLabel(p.source)}</Label>}
         {p.status === 'approved' && <Label variant="success">บันทึกแล้ว</Label>}
         {p.status === 'rejected' && <Label>ไม่เอา</Label>}
         {p.status === 'failed' && <Label variant="danger">ไม่สำเร็จ</Label>}
@@ -109,6 +110,19 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: 'end' })
   }, [items, tool])
+  // cards from outside agents (MCP) arrive live; decisions made elsewhere update the card
+  useEffect(
+    () =>
+      api5.listen(seriesId, (e) =>
+        setItems((cur) => {
+          const list = cur ?? []
+          const has = list.some((x) => x.type === 'proposal' && x.proposal.id === e.proposal.id)
+          if (has) return list.map((x) => (x.type === 'proposal' && x.proposal.id === e.proposal.id ? { ...x, proposal: e.proposal } : x))
+          return e.type === 'proposal' ? [...list, { type: 'proposal', proposal: e.proposal }] : list
+        }),
+      ),
+    [seriesId],
+  )
 
   const page = (() => {
     const m = pathname.match(/\/series\/[^/]+\/([^/]+)(?:\/([^/]+))?/)

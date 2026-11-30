@@ -18,6 +18,7 @@ import * as IMG from './images.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
 import { thumb } from './thumbs.ts'
+import { handleMcp } from './mcp.ts'
 import { streamSSE } from 'hono/streaming'
 
 const app = new Hono()
@@ -187,6 +188,8 @@ app.get('/api/settings', async (c) =>
     chatProviders: AI.CHAT_PROVIDERS,
     openrouterKey: mask(secrets.getOpenRouterKey()),
     chat: await AI.chatStatus(),
+    // for the "connect another agent" box: where outside agents reach the MCP server
+    mcp: { url: `http://127.0.0.1:${PORT}/mcp`, appDir: D.ROOT },
   }),
 )
 app.patch('/api/settings', async (c) => {
@@ -405,6 +408,21 @@ app.post('/api/series/:sid/chat', async (c) => {
   })
 })
 app.get('/api/series/:sid/proposals', (c) => c.json(AG.listProposals(c.req.param('sid'))))
+// live events for one series (proposal cards from MCP agents, decisions) — the chat panel listens
+app.get('/api/series/:sid/events', (c) => {
+  const sid = c.req.param('sid')
+  return streamSSE(c, async (sse) => {
+    const h = (e: unknown) => void sse.writeSSE({ data: JSON.stringify(e) })
+    AG.seriesEvents.on(sid, h)
+    const ping = setInterval(() => void sse.writeSSE({ event: 'ping', data: '' }), 25_000)
+    await new Promise<void>((resolve) => sse.onAbort(() => resolve()))
+    clearInterval(ping)
+    AG.seriesEvents.off(sid, h)
+  })
+})
+
+// ---------- MCP (for outside agents; see server/mcp.ts) ----------
+app.all('/mcp', (c) => handleMcp(c.req.raw))
 app.post('/api/proposals/:id/:decision', (c) => {
   const d = c.req.param('decision')
   if (d !== 'approve' && d !== 'reject') return c.json(notFound, 404)
