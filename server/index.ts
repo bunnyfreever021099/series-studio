@@ -20,6 +20,7 @@ import * as AG from './agent.ts'
 import { thumb } from './thumbs.ts'
 import { handleMcp } from './mcp.ts'
 import * as ACP from './acp.ts'
+import * as FLOW from './flow.ts'
 import { streamSSE } from 'hono/streaming'
 
 const app = new Hono()
@@ -415,6 +416,46 @@ app.post('/api/series/:sid/chat', async (c) => {
     else await ACP.runAcpChat(sid, text.trim(), page ?? '', emit)
   })
 })
+// ---------- Google Flow hand-off (see server/flow.ts and extension/) ----------
+app.get('/api/flow/ping', (c) => c.json({ app: 'series-studio', ok: true }))
+app.post('/api/scenes/:id/flow-job', (c) => {
+  try {
+    return c.json(FLOW.createJob(c.req.param('id')), 201)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.get('/api/flow/jobs', (c) => c.json(FLOW.listJobs()))
+app.get('/api/flow/jobs/:id/refs/:i', (c) => {
+  const r = FLOW.refImage(c.req.param('id'), Number(c.req.param('i')))
+  return r ? c.body(new Uint8Array(r.bytes), 200, { 'Content-Type': r.type }) : c.json(notFound, 404)
+})
+app.post('/api/flow/jobs/:id/cancel', (c) => {
+  FLOW.cancelJob(c.req.param('id'))
+  return c.json({ ok: true })
+})
+// the finished clip, as the raw request body (video/mp4)
+app.post('/api/flow/jobs/:id/result', async (c) => {
+  try {
+    const ref = FLOW.attachResult(c.req.param('id'), Buffer.from(await c.req.arrayBuffer()))
+    return c.json(ref, 201)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+// import a downloaded video as a take (Flow download, or any other source)
+app.post('/api/scenes/:id/takes', async (c) => {
+  try {
+    const form = await c.req.formData()
+    const f = form.get('file')
+    if (!(f instanceof File)) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+    if (!/^video\//.test(f.type) && !/\.(mp4|mov|webm)$/i.test(f.name)) return c.json({ error: 'ต้องเป็นไฟล์วิดีโอ' }, 400)
+    return c.json(FLOW.addTake(c.req.param('id'), Buffer.from(await f.arrayBuffer()), 'import'), 201)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
 // ---------- outside agents (ACP) ----------
 app.get('/api/acp/agents', (c) => c.json(ACP.listAgents()))
 app.get('/api/series/:sid/permissions', (c) => c.json(ACP.pendingAsks(c.req.param('sid'))))

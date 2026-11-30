@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Series Studio for Google Flow",
+  "version": "1.0.0",
+  "description": "Puts a scene's prompt and reference images from Series Studio (running on this computer) into Google Flow, and sends the finished clip back. You press Generate yourself.",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "tabs",
+    "downloads"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://flow.google.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://storage.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Series Studio"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://flow.google.com/*",
+        "https://labs.google/fx/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

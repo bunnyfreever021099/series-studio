@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Button, Checkbox, Flash, FormControl, Heading, Label, SegmentedControl, Select, Spinner, Text, TextInput, Textarea, UnderlineNav,
 } from '@primer/react'
 import {
   ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
-  ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon,
+  ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon,
 } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { SaveIndicator } from '../components/inputs.tsx'
@@ -274,6 +274,64 @@ export default function EpisodePage() {
           }}
         />
       )}
+    </div>
+  )
+}
+
+/** Google Flow (through the Chrome extension) and importing a downloaded clip as a take. */
+function FlowBar({ scene, videoPrompt, onTake }: { scene: Scene; videoPrompt: string; onTake: () => Promise<void> }) {
+  const [sent, setSent] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  const takes = ((scene.data.takes as TakeRef[] | undefined) ?? []).length
+  // while a Flow job waits, look for the take the extension sends back
+  useEffect(() => {
+    if (!sent) return
+    const t = setInterval(() => void onTake(), 5000)
+    const stop = setTimeout(() => clearInterval(t), 30 * 60_000)
+    return () => { clearInterval(t); clearTimeout(stop) }
+  }, [sent, onTake])
+  useEffect(() => { if (sent) setSent(null) }, [takes]) // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="flow-bar">
+      <div className="row-gap wrap">
+        <Button
+          size="small"
+          leadingVisual={SparklesFillIcon}
+          disabled={!videoPrompt || busy}
+          title="ส่ง prompt และภาพอ้างอิงไปที่แผง Series Studio ข้าง Google Flow — คุณกด Generate ใน Flow เอง"
+          onClick={async () => {
+            setErr(null)
+            try { setSent((await api4.flowJob(scene.id)).id) } catch (e) { setErr((e as Error).message) }
+          }}
+        >
+          ส่งไป Google Flow
+        </Button>
+        <Button size="small" leadingVisual={UploadIcon} disabled={busy} onClick={() => file.current?.click()}>
+          นำเข้าวิดีโอ
+        </Button>
+        <input
+          ref={file}
+          type="file"
+          accept="video/*"
+          hidden
+          onChange={async (e) => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (!f) return
+            setBusy(true)
+            setErr(null)
+            try { await api4.importTake(scene.id, f); await onTake() } catch (er) { setErr((er as Error).message) } finally { setBusy(false) }
+          }}
+        />
+      </div>
+      {sent && (
+        <Text as="p" size="small" className="muted">
+          ส่งงานแล้ว — เปิด Google Flow แล้วกดไอคอน Series Studio เพื่อเปิดแผงข้าง กด "ใส่ลงใน Flow" แล้ว<b>กด Generate ใน Flow เอง</b> เสร็จแล้วกด "ส่งวิดีโอกลับ" ในแผง แล้วกด "ดาวน์โหลดสื่อ" ของคลิปใน Flow — take ใหม่จะขึ้นที่นี่เอง
+        </Text>
+      )}
+      {err && <Flash variant="danger">{err}</Flash>}
     </div>
   )
 }
@@ -579,6 +637,10 @@ export function SceneCard({
                 </Text>
               )}
               {lastError && !running && <Flash variant="danger">ครั้งล่าสุดไม่สำเร็จ: {lastError}</Flash>}
+              <FlowBar scene={scene} videoPrompt={videoPrompt} onTake={async () => {
+                const fresh = (await api.listScenes(scene.episodeId)).find((x) => x.id === scene.id)
+                if (fresh) onChange(fresh)
+              }} />
               <TakesGallery
                 takes={(scene.data.takes as TakeRef[] | undefined) ?? []}
                 active={scene.data.activeTake as string | undefined}

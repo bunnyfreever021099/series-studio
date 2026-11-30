@@ -202,6 +202,17 @@ export const api4 = {
     req<Generation>('POST', `/api/generate/video/${sceneId}`, { prompt, usd, confirm: true }),
   sceneGenerations: (sceneId: string) => req<(Generation & { params: Record<string, unknown> })[]>('GET', `/api/scenes/${sceneId}/generations`),
   setActiveTake: (sceneId: string, path: string) => req<unknown>('PUT', `/api/scenes/${sceneId}/active-take`, { path }),
+  /** Google Flow hand-off: queue the scene for the Chrome extension */
+  flowJob: (sceneId: string) => req<{ id: string }>('POST', `/api/scenes/${sceneId}/flow-job`),
+  /** import a downloaded video file as a take */
+  async importTake(sceneId: string, file: File) {
+    const fd = new FormData()
+    fd.append('file', file)
+    const r = await fetch(`/api/scenes/${sceneId}/takes`, { method: 'POST', body: fd })
+    const data = await r.json().catch(() => ({}))
+    if (!r.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${r.status}`)
+    return data as TakeRef
+  },
 }
 
 // ---------- phase 5: AI assistant ----------

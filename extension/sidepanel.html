@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Series Studio</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header>
+    <b>Series Studio</b>
+    <span id="conn" class="pill">กำลังเชื่อม…</span>
+  </header>
+  <p class="note">ส่งงานจากซีนในแอป (ปุ่ม "ส่งไป Google Flow") แล้วมาที่นี่ · แผงนี้ใส่ prompt และภาพให้ <b>คุณกด Generate ใน Flow เอง</b></p>
+  <details id="settings">
+    <summary>ที่อยู่แอป</summary>
+    <label>URL ของ Series Studio <input id="base" placeholder="http://127.0.0.1:5181" /></label>
+    <button id="saveBase" type="button">บันทึก</button>
+  </details>
+  <main id="jobs"><p class="muted">กำลังโหลด…</p></main>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

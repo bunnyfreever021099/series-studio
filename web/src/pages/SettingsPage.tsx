@@ -268,6 +268,22 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
           </Text>
         </div>
       </section>
+
+      <section className="box">
+        <div className="box-header">Google Flow (ผ่านส่วนขยาย Chrome · ไม่บังคับ)</div>
+        <div className="box-body">
+          <Text as="p" size="small" className="muted box-note">
+            ใช้เครดิต Flow ของคุณแทน OpenRouter: ในซีนกด <b>ส่งไป Google Flow</b> แผงของส่วนขยายข้าง Flow จะใส่ prompt และภาพอ้างอิงให้
+            แล้ว<b>คุณกด Generate ใน Flow เอง</b> (ส่วนขยายไม่กดแทนและไม่ยุ่งกับ reCAPTCHA) จากนั้นกด "ส่งวิดีโอกลับ" ในแผง แล้วกด "ดาวน์โหลดสื่อ" ของคลิปใน Flow ส่วนขยายจะส่งไฟล์นั้นกลับเป็น take ใหม่ในซีน
+            · Flow ไม่มี API ทางการ ถ้าหน้า Flow เปลี่ยน ส่วนขยายอาจใส่ภาพไม่ได้ ใช้ปุ่ม "นำเข้าวิดีโอ" ในซีนแทนได้เสมอ
+          </Text>
+          <ol className="steps">
+            <li>เปิด <code>chrome://extensions</code> แล้วเปิด <b>Developer mode</b></li>
+            <li>กด <b>Load unpacked</b> แล้วเลือกโฟลเดอร์ <code>{data.mcp?.appDir ?? '<โฟลเดอร์แอป>'}/extension</code></li>
+            <li>เปิดโปรเจ็กต์ใน <a href="https://flow.google.com" target="_blank" rel="noreferrer">Google Flow</a> แล้วกดไอคอน Series Studio เพื่อเปิดแผงข้าง</li>
+          </ol>
+        </div>
+      </section>
     </>
   )
 }
