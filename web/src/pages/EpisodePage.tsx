@@ -5,10 +5,11 @@ import {
 } from '@primer/react'
 import {
   ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
-  ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon,
+  ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon, ChecklistIcon,
 } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { SaveIndicator } from '../components/inputs.tsx'
+import { ProgressBoard } from '../components/ProgressBoard.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
 import { api4, thumbProps, type TakeRef, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
@@ -72,8 +73,10 @@ export default function EpisodePage() {
   )
   const [open, setOpen] = useState<string | null>(null)
   const [params, setParams] = useSearchParams()
-  const tab = params.get('tab') === 'details' ? 'details' : 'scenes'
-  const setTab = (t: 'details' | 'scenes') => setParams(t === 'scenes' ? {} : { tab: t }, { replace: true })
+  type Tab = 'details' | 'scenes' | 'progress'
+  const tab: Tab = params.get('tab') === 'details' ? 'details' : params.get('tab') === 'progress' ? 'progress' : 'scenes'
+  const setTab = (t: Tab) => setParams(t === 'scenes' ? {} : { tab: t }, { replace: true })
+  const videoModel = useVideoModel()
   const [view, setViewState] = useState<View>(readView)
   const setView = (v: View) => {
     setViewState(v)
@@ -143,11 +146,17 @@ export default function EpisodePage() {
           onSelect={(e) => { e.preventDefault(); setTab('scenes') }}>
           ซีน
         </UnderlineNav.Item>
+        <UnderlineNav.Item href="?tab=progress" aria-current={tab === 'progress' ? 'page' : undefined} icon={ChecklistIcon}
+          onSelect={(e) => { e.preventDefault(); setTab('progress') }}>
+          ความคืบหน้า
+        </UnderlineNav.Item>
         <UnderlineNav.Item href="?tab=details" aria-current={tab === 'details' ? 'page' : undefined} icon={FileIcon}
           onSelect={(e) => { e.preventDefault(); setTab('details') }}>
           รายละเอียดตอน
         </UnderlineNav.Item>
       </UnderlineNav>
+
+      {tab === 'progress' && <ProgressBoard scenes={scenes} pools={pools} videoModel={videoModel} />}
 
       {tab === 'details' && (
         <>
@@ -359,6 +368,11 @@ export function SceneCard({
   const [running, setRunning] = useState<{ id: string; remote?: string; since: string } | null>(null)
   const [lastError, setLastError] = useState<string | null>(null)
   const useSb = scene.data.useStoryboard !== false
+  // panels written in the prompt itself ("Panel 1: …"); the count saved by the last suggestion can be stale
+  const panelCount = (() => {
+    const nums = [...String(scene.data.storyboardPrompt ?? '').matchAll(/^\s*panel\s+(\d+)\s*[:.]/gim)].map((m) => Number(m[1]))
+    return nums.length ? Math.max(...nums) : (scene.data.panels as number | undefined) ?? 0
+  })()
   // track a running video generation for this scene (also after a page reload)
   const checkRunning = async () => {
     const gens = await api4.sceneGenerations(scene.id).catch(() => [])
@@ -473,7 +487,7 @@ export function SceneCard({
             <Textarea block rows={4} resize="vertical" value={scene.dialogue} placeholder={'ชื่อ: บทพูดภาษาไทย (คำอ่าน)\nเช่น ดาว: ไม่เป็นไร (mai pen rai)'} onChange={(e) => patch({ dialogue: e.target.value })} />
           </FormControl>
 
-          <div className="picker">
+          <div className="picker" id="sc-cast">
             <Text as="div" weight="semibold" size="small" className="field-label">ตัวละครในซีน</Text>
             {pools.characters.length === 0 ? (
               <Text size="small" className="muted">ยังไม่มีตัวละคร — เพิ่มที่เมนู "ตัวละคร"</Text>
@@ -572,7 +586,7 @@ export function SceneCard({
             <Textarea block rows={2} resize="vertical" value={scene.notes} onChange={(e) => patch({ notes: e.target.value })} />
           </FormControl>
 
-          <section className="box stage">
+          <section className="box stage" id="sc-storyboard">
             <div className="box-header row-between">
               <span><ImageIcon /> Storyboard <span className="muted">(ภาพลายเส้น)</span></span>
               {useSb && (
@@ -589,7 +603,7 @@ export function SceneCard({
               {useSb ? (
                 <>
                   <PromptBox
-                    label={`Prompt storyboard${scene.data.panels ? ` (${String(scene.data.panels)} ช่อง)` : ''}`}
+                    label={`Prompt storyboard${panelCount ? ` (${panelCount} ช่อง)` : ''}`}
                     value={String(scene.data.storyboardPrompt ?? '')}
                     rows={6}
                     placeholder="ภาพลายเส้นหลายช่อง หนึ่งช่องต่อหนึ่งช็อต (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
@@ -616,7 +630,7 @@ export function SceneCard({
             </div>
           </section>
 
-          <section className="box stage">
+          <section className="box stage" id="sc-video">
             <div className="box-header row-between">
               <span><VideoIcon /> วิดีโอ</span>
               <Button

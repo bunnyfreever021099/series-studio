@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Heading, IconButton, Label, Spinner, Text } from '@primer/react'
 import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
@@ -33,6 +33,18 @@ export default function ScenePage() {
     window.addEventListener(DATA_CHANGED, h)
     return () => window.removeEventListener(DATA_CHANGED, h)
   }, [reload])
+
+  const { hash } = useLocation()
+  const loaded = !!scenes && !!pools
+  useEffect(() => {
+    if (!loaded || !hash) return
+    const el = document.getElementById(decodeURIComponent(hash.slice(1)))
+    if (!el) return
+    el.scrollIntoView({ block: 'start' })
+    el.classList.add('flash-target')
+    const t = setTimeout(() => el.classList.remove('flash-target'), 1600)
+    return () => clearTimeout(t)
+  }, [loaded, hash, scid])
 
   const err = error ?? poolsError
   if (err) return <LoadError message={err} onRetry={() => { void reload(); setPoolsKey((n) => n + 1) }} />
