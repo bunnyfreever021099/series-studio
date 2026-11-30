@@ -40,6 +40,12 @@ export function startLogin(provider: ChatProviderId) {
         signal: abort.signal,
         prompt: (p: AuthPrompt) =>
           new Promise<string>((resolve, reject) => {
+            // "ChatGPT Codex" first asks for a login method: take the browser login (its default, listed first)
+            if (p.type === 'select') {
+              const opts = p.options
+              const browser = opts.find((o) => /browser/i.test(`${o.id} ${o.label}`)) ?? opts[0]
+              return browser ? resolve(browser.id) : reject(new Error('ไม่มีวิธีเข้าสู่ระบบให้เลือก'))
+            }
             if (p.type !== 'manual_code') return reject(new Error(`ไม่รองรับขั้นตอน ${p.type}`))
             j.submitManual = resolve
             p.signal?.addEventListener('abort', () => reject(new Error('aborted')))
