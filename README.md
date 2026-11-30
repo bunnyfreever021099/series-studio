@@ -64,7 +64,7 @@ npm run typecheck
   - ภาพ Landmark (ไม่บังคับ): แต่ละจุดในสถานที่มีภาพของตัวเองได้ — อัปโหลดหรือสร้างใหม่ (แนบภาพหลักของสถานที่ไปด้วย) แล้วเลือกภาพหลักของจุดนั้น ซีนที่เลือก landmark นั้นจะแนบภาพไปกับ storyboard และวิดีโอ
   - **สร้างซ้ำ**: คัดลอกตัวละครหรือสถานที่ทั้งชุด เช่น ตัวละครเดิมในชุดใหม่
   - ลบภาพที่สร้างแล้วได้ (มีหน้ายืนยันก่อน)
-- **ตอน:** แบ่งเป็นแท็บ "ซีน" กับ "รายละเอียดตอน"
+- **ตอน:** แบ่งเป็นแท็บ "ซีน", "ความคืบหน้า", "ดูทั้งตอน" และ "รายละเอียดตอน"
   - ดูซีนแบบรายการหรือตารางได้
   - ลากเพื่อสลับลำดับซีน (บนมือถือลากที่ ⠿ หรือใช้ลูกศรบนคีย์บอร์ด)
   - ในมุมมองตาราง กดการ์ดเพื่อเปิดหน้าซีน
@@ -96,6 +96,7 @@ npm run typecheck
 - ไม่มีอะไรเรียก API จนกว่าจะกดยืนยัน
 - วิดีโอสร้างทีละคลิป งานที่ค้างอยู่ทำต่อเองหลัง restart server
 - ราคาจริงจาก OpenRouter บันทึกไว้ทุกครั้ง
+- ตั้งงบต่อตอนได้ในแท็บ "ความคืบหน้า" หน้ายืนยันจะเตือนเมื่อใกล้เต็มหรือเกินงบ (เตือนเท่านั้น ไม่บล็อก)
 
 ## Google Flow (ส่วนขยาย Chrome · ไม่บังคับ)
 
@@ -192,11 +193,14 @@ agent ที่รับแค่คำสั่ง (stdio) ใช้ `npm --pre
 ```
 server/     Hono API: db.ts (SQLite), images.ts, videos.ts (OpenRouter), ai.ts (ChatGPT OAuth),
             agent.ts (AI ผู้ช่วย + การ์ดอนุมัติ), mcp.ts + mcp-stdio.ts (MCP server),
-            prompts.ts (สร้าง prompt แนะนำ), knowledge.ts, thumbs.ts
+            prompts.ts (สร้าง prompt แนะนำ), knowledge.ts, thumbs.ts,
+            queue.ts (สร้างหลายซีน), export.ts (ต่อคลิปเป็น MP4), review.ts (ตรวจ take),
+            continuity.ts (เฟรมซีนก่อนหน้า), refsync.ts (เลข @img), budget.ts (งบของตอน),
+            landmarks.ts, attachments.ts (ไฟล์แนบในแชต), flow.ts (Google Flow), acp.ts
 shared/     ชนิดข้อมูล, ช่องกรอก, ตัวตรวจ prompt (Seedance / Gemini), กฎภาพหลัก
 web/src/    React 19 + Primer: pages/ (หน้าแอป), components/ (dialog, gallery, แชต, …)
 knowledge/  กฎที่ AI ใช้ + สำเนาต้นฉบับ
 patches/    patch-package สำหรับหน้า OAuth
 ```
 
-แผนและการตัดสินใจตอนสร้าง: [PLAN.md](PLAN.md)
+แผน การตัดสินใจตอนสร้าง และฟีเจอร์ที่จะทำต่อ: [PLAN.md](PLAN.md)
