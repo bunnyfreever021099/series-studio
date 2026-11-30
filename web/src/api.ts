@@ -365,3 +365,23 @@ export const api8 = {
   grabPrevFrame: (sceneId: string) => req<Scene>('POST', `/api/scenes/${sceneId}/prev-frame`),
   dropPrevFrame: (sceneId: string) => req<Scene>('DELETE', `/api/scenes/${sceneId}/prev-frame`),
 }
+
+// ---------- episode budget
+export type BudgetLevel = 'none' | 'ok' | 'near' | 'over'
+export interface EpisodeBudget {
+  episodeId: string
+  budget: number | null
+  spent: { storyboard: number; video: number; total: number; count: number; estimated: number }
+  committed: { running: number; queued: number; total: number }
+  toFinish: { storyboard: number; video: number; total: number; scenesNeedingStoryboard: number; scenesNeedingVideo: number; unknown: number; storyboardQuota: boolean }
+  retakes: { avg: number; extra: number } | null
+  projected: number
+  level: BudgetLevel
+  series: { total: number; count: number }
+}
+export interface BudgetAfter { episodeId: string; budget: number | null; used: number; after: number; level: BudgetLevel }
+export const api9 = {
+  budget: (episodeId: string) => req<EpisodeBudget>('GET', `/api/episodes/${episodeId}/budget`),
+  setBudget: (episodeId: string, usd: number | null) => req<EpisodeBudget>('PUT', `/api/episodes/${episodeId}/budget`, { usd }),
+  afterJob: (sceneId: string, usd: number) => req<BudgetAfter>('GET', `/api/scenes/${sceneId}/budget?usd=${usd}`),
+}

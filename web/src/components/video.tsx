@@ -4,6 +4,7 @@ import { Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { api4, fileUrl, thumbProps, type Generation, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
 import { TakeReview } from './TakeReview.tsx'
+import { SceneBudgetNote } from './Budget.tsx'
 import { ValidationView } from './suggest.tsx'
 
 const usd = (n: number | null | undefined, d = 3) => (n == null ? '—' : `$${n.toFixed(d)}`)
@@ -59,6 +60,7 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
               <AlertIcon /> กดยืนยันแล้วจะส่งงานให้ OpenRouter และ<b>เสียเงินจริง</b> ประมาณ {usd(plan.estimate.usd)} · สร้างได้ทีละคลิป · งานที่ล้มเหลวไม่ถูกคิดเงิน
             </Flash>
           )}
+          {!plan.mock && <SceneBudgetNote sceneId={sceneId} usd={plan.estimate.usd} />}
           {plan.running && <Flash variant="danger">มีวิดีโอกำลังสร้างอยู่ — รอให้เสร็จก่อน (ทีละคลิป)</Flash>}
           {plan.problems.map((p) => (
             <Flash key={p} variant="danger">{p}</Flash>

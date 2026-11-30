@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, ImageIcon, StarFillIcon, StarIcon, TrashIcon, SparklesFillIcon } from '@primer/octicons-react'
+import { SceneBudgetNote } from './Budget.tsx'
 import { api3, fileUrl, thumbProps, thumbUrl, type Generation, type ImagePlan, type VersionRef, type ImageTarget } from '../api.ts'
 
 const usd = (n: number | null | undefined, digits = 3) => (n == null ? '—' : `$${n.toFixed(digits)}`)
@@ -91,6 +92,7 @@ export function GenerateImageDialog({
               <AlertIcon /> {viaChatGPT ? <>การกดยืนยันจะส่งงานไปที่ ChatGPT ด้วยบัญชีของคุณ และ<b>ใช้โควตาแพ็กเกจ ChatGPT</b> (ไม่ผ่าน OpenRouter ไม่คิดเงินเพิ่ม)</> : <>การกดยืนยันจะเรียก OpenRouter และ<b>เสียเงินจริง</b> {costLabel}</>}
             </Flash>
           )}
+          {kind === 'scene' && !plan.mock && !viaChatGPT && <SceneBudgetNote sceneId={id} usd={plan.estimate.usd} />}
           {plan.problems.map((p) => (
             <Flash key={p} variant="danger">{p}</Flash>
           ))}

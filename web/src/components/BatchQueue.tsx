@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Button, Checkbox, Dialog, Flash, IconButton, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, ImageIcon, SparklesFillIcon, VideoIcon, XIcon } from '@primer/octicons-react'
+import { BatchBudgetNote } from './Budget.tsx'
 import { api6, notifyDataChanged, type BatchRow, type QueueItem, type QueueKind } from '../api.ts'
 
 const usd = (n: number | null | undefined, d = 3) => (n == null ? '—' : `$${n.toFixed(d)}`)
@@ -199,6 +200,7 @@ function BatchDialog({ episodeId, kind, onClose, onQueued }: { episodeId: string
               {' '}· ก่อนเริ่มแต่ละซีนจะตรวจซ้ำ ถ้า prompt หรือราคาเปลี่ยนจะข้าม · ยกเลิกซีนที่ยังรอได้ทุกเมื่อ
             </Flash>
           )}
+          {!mock && !(kind === 'storyboard' && quota) && <BatchBudgetNote episodeId={episodeId} usd={total} />}
           {rows.length === 0 && <Text className="muted">ไม่มีซีนที่ใช้{KIND_IN[kind]}ในตอนนี้</Text>}
           <ul className="batch-rows">
             {rows.map((r) => {

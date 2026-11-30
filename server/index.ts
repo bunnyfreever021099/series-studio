@@ -21,6 +21,7 @@ import * as Q from './queue.ts'
 import * as EXP from './export.ts'
 import * as REV from './review.ts'
 import * as CONT from './continuity.ts'
+import * as BUD from './budget.ts'
 import './refsync.ts' // keeps video prompt @img numbers in step with the attached images
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
@@ -535,6 +536,20 @@ app.post('/api/episodes/:id/batch/:kind', async (c) => {
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }
+})
+// ---- episode budget (read-only: warns, never blocks a generation)
+app.get('/api/episodes/:id/budget', (c) => {
+  try { return c.json(BUD.episodeBudget(c.req.param('id'))) } catch (e) { return c.json({ error: (e as Error).message }, 404) }
+})
+app.put('/api/episodes/:id/budget', async (c) => {
+  const { usd } = await c.req.json<{ usd: number | null }>()
+  try { return c.json(BUD.setBudget(c.req.param('id'), usd)) } catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
+// what the episode of this scene would have used after one more job costing ?usd=
+app.get('/api/scenes/:id/budget', (c) => {
+  const ep = BUD.sceneEpisode(c.req.param('id'))
+  if (!ep) return c.json(notFound, 404)
+  return c.json({ episodeId: ep, ...BUD.afterJob(ep, Number(c.req.query('usd') ?? 0) || 0) })
 })
 app.get('/api/episodes/:id/queue', (c) => c.json(Q.listQueue(c.req.param('id'))))
 app.post('/api/episodes/:id/queue/cancel', async (c) => {

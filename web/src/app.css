@@ -1077,3 +1077,35 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .continue-text { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .continue-text p { margin: 0; }
 .continue-actions { display: flex; gap: 4px; align-items: center; }
+
+/* ---------- episode budget (progress tab) */
+.budget-card { display: flex; flex-direction: column; gap: var(--base-size-8); padding: var(--base-size-12) var(--base-size-16); border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); }
+.budget-card.near { border-color: var(--borderColor-attention-muted); }
+.budget-card.over { border-color: var(--borderColor-danger-muted); }
+.budget-card p { margin: 0; }
+.budget-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--base-size-8); }
+.budget-actions, .budget-edit { display: flex; align-items: center; gap: 4px; }
+.budget-num { font-variant-numeric: tabular-nums; color: var(--fgColor-default); }
+.budget-tag { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
+.budget-tag.near { color: var(--fgColor-attention); }
+.budget-tag.over { color: var(--fgColor-danger); }
+.budget-meter { position: relative; display: flex; height: 10px; border-radius: 999px; background: var(--bgColor-neutral-muted); overflow: visible; }
+.budget-meter .seg { height: 100%; transition: width 200ms ease-out; }
+.budget-meter .seg:first-child { border-radius: 999px 0 0 999px; }
+.budget-meter .seg.spent { background: var(--bgColor-accent-emphasis); }
+.budget-meter .seg.committed { background: repeating-linear-gradient(135deg, var(--bgColor-accent-emphasis) 0 4px, var(--bgColor-accent-muted) 4px 8px); }
+.budget-meter .seg.finish { background: var(--bgColor-accent-muted); box-shadow: inset 0 0 0 1px var(--borderColor-accent-muted); }
+.budget-card.near .seg.finish { background: var(--bgColor-attention-muted); box-shadow: inset 0 0 0 1px var(--borderColor-attention-muted); }
+.budget-card.over .seg.finish { background: var(--bgColor-danger-muted); box-shadow: inset 0 0 0 1px var(--borderColor-danger-muted); }
+.budget-meter .limit { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--fgColor-default); border-radius: 1px; }
+.budget-figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--base-size-8) var(--base-size-16); margin: 0; }
+.budget-figures > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.budget-figures dt { display: flex; align-items: center; gap: 6px; font-size: var(--text-body-size-small); color: var(--fgColor-muted); }
+.budget-figures dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; display: flex; flex-direction: column; }
+.budget-figures dd small { font-weight: 400; font-size: var(--text-caption-size, 12px); color: var(--fgColor-muted); }
+.budget-figures dd small.over { color: var(--fgColor-danger); font-weight: 600; }
+.budget-figures .total dt { color: var(--fgColor-default); font-weight: 600; }
+.budget-figures .dot { width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.budget-figures .dot.spent { background: var(--bgColor-accent-emphasis); }
+.budget-figures .dot.committed { background: repeating-linear-gradient(135deg, var(--bgColor-accent-emphasis) 0 2px, var(--bgColor-accent-muted) 2px 4px); }
+.budget-figures .dot.finish { background: var(--bgColor-accent-muted); box-shadow: inset 0 0 0 1px var(--borderColor-accent-muted); }

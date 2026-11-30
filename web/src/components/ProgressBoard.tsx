@@ -6,6 +6,7 @@ import { mainImage } from '../../../shared/mainImage.ts'
 import { sceneRefs, validateForModel } from '../../../shared/validate.ts'
 import { thumbProps, type TakeRef, type VersionRef } from '../api.ts'
 import { BatchQueue } from './BatchQueue.tsx'
+import { BudgetCard } from './Budget.tsx'
 import type { Asset, Scene } from '../../../shared/types.ts'
 
 type State = 'done' | 'warn' | 'todo' | 'skip'
@@ -104,6 +105,8 @@ export function ProgressBoard({ scenes, pools, videoModel, episodeId, onChanged 
           <Text size="small">แสดงเฉพาะซีนที่ยังไม่ครบ</Text>
         </label>
       </div>
+
+      <BudgetCard episodeId={episodeId} refreshKey={scenes} />
 
       <BatchQueue episodeId={episodeId} onChanged={onChanged} />
 
