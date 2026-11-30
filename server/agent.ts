@@ -8,6 +8,10 @@ import { streamChat } from './ai.ts'
 import { knowledgeFor } from './knowledge.ts'
 import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, type AssetKind } from '../shared/fields.ts'
 import type { Data, Scene } from '../shared/types.ts'
+import { mainImage, landmarkImage, locationImageKind } from '../shared/mainImage.ts'
+import { sceneRefs, validateForModel, GEMINI_OMNI } from '../shared/validate.ts'
+import { getSettings } from './settings.ts'
+import { planImage } from './images.ts'
 
 D.db.exec(`
 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -45,12 +49,12 @@ export const TOOLS: Tool[] = [
     {
       name: `propose_create_${k}`,
       description: `Propose a new ${k} for the series.`,
-      parameters: obj({ name: str(`${k} name`), fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)) }, ['name']),
+      parameters: obj({ name: str(`${k} name`), fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)), sheetPrompt: str('English image prompt for its sheet (optional; read_knowledge-style rules: get_prompt_guide is for scenes only)') }, ['name']),
     },
     {
       name: `propose_update_${k}`,
       description: `Propose changes to an existing ${k} (use its id from get_overview). Only include fields that change.`,
-      parameters: obj({ id: str(`${k} id`), name: str('new name (optional)'), fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)) }, ['id']),
+      parameters: obj({ id: str(`${k} id`), name: str('new name (optional)'), fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)), sheetPrompt: str('new English image prompt for its sheet (optional)') }, ['id']),
     },
   ]),
   { name: 'propose_create_episode', description: 'Propose a new episode.', parameters: obj({ title: str('episode title (Thai)'), synopsis: str('episode synopsis (Thai)') }, ['title']) },
@@ -80,14 +84,75 @@ export const TOOLS: Tool[] = [
       id: str('scene id'), title: str(''), description: str(''), dialogue: str(''), duration: { type: 'integer' },
       characterIds: { type: 'array', items: { type: 'string' } }, locationId: str(''), landmarks: { type: 'array', items: { type: 'string' } },
       propIds: { type: 'array', items: { type: 'string' } },
+      storyboardPrompt: str('English line-art storyboard image prompt — call get_prompt_guide(kind "storyboard") first and follow its rules'),
+      videoPrompt: str('video prompt for the video model in Settings — call get_prompt_guide(kind "video") first and follow its rules and reference numbering'),
     }, ['id']),
+  },
+  {
+    name: 'get_prompt_guide',
+    description:
+      'Before writing a scene\'s storyboard or video prompt: the rules to follow, the images the app will attach (in order, with numbering), clip length, aspect, current video model and the current prompt.',
+    parameters: obj({ sceneId: str('scene id'), kind: { type: 'string', enum: ['storyboard', 'video'] } }, ['sceneId', 'kind']),
   },
 ]
 
+/** What a prompt writer needs for one scene: rules + the exact attachments the app will send. */
+export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard' | 'video') {
+  const sc = D.getScene(sceneId)
+  const ep = sc ? D.getEpisode(sc.episodeId) : null
+  if (!sc || !ep || ep.seriesId !== seriesId) return { error: `no scene ${sceneId} in this series — call get_overview for ids` }
+  const s = D.getSeries(seriesId)!
+  const aspect = String(s.data.aspect ?? '16:9')
+  if (kind === 'storyboard') {
+    const plan = planImage('scene', sceneId)
+    return {
+      kind, scene: sc.title, duration: sc.duration, clipAspect: aspect,
+      attachedImages: plan.refs.map((r, i) => `Image ${i + 1}: ${r.name}`),
+      missingMainImages: plan.warnings,
+      note: 'The app writes the numbered image legend above your prompt by itself: do not write image numbers. Write ONLY the English storyboard prompt.',
+      currentPrompt: String(sc.data.storyboardPrompt ?? ''),
+      rules: knowledgeFor('storyboard.md'),
+    }
+  }
+  const model = getSettings().videoModel
+  const gemini = model === GEMINI_OMNI
+  const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
+  const byId = Object.fromEntries(all.map((a) => [a.id, a]))
+  const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId)
+  return {
+    kind, scene: sc.title, duration: sc.duration, aspect, videoModel: model,
+    attachedReferences: refs.map((r) => ({
+      ...(gemini ? { order: r.n } : { tag: `@img${r.n}` }), kind: r.kind, name: r.name,
+      ...(r.kind === 'location' && r.id && byId[r.id] ? { imageKind: locationImageKind(byId[r.id]) } : {}),
+    })),
+    note: gemini
+      ? 'Gemini Omni: name each image in words, never @img or numbers. Lines go with the dialogue the user wrote, word for word.'
+      : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.',
+    currentPrompt: String(sc.data.videoPrompt ?? ''),
+    rules: gemini ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md') : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
+  }
+}
+
 export function overview(seriesId: string) {
   const s = D.getSeries(seriesId)!
-  const pick = (d: Data) => Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake)$/.test(k) && v !== '' && v != null))
-  const assets = (k: AssetKind) => D.listAssets(seriesId, k).map((a) => ({ id: a.id, name: a.name, fields: pick(a.data), hasSheet: !!a.data.activeSheet }))
+  const pick = (d: Data) =>
+    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|mainImageKind|useStoryboard)$/.test(k) && v !== '' && v != null))
+  const assets = (k: AssetKind) =>
+    D.listAssets(seriesId, k).map((a) => {
+      const m = mainImage(a)
+      return {
+        id: a.id, name: a.name, fields: pick(a.data),
+        // the image the app attaches for this item (uploaded or generated, whichever the user starred)
+        mainImage: m ? (m.source === 'upload' ? 'uploaded image' : 'generated sheet') : 'none',
+        hasSheetPrompt: !!a.data.sheetPrompt,
+        ...(k === 'locations'
+          ? {
+              mainImageKind: locationImageKind(a),
+              landmarksWithPicture: ((a.data.landmarks as string[] | undefined) ?? []).filter((n) => landmarkImage(a, n)),
+            }
+          : {}),
+      }
+    })
   return {
     series: { title: s.title, details: s.data },
     characters: assets('characters'),
@@ -98,6 +163,7 @@ export function overview(seriesId: string) {
       scenes: D.listScenes(e.id).map((sc) => ({
         id: sc.id, order: sc.sort, title: sc.title, description: sc.description, dialogue: sc.dialogue, duration: sc.duration,
         characterIds: sc.characterIds, locationId: sc.locationId, landmarks: sc.landmarks, propIds: sc.propIds,
+        hasStoryboardPrompt: !!sc.data.storyboardPrompt, hasStoryboard: !!((sc.data.storyboards as unknown[] | undefined) ?? []).length,
         hasVideoPrompt: !!sc.data.videoPrompt,
       })),
     })),
@@ -144,6 +210,7 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
   let summary = ''
   let before: Record<string, unknown> | null = null
   let args: Record<string, unknown> = {}
+  let checkerNote = ''
   const assetIn = (id: unknown, kind: AssetKind) => {
     const x = D.getAsset(String(id))
     return x && x.seriesId === seriesId && x.kind === kind ? x : null
@@ -160,13 +227,13 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
     const fields = cleanFields(kind, a.fields)
     if (m[1] === 'create') {
       if (!a.name) return { text: 'error: name is required' }
-      args = { kind, name: String(a.name), fields }
+      args = { kind, name: String(a.name), fields, sheetPrompt: a.sheetPrompt ? String(a.sheetPrompt) : undefined }
       summary = `เพิ่ม${ASSET_META[kind].single} "${String(a.name)}"`
     } else {
       const x = assetIn(a.id, kind)
       if (!x) return { text: `error: no ${m[2]} with id ${String(a.id)} — call get_overview for ids` }
-      args = { kind, id: x.id, name: a.name ? String(a.name) : undefined, fields }
-      before = { name: x.name, ...Object.fromEntries(Object.keys(fields).map((k) => [k, x.data[k] ?? null])) }
+      args = { kind, id: x.id, name: a.name ? String(a.name) : undefined, fields, sheetPrompt: a.sheetPrompt != null ? String(a.sheetPrompt) : undefined }
+      before = { name: x.name, ...Object.fromEntries(Object.keys(fields).map((k) => [k, x.data[k] ?? null])), ...(args.sheetPrompt !== undefined ? { sheetPrompt: x.data.sheetPrompt ?? '' } : {}) }
       summary = `แก้${ASSET_META[kind].single} "${x.name}"`
     }
   } else if (call.name === 'propose_create_episode') {
@@ -204,10 +271,32 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
       patch.locationId = loc?.id ?? null
     }
     if (a.landmarks !== undefined) patch.landmarks = (Array.isArray(a.landmarks) ? a.landmarks : []).map(String)
+    const prompts: Record<string, string> = {}
+    if (a.storyboardPrompt !== undefined) prompts.storyboardPrompt = String(a.storyboardPrompt).trim()
+    if (a.videoPrompt !== undefined) prompts.videoPrompt = String(a.videoPrompt).trim()
     if (bad.length) return { text: `error: unknown ids ${bad.join(', ')} — only existing items can be used; propose creating them first and wait for approval` }
-    args = isCreate ? { episodeId: ep.id, ...patch } : { id: sc!.id, ...patch }
-    before = sc ? Object.fromEntries(Object.keys(patch).map((k) => [k, (sc as unknown as Record<string, unknown>)[k] ?? null])) : null
-    summary = isCreate ? `เพิ่มซีน "${patch.title}" ใน EP${String(ep.number).padStart(2, '0')}` : `แก้ซีน "${sc!.title}"`
+    args = isCreate ? { episodeId: ep.id, ...patch, ...prompts } : { id: sc!.id, ...patch, ...prompts }
+    before = sc
+      ? {
+          ...Object.fromEntries(Object.keys(patch).map((k) => [k, (sc as unknown as Record<string, unknown>)[k] ?? null])),
+          ...Object.fromEntries(Object.keys(prompts).map((k) => [k, sc.data[k] ?? ''])),
+        }
+      : null
+    const onlyPrompts = !isCreate && !Object.keys(patch).length && Object.keys(prompts).length
+    summary = isCreate
+      ? `เพิ่มซีน "${patch.title}" ใน EP${String(ep.number).padStart(2, '0')}`
+      : onlyPrompts
+        ? `ใส่ ${[prompts.storyboardPrompt !== undefined && 'prompt storyboard', prompts.videoPrompt !== undefined && 'prompt วิดีโอ'].filter(Boolean).join(' และ ')} ในซีน "${sc!.title}"`
+        : `แก้ซีน "${sc!.title}"`
+    // tell the writer what the prompt checker says (the card is still made; the user decides)
+    if (prompts.videoPrompt) {
+      const model = getSettings().videoModel
+      const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
+      const target = { ...(sc ?? { characterIds: [], locationId: null, propIds: [], landmarks: [], data: {} }), ...patch } as Scene
+      const v = validateForModel(model, prompts.videoPrompt, sceneRefs(target, Object.fromEntries(all.map((x) => [x.id, x.name])), Object.fromEntries(all.map((x) => [x.id, x]))), target.duration ?? 8)
+      if (v.errors.length) checkerNote = ` Prompt checker found ${v.errors.length} error(s) for ${model}: ${v.errors.join(' | ')} — fix them with a new proposal.`
+      else if (v.warnings.length) checkerNote = ` Prompt checker warnings: ${v.warnings.join(' | ')}`
+    }
   } else {
     return { text: `error: unknown tool ${call.name}` }
   }
@@ -217,10 +306,15 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
   )
   if (source) seriesEvents.emit(seriesId, { type: 'proposal', proposal: getProposal(id)! })
   return {
-    text: `Proposal ${id} created and shown to the user as a card ("${summary}"). It is NOT saved yet — the user must approve it. Do not claim it is done.`,
+    text: `Proposal ${id} created and shown to the user as a card ("${summary}"). It is NOT saved yet — the user must approve it. Do not claim it is done.${checkerNote}`,
     proposal: getProposal(id)!,
   }
 }
+
+const promptData = (storyboardPrompt: unknown, videoPrompt: unknown): Data => ({
+  ...(storyboardPrompt !== undefined ? { storyboardPrompt } : {}),
+  ...(videoPrompt !== undefined ? { videoPrompt } : {}),
+})
 
 export function decideProposal(id: string, approve: boolean): Proposal {
   const p = getProposal(id)
@@ -241,10 +335,10 @@ export function decideProposal(id: string, approve: boolean): Proposal {
       result = p.seriesId
     } else if (/^propose_create_(character|location|prop)$/.test(p.tool)) {
       const x = D.createAsset(p.seriesId, a.kind as AssetKind, String(a.name))
-      D.updateAsset(x.id, { data: a.fields as Data })
+      D.updateAsset(x.id, { data: { ...(a.fields as Data), ...(a.sheetPrompt !== undefined ? { sheetPrompt: a.sheetPrompt } : {}) } })
       result = x.id
     } else if (/^propose_update_(character|location|prop)$/.test(p.tool)) {
-      D.updateAsset(String(a.id), { name: a.name as string | undefined, data: a.fields as Data })
+      D.updateAsset(String(a.id), { name: a.name as string | undefined, data: { ...(a.fields as Data), ...(a.sheetPrompt !== undefined ? { sheetPrompt: a.sheetPrompt } : {}) } })
       result = String(a.id)
     } else if (p.tool === 'propose_create_episode') {
       const e = D.createEpisode(p.seriesId, String(a.title))
@@ -254,13 +348,13 @@ export function decideProposal(id: string, approve: boolean): Proposal {
       D.updateEpisode(String(a.id), { title: a.title as string | undefined, data: a.synopsis !== undefined ? { synopsis: a.synopsis } : undefined })
       result = String(a.id)
     } else if (p.tool === 'propose_create_scene') {
-      const { episodeId, ...rest } = a
+      const { episodeId, storyboardPrompt, videoPrompt, ...rest } = a
       const sc = D.createScene(String(episodeId), String(rest.title ?? 'ซีนใหม่'))
-      D.updateScene(sc.id, rest as Partial<Scene>)
+      D.updateScene(sc.id, { ...(rest as Partial<Scene>), data: promptData(storyboardPrompt, videoPrompt) })
       result = sc.id
     } else if (p.tool === 'propose_update_scene') {
-      const { id: sid, ...rest } = a
-      if (!D.updateScene(String(sid), rest as Partial<Scene>)) throw new Error('ซีนถูกลบไปแล้ว')
+      const { id: sid, storyboardPrompt, videoPrompt, ...rest } = a
+      if (!D.updateScene(String(sid), { ...(rest as Partial<Scene>), data: promptData(storyboardPrompt, videoPrompt) })) throw new Error('ซีนถูกลบไปแล้ว')
       result = String(sid)
     }
     return done('approved', result)
@@ -328,7 +422,9 @@ function systemPrompt(seriesId: string, page: string) {
     'You help think up episode titles, characters, locations, props, plot and scenes, using the series details and lore as the source of truth. Never contradict the lore.',
     'Call get_overview whenever you need current data or ids. To change anything, call a propose_* tool: each call shows the user a card to approve. Nothing is saved until they approve, so never say it is saved. One proposal per item; keep proposals small and concrete.',
     'Items you propose to create do not exist yet: wait for approval before referencing them in scenes.',
-    'You cannot generate images or videos and cannot spend money. If the user wants that, tell them to press the buttons in the app (สร้าง sheet / สร้าง storyboard / สร้างวิดีโอ).',
+    'You cannot generate images or videos and cannot spend money: the user presses สร้าง sheet / สร้าง storyboard / สร้างวิดีโอ in the app.',
+    'You CAN write prompts into the app: a scene\'s storyboard and video prompts (propose_update_scene with storyboardPrompt / videoPrompt — call get_prompt_guide first and follow its rules exactly) and an item\'s sheet prompt (sheetPrompt). When the user asks for a prompt, put it in with a proposal instead of only pasting it in chat.',
+    'Whether an item has a picture is in get_overview (mainImage: uploaded image / generated sheet / none). Never tell the user something has no picture without checking that.',
     'Field values are Thai. Dialogue: write it only if the user asks; keep Thai lines in Thai script, and add an English-letter pronunciation in brackets only in the spelling style the user already uses. Scene durations are whole seconds.',
     `The user is currently looking at: ${page || 'the series'}.`,
     `Series details: ${JSON.stringify({ title: s.title, ...s.data })}`,
@@ -374,7 +470,10 @@ export async function runChat(seriesId: string, userText: string, page: string, 
         let text: string
         let proposalId: string | undefined
         if (call.name === 'get_overview') text = JSON.stringify(overview(seriesId))
-        else {
+        else if (call.name === 'get_prompt_guide') {
+          const a = call.arguments as { sceneId?: string; kind?: string }
+          text = JSON.stringify(promptGuide(seriesId, String(a.sceneId ?? ''), a.kind === 'video' ? 'video' : 'storyboard'))
+        } else {
           const r = propose(seriesId, call)
           text = r.text
           if (r.proposal) {

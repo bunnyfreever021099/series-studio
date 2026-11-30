@@ -11,6 +11,7 @@ const FIELD_LABEL: Record<string, string> = Object.fromEntries(
 Object.assign(FIELD_LABEL, {
   name: 'ชื่อ', title: 'ชื่อ', description: 'รายละเอียด', dialogue: 'บทพูด', duration: 'ความยาว (วิ)', characterIds: 'ตัวละคร',
   locationId: 'สถานที่', landmarks: 'Landmark', propIds: 'พร็อพ', synopsis: 'เรื่องย่อ',
+  storyboardPrompt: 'Prompt storyboard', videoPrompt: 'Prompt วิดีโอ', sheetPrompt: 'Prompt ภาพหลัก',
 })
 
 /** Tiny safe markdown: **bold**, `code`, bullet lines, line breaks. */

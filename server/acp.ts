@@ -180,6 +180,7 @@ function primer(seriesId: string) {
     'Answer in Thai, short and practical. Work ONLY through the "series-studio" MCP tools: get_overview / get_item / view_image / read_knowledge to read,',
     'propose_* to change anything (each call shows the user an approval card; nothing is saved until they approve — never claim it is saved).',
     'Do not edit files or run commands for this. You cannot generate images or videos or spend money; plan_image / plan_video only estimate.',
+    'To write a scene\'s storyboard or video prompt: get_prompt_guide first, then propose_update_scene with storyboardPrompt / videoPrompt (not only in chat).',
     'Use the series details and lore as the source of truth; read story_craft.md and shot_direction.md before planning episodes or scenes.',
   ].join('\n')
 }

@@ -150,6 +150,10 @@ async function callTool(name: string, args: Record<string, unknown>, pinned: str
   if (!seriesId || !D.getSeries(seriesId)) return fail('unknown seriesId — call list_series first')
   const { seriesId: _drop, ...rest } = args
   if (name === 'get_overview') return ok(AG.overview(seriesId))
+  if (name === 'get_prompt_guide') {
+    const g = AG.promptGuide(seriesId, String(rest.sceneId ?? ''), rest.kind === 'video' ? 'video' : 'storyboard')
+    return 'error' in g ? fail(String(g.error)) : ok(g)
+  }
   if (name.startsWith('propose_')) {
     const r = AG.propose(seriesId, { name, arguments: rest as Parameters<typeof AG.propose>[1]["arguments"] }, `mcp:${client}`)
     return r.text.startsWith('error') ? fail(r.text) : ok(r.text)
