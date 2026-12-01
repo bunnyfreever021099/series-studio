@@ -141,6 +141,7 @@ export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}
                 {on ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
                 <b>{t.name}</b>
                 {t.mock && <Label size="small">ทดสอบ</Label>}
+                {typeof (t as { promptVersion?: number }).promptVersion === 'number' && <span className="muted small" title="สร้างจาก prompt วิดีโอเวอร์ชันนี้ (ดูที่ปุ่มประวัติ)">prompt v{(t as { promptVersion?: number }).promptVersion}</span>}
                 {!!notes[t.path]?.stars && <Label size="small" title="ดาวที่คุณให้">★ {notes[t.path].stars}/5</Label>}
                 {!!notes[t.path]?.note?.trim() && <span className="take-has-note" title={notes[t.path].note}><NoteIcon size={12} aria-label="มีโน้ต" /></span>}
                 {reviews[t.path] && (

@@ -1,6 +1,7 @@
 // Server side of shared/refsync.ts: after a scene (or a location's landmark pictures) changes, keep the scene's video
 // prompt numbered like the images that will really be attached. Registered as hooks in db.ts.
 import * as D from './db.ts'
+import * as H from './history.ts'
 import { sceneRefs, GEMINI_OMNI } from '../shared/validate.ts'
 import { snapshot, sameRefs, syncPrompt, type RefSnap } from '../shared/refsync.ts'
 import { getSettings } from './settings.ts'
@@ -36,7 +37,7 @@ export function afterSceneUpdate(id: string, patch: Partial<Scene>) {
     // numbered prompts (Seedance style) are renumbered even when Settings now says Gemini, and vice versa
     const words = !/@img\d+/i.test(prompt) && getSettings().videoModel === GEMINI_OMNI
     const next = syncPrompt(prompt, old, refs, words)
-    D.updateScene(id, { data: { videoPrompt: next, videoRefs: now } })
+    H.withSource('auto', () => D.updateScene(id, { data: { videoPrompt: next, videoRefs: now } }))
   } finally {
     busy = false
   }

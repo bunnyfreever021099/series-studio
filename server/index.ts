@@ -23,6 +23,7 @@ import * as REV from './review.ts'
 import * as CONT from './continuity.ts'
 import * as BUD from './budget.ts'
 import './refsync.ts' // keeps video prompt @img numbers in step with the attached images
+import * as HIST from './history.ts' // prompt versions (after refsync: its renumbering is recorded too)
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
@@ -453,6 +454,17 @@ app.post('/api/generate/video/:sceneId', async (c) => {
 app.get('/api/scenes/:id/generations', (c) =>
   c.json(IMG.listGenerations(D.getEpisode(D.getScene(c.req.param('id'))?.episodeId ?? '')?.seriesId ?? '').filter((g) => g.targetId === c.req.param('id'))),
 )
+// ---- prompt history (storyboard / video prompt versions)
+app.get('/api/scenes/:id/prompt-history', (c) => {
+  const f = c.req.query('field') as HIST.PromptField
+  if (!HIST.PROMPT_FIELDS.includes(f)) return c.json({ error: 'field ต้องเป็น storyboardPrompt หรือ videoPrompt' }, 400)
+  try { return c.json(HIST.history(c.req.param('id'), f)) } catch (e) { return c.json({ error: (e as Error).message }, 404) }
+})
+app.post('/api/scenes/:id/prompt-history/restore', async (c) => {
+  const { field, n } = await c.req.json<{ field: HIST.PromptField; n: number }>()
+  if (!HIST.PROMPT_FIELDS.includes(field)) return c.json({ error: 'field ไม่ถูกต้อง' }, 400)
+  try { return c.json(HIST.restore(c.req.param('id'), field, Number(n))) } catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
 app.put('/api/scenes/:id/take-note', async (c) => {
   try {
     const { path, stars, note } = await c.req.json<{ path: string; stars?: number; note?: string }>()

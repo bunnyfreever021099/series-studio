@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Button, Checkbox, Dialog, Flash, FormControl, Spinner, Text, Textarea } from '@primer/react'
 import { CopyIcon, CheckIcon, AlertIcon, XCircleFillIcon, CheckCircleFillIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { Link } from 'react-router-dom'
@@ -254,13 +254,15 @@ export function RefList({ refs }: { refs: { n: number; kind: string; name: strin
   )
 }
 
-export function PromptBox({ label, value, onChange, rows = 8, placeholder }: { label: string; value: string; onChange: (v: string) => void; rows?: number; placeholder?: string }) {
+export function PromptBox({ label, value, onChange, rows = 8, placeholder, actions }: { label: string; value: string; onChange: (v: string) => void; rows?: number; placeholder?: string; actions?: ReactNode }) {
   const [copied, setCopied] = useState(false)
   const id = useId()
   return (
     <div className="prompt-box">
       <div className="row-between">
         <Text as="label" htmlFor={id} weight="semibold" size="small">{label}</Text>
+        <span className="row-gap">
+        {actions}
         <Button
           size="small"
           variant="invisible"
@@ -275,6 +277,7 @@ export function PromptBox({ label, value, onChange, rows = 8, placeholder }: { l
         >
           {copied ? 'คัดลอกแล้ว' : 'คัดลอก'}
         </Button>
+        </span>
       </div>
       <Textarea id={id} block rows={rows} resize="vertical" className="mono-area" value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
     </div>

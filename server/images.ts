@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node
 import { join, relative, extname, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import * as D from './db.ts'
+import * as H from './history.ts'
 import { secrets } from './secrets.ts'
 import { getSettings } from './settings.ts'
 import { placeholderPng } from './png.ts'
@@ -261,6 +262,7 @@ export function startImage(targetKind: Target, targetId: string, confirmedPrompt
   const params: Record<string, unknown> = { aspect: plan.aspect }
   if (plan.quality) params.quality = plan.quality
   if (plan.resolution) params.resolution = plan.resolution
+  if (targetKind === 'scene') params.promptVersion = H.versionForGeneration(targetId, 'storyboardPrompt')
   D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, plan.seriesId, targetKind, targetId, plan.purpose, 'image', plan.model, JSON.stringify(params), plan.prompt,
@@ -357,6 +359,7 @@ async function run(id: string, plan: ImagePlan) {
     model: plan.model,
     cost,
     mock: plan.mock,
+    ...(plan.targetKind === 'scene' ? { promptVersion: (getGeneration(id)?.params.promptVersion as number | null | undefined) ?? null } : {}),
   }
   versions.push(ref)
   const data = { [listKey]: versions, [activeKey]: ref.path }

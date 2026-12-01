@@ -11,6 +11,7 @@ import { useSeries } from './SeriesLayout.tsx'
 import { SaveIndicator } from '../components/inputs.tsx'
 import { ProgressBoard } from '../components/ProgressBoard.tsx'
 import { EpisodePlayer } from '../components/EpisodePlayer.tsx'
+import { PromptHistoryButton } from '../components/PromptHistory.tsx'
 import { ContinueFromPrev } from '../components/ContinueFromPrev.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
 import { api4, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
@@ -423,6 +424,11 @@ export function SceneCard({
     onChange({ ...scene, ...p, data: p.data ? { ...scene.data, ...p.data } : scene.data })
     save.queue(p)
   }
+  // an older prompt version was brought back on the server: take that prompt (and the @img snapshot) into the editor
+  const restored = (field: 'storyboardPrompt' | 'videoPrompt') => (s: Scene) => {
+    const cur = latest.current.scene
+    latest.current.onChange({ ...cur, data: { ...cur.data, [field]: s.data[field], videoRefs: s.data.videoRefs } })
+  }
   const allNames = useMemo(
     () => Object.fromEntries([...pools.characters, ...pools.locations, ...pools.props].map((a) => [a.id, a.name])),
     [pools],
@@ -625,6 +631,7 @@ export function SceneCard({
                     rows={6}
                     placeholder="ภาพลายเส้นหลายช่อง หนึ่งช่องต่อหนึ่งช็อต (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
                     onChange={(v) => patch({ data: { storyboardPrompt: v } })}
+                    actions={<PromptHistoryButton sceneId={scene.id} field="storyboardPrompt" label="prompt storyboard" beforeOpen={() => save.flush()} onRestored={restored('storyboardPrompt')} />}
                   />
                   <VersionGallery
                     versions={(scene.data.storyboards as VersionRef[] | undefined) ?? []}
@@ -669,6 +676,7 @@ export function SceneCard({
                 rows={14}
                 placeholder={gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : '【Generation Goal】 … (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)'}
                 onChange={(v) => patch({ data: { videoPrompt: v } })}
+                actions={<PromptHistoryButton sceneId={scene.id} field="videoPrompt" label="prompt วิดีโอ" beforeOpen={() => save.flush()} onRestored={restored('videoPrompt')} />}
               />
               {validation && <ValidationView v={validation} />}
               {running && (
@@ -744,7 +752,7 @@ export function SceneCard({
           onClose={() => setSuggesting(false)}
           onApply={async (d) => {
             await save.flush() // make sure the latest scene text is on the server first
-            patch({ data: d })
+            patch({ data: d, promptSource: 'ai' } as Partial<Scene>) // prompt history marks this version "AI เขียน"
             void save.flush()
           }}
         />

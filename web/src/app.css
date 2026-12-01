@@ -1238,3 +1238,23 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .compare-card.sb img { background: #fff; cursor: zoom-in; }
 .compare-summary { margin: 0; }
 .compare-inuse { display: inline-flex; align-items: center; gap: 4px; color: var(--fgColor-attention); font-weight: 600; }
+
+/* ---------- prompt history */
+.prompt-history { width: min(1200px, calc(100vw - 32px)) !important; max-width: none !important; }
+.ph-layout { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: var(--base-size-16); align-items: start; }
+.ph-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 60vh; overflow-y: auto; }
+.ph-item { width: 100%; text-align: left; display: flex; flex-direction: column; gap: 2px; padding: var(--base-size-8); border: 1px solid var(--borderColor-muted); border-radius: var(--borderRadius-medium); background: none; color: inherit; font: inherit; cursor: pointer; }
+.ph-item:hover { background: var(--bgColor-muted); }
+.ph-item.on { border-color: var(--borderColor-accent-emphasis); background: var(--bgColor-accent-muted); }
+.ph-item:focus-visible { outline: 2px solid var(--focus-outlineColor, var(--fgColor-accent)); outline-offset: 1px; }
+.ph-item-head { display: flex; align-items: center; gap: 6px; }
+.ph-item-head .muted { margin-left: auto; }
+.ph-made { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.ph-chip { display: inline-flex; align-items: center; gap: 3px; padding: 0 6px; border-radius: 999px; font-size: 12px; line-height: 18px; background: var(--bgColor-neutral-muted); color: var(--fgColor-muted); }
+.ph-chip.on { color: var(--fgColor-attention); background: var(--bgColor-attention-muted); }
+.ph-view { display: flex; flex-direction: column; gap: var(--base-size-8); min-width: 0; }
+.ph-view p { margin: 0; }
+.ph-text { margin: 0; padding: var(--base-size-12); max-height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.6 var(--fontStack-monospace); background: var(--bgColor-inset); border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); }
+.ph-text ins { text-decoration: none; background: var(--bgColor-success-muted); color: var(--fgColor-success); border-radius: 2px; }
+.ph-text del { background: var(--bgColor-danger-muted); color: var(--fgColor-danger); border-radius: 2px; }
+@media (max-width: 767px) { .ph-layout { grid-template-columns: 1fr; } .ph-list { max-height: 30vh; } }

@@ -388,3 +388,15 @@ export const api9 = {
   setBudget: (episodeId: string, usd: number | null) => req<EpisodeBudget>('PUT', `/api/episodes/${episodeId}/budget`, { usd }),
   afterJob: (sceneId: string, usd: number) => req<BudgetAfter>('GET', `/api/scenes/${sceneId}/budget?usd=${usd}`),
 }
+
+// ---------- prompt history (scene storyboard / video prompt versions)
+export type PromptField = 'storyboardPrompt' | 'videoPrompt'
+export interface PromptVersion {
+  n: number; text: string; source: 'edit' | 'ai' | 'agent' | 'auto' | 'restore'; createdAt: string; updatedAt: string
+  made: { kind: 'storyboard' | 'take'; name: string; path: string; inUse: boolean }[]
+}
+export interface PromptHistory { field: PromptField; current: number | null; versions: PromptVersion[] }
+export const api10 = {
+  promptHistory: (sceneId: string, field: PromptField) => req<PromptHistory>('GET', `/api/scenes/${sceneId}/prompt-history?field=${field}`),
+  restorePrompt: (sceneId: string, field: PromptField, n: number) => req<Scene>('POST', `/api/scenes/${sceneId}/prompt-history/restore`, { field, n }),
+}

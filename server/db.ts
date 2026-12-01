@@ -129,9 +129,15 @@ export function createAsset(seriesId: string, kind: Asset['kind'], name: string)
   touchSeries(seriesId)
   return getAsset(id)!
 }
-// set by server/refsync.ts (keeps video prompts numbered like the attached images); db.ts stays free of that logic
-const hooks: { afterSceneUpdate?: (id: string, p: Partial<Scene>) => void; afterAssetUpdate?: (id: string, p: { data?: Data }) => void } = {}
-export const setHooks = (h: typeof hooks) => Object.assign(hooks, h)
+// set by server/refsync.ts (keeps video prompts numbered like the attached images) and server/history.ts (prompt
+// versions); db.ts stays free of that logic. Each module adds its own listeners; they run in the order added.
+type Hooks = { afterSceneUpdate?: (id: string, p: Partial<Scene>) => void; afterAssetUpdate?: (id: string, p: { data?: Data }) => void }
+const listeners: Hooks[] = []
+const hooks: Required<Hooks> = {
+  afterSceneUpdate: (id, p) => listeners.forEach((h) => h.afterSceneUpdate?.(id, p)),
+  afterAssetUpdate: (id, p) => listeners.forEach((h) => h.afterAssetUpdate?.(id, p)),
+}
+export const setHooks = (h: Hooks) => void listeners.push(h)
 
 export function updateAsset(id: string, patch: { name?: string; data?: Data; images?: ImageRef[] }): Asset | null {
   const a = getAsset(id)
@@ -141,7 +147,7 @@ export function updateAsset(id: string, patch: { name?: string; data?: Data; ima
     JSON.stringify(patch.images ?? a.images), now(), id,
   )
   touchSeries(a.seriesId)
-  hooks.afterAssetUpdate?.(id, patch)
+  hooks.afterAssetUpdate(id, patch)
   return getAsset(id)
 }
 export function deleteAsset(id: string): boolean {
@@ -217,7 +223,7 @@ export function updateScene(id: string, p: Partial<Scene>): Scene | null {
     m.sort, m.title, m.description, m.dialogue, m.duration, JSON.stringify(m.characterIds), m.locationId,
     JSON.stringify(m.landmarks), JSON.stringify(m.propIds), m.notes, JSON.stringify(m.data), now(), id,
   )
-  hooks.afterSceneUpdate?.(id, p)
+  hooks.afterSceneUpdate(id, p)
   return getScene(id)
 }
 export const deleteScene = (id: string) => db.prepare('DELETE FROM scenes WHERE id=?').run(id).changes > 0

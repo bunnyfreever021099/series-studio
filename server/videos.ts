@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import * as D from './db.ts'
+import * as H from './history.ts'
 import { secrets } from './secrets.ts'
 import { getSettings } from './settings.ts'
 import { mainImage, landmarkImage } from '../shared/mainImage.ts'
@@ -134,7 +135,7 @@ export function startVideo(sceneId: string, confirmedPrompt: string, confirmedUs
   if (confirmedPrompt.trim() !== plan.prompt) throw new Error('prompt เปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
   if (Math.abs(confirmedUsd - plan.estimate.usd) > 0.0005) throw new Error('ราคาเปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
   const id = randomUUID()
-  const params = { resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio }
+  const params = { resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio, promptVersion: H.versionForGeneration(sceneId, 'videoPrompt') }
   D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, plan.seriesId, 'scene', sceneId, 'video', 'video', plan.model, JSON.stringify(params), plan.prompt,
@@ -221,7 +222,7 @@ async function saveTake(id: string, bytes: Buffer, cost: number | null) {
   writeFileSync(file, bytes)
   const ref = {
     path: relative(D.DATA_DIR, file), name: `take ${takes.length + 1}`, addedAt: new Date().toISOString(),
-    genId: id, model: g.model, cost, mock: g.mock, params: g.params,
+    genId: id, model: g.model, cost, mock: g.mock, params: g.params, promptVersion: (g.params.promptVersion as number | null | undefined) ?? null,
   }
   takes.push(ref)
   D.updateScene(sc.id, { data: { takes, activeTake: ref.path } })
