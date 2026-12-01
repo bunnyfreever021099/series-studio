@@ -5,7 +5,7 @@ import {
 } from '@primer/react'
 import {
   ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
-  ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon, ChecklistIcon,
+  ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon, ChecklistIcon, AlertIcon,
 } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { SaveIndicator } from '../components/inputs.tsx'
@@ -34,7 +34,7 @@ import { sceneRefs, validateForModel, GEMINI_OMNI } from '../../../shared/valida
 import { api } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
 import { useSortable } from '../components/sortable.ts'
-import { mainImage, landmarkImage } from '../../../shared/mainImage.ts'
+import { mainImage, landmarkImage, outfitList, outfitImage, sceneOutfit, castImage } from '../../../shared/mainImage.ts'
 import type { Asset, Data, Episode, Scene } from '../../../shared/types.ts'
 
 export interface Pools {
@@ -49,6 +49,50 @@ const readView = (): View => {
 }
 const sceneThumb = (sc: Scene) =>
   (sc.data.activeStoryboard as string | undefined) ?? ((sc.data.storyboards as VersionRef[] | undefined) ?? []).at(-1)?.path
+
+/** Which outfit each character in the scene wears (only characters that have outfits; the rest wear their main one). */
+function SceneOutfits({ scene, cast, onPick }: { scene: Scene; cast: Asset[]; onPick: (map: Record<string, string>) => void }) {
+  const { sid } = useParams()
+  const withOutfits = cast.filter((c) => outfitList(c).length)
+  if (!withOutfits.length) return null
+  const map = (scene.data.outfits as Record<string, string> | undefined) ?? {}
+  return (
+    <div className="scene-outfits">
+      {withOutfits.map((c) => {
+        const o = sceneOutfit(scene, c)
+        const img = castImage(scene, c)
+        return (
+          <div key={c.id} className="scene-outfit">
+            <span className="chip-thumb">{img ? <img {...thumbProps(img.path, 160)} alt="" /> : <ImageIcon size={14} />}</span>
+            <label className="small" htmlFor={`outfit-${c.id}`}>ชุดของ {c.name}</label>
+            <Select
+              id={`outfit-${c.id}`}
+              size="small"
+              value={o?.id ?? ''}
+              onChange={(e) => {
+                const next = { ...map }
+                if (e.target.value) next[c.id] = e.target.value
+                else delete next[c.id]
+                onPick(next)
+              }}
+            >
+              <Select.Option value="">ชุดหลัก</Select.Option>
+              {outfitList(c).map((x) => <Select.Option key={x.id} value={x.id}>{x.name}{outfitImage(c, x.id) ? '' : ' (ใช้ภาพหลัก)'}</Select.Option>)}
+            </Select>
+            {o && img?.byText && (
+              <Text size="small" className="muted">
+                ใช้ภาพหลักของ {c.name} และบอกชุดเป็นคำ · <Link to={`/series/${sid}/characters/${c.id}#outfits`}>เพิ่มภาพชุด</Link> ถ้าอยากให้ชุดตรงเป๊ะ
+              </Text>
+            )}
+            {!img && (
+              <Text size="small" className="attention"><AlertIcon size={12} /> {c.name} ยังไม่มีภาพหลัก</Text>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
 
 /** Small main-image thumbnail for picker chips (placeholder icon when the asset has none). */
 function ChipThumb({ a }: { a: Asset }) {
@@ -530,6 +574,7 @@ export function SceneCard({
                 ))}
               </div>
             )}
+            <SceneOutfits scene={scene} cast={scene.characterIds.map((id) => pools.characters.find((c) => c.id === id)).filter((c): c is Asset => !!c)} onPick={(map) => patch({ data: { outfits: map } })} />
           </div>
 
           <fieldset className="picker loc-picker">

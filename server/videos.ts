@@ -9,7 +9,7 @@ import * as D from './db.ts'
 import * as H from './history.ts'
 import { secrets } from './secrets.ts'
 import { getSettings } from './settings.ts'
-import { mainImage, landmarkImage } from '../shared/mainImage.ts'
+import { mainImage, landmarkImage, castImage } from '../shared/mainImage.ts'
 import { dataUrl, finish, getGeneration, type Generation } from './images.ts'
 import { maybeAutoReview } from './review.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
@@ -95,6 +95,7 @@ export function planVideo(sceneId: string): VideoPlan {
           ? ((sc.data.prevFrame as { path?: string } | null | undefined)?.path ?? null)
         : r.kind === 'landmark'
           ? (r.id && byId[r.id] ? (landmarkImage(byId[r.id], r.name)?.path ?? null) : null)
+          : r.kind === 'character' && r.id && byId[r.id] ? (castImage(sc, byId[r.id])?.path ?? null) // the scene's outfit
           : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
   }))
   const prompt = String(sc.data.videoPrompt ?? '').trim()

@@ -1275,3 +1275,12 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .chat-model-btn { max-width: 150px; min-width: 0; flex-shrink: 1; padding-inline: 6px !important; color: var(--fgColor-muted) !important; }
 .chat-model-btn [data-component="text"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-model-note { margin: 0; padding: 0 var(--base-size-12) var(--base-size-8); }
+
+/* ---------- outfits (character page) and the outfit picker in a scene */
+.lm-head.static { cursor: default; padding-left: calc(var(--base-size-8) + 20px); }
+.outfit-add { display: flex; flex-direction: column; gap: var(--base-size-8); padding: var(--base-size-12); margin-top: var(--base-size-8); border: 1px dashed var(--borderColor-default); border-radius: var(--borderRadius-medium); }
+.outfit-fields { display: grid; grid-template-columns: minmax(160px, 1fr) 2fr; gap: var(--base-size-12); }
+@media (max-width: 767px) { .outfit-fields { grid-template-columns: 1fr; } }
+.scene-outfits { display: flex; flex-direction: column; gap: 6px; margin-top: var(--base-size-8); }
+.scene-outfit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--base-size-8); }
+.scene-outfit > label { color: var(--fgColor-muted); }

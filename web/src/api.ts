@@ -166,9 +166,11 @@ export interface Generation {
 }
 export interface VersionRef { path: string; name: string; addedAt: string; genId?: string; model?: string; cost?: number | null; mock?: boolean }
 
-/** 'landmark' = one spot of a location; its id is landmarkTarget(assetId, name) */
-export type ImageTarget = 'asset' | 'scene' | 'landmark'
+/** 'landmark' = one spot of a location; its id is landmarkTarget(assetId, name). 'outfit' = one costume of a
+ *  character; its id is outfitTarget(assetId, outfitId) */
+export type ImageTarget = 'asset' | 'scene' | 'landmark' | 'outfit'
 export const landmarkTarget = (assetId: string, name: string) => `${assetId}~${name}`
+export const outfitTarget = (assetId: string, outfitId: string) => `${assetId}~${outfitId}`
 const tid = (id: string) => encodeURIComponent(id)
 
 export const api3 = {
@@ -421,4 +423,19 @@ export const api11 = {
   setChatModel: (sid: string, model: string) => req<ChatModels>('POST', `/api/series/${sid}/chat/model`, { model }),
   setChatThought: (sid: string, thought: string) => req<ChatModels>('POST', `/api/series/${sid}/chat/model`, { thought }),
   startAgent: (sid: string) => req<ChatModels>('POST', `/api/series/${sid}/chat/agent/start`),
+}
+
+// ---------- outfits of a character, and which one a scene uses
+export const api12 = {
+  createOutfit: (assetId: string, body: { name: string; description?: string }) => req<Asset>('POST', `/api/assets/${assetId}/outfits`, body),
+  editOutfit: (assetId: string, outfitId: string, body: { name?: string; description?: string; prompt?: string }) =>
+    req<Asset>('PATCH', `/api/assets/${assetId}/outfits/${outfitId}`, body),
+  deleteOutfit: (assetId: string, outfitId: string) => req<Asset>('DELETE', `/api/assets/${assetId}/outfits/${outfitId}`),
+  outfitScenes: (assetId: string, outfitId: string) => req<{ id: string; title: string; episodeId: string }[]>('GET', `/api/assets/${assetId}/outfits/${outfitId}/scenes`),
+  uploadOutfitImages: (assetId: string, outfitId: string, files: File[]) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return req<Asset>('POST', `/api/assets/${assetId}/outfits/${outfitId}/images`, fd)
+  },
+  setSceneOutfit: (sceneId: string, characterId: string, outfitId: string | null) => req<Scene>('PUT', `/api/scenes/${sceneId}/outfit`, { characterId, outfitId }),
 }

@@ -1,4 +1,4 @@
-import { landmarkImage } from './mainImage.ts'
+import { landmarkImage, sceneOutfit, outfitImage } from './mainImage.ts'
 // Code-level checker for Seedance video prompts ("Prompt style — MUST").
 // Runs in the browser (live) and on the server (after the AI writes a prompt).
 
@@ -7,6 +7,11 @@ export interface RefItem {
   kind: 'storyboard' | 'prevframe' | 'character' | 'location' | 'landmark' | 'prop'
   id: string | null
   name: string
+  /** character only: the outfit this scene puts them in (absent = main outfit) */
+  outfit?: string
+  /** character only: that outfit has no picture of its own — the main image is attached and the outfit is given in
+   *  words (this is its description) */
+  outfitByText?: string
 }
 
 export interface ValidationResult {
@@ -109,14 +114,24 @@ export function sceneRefs(
   scene: { characterIds: string[]; locationId: string | null; propIds: string[]; landmarks?: string[]; data?: Record<string, unknown> },
   names: Record<string, string>,
   /** assets by id: with it, the scene's landmarks that have their own picture are attached after the location */
-  assets?: Record<string, { data: Record<string, unknown> }>,
+  assets?: Record<string, { id?: string; data: Record<string, unknown> }>,
 ): RefItem[] {
   const out: RefItem[] = []
   if (scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
   // last frame of the previous scene ("continue from the previous scene")
   const pf = scene.data?.prevFrame as { path?: string; fromTitle?: string } | null | undefined
   if (pf?.path) out.push({ n: out.length + 1, kind: 'prevframe', id: null, name: pf.fromTitle ?? 'ซีนก่อนหน้า' })
-  for (const id of scene.characterIds) out.push({ n: out.length + 1, kind: 'character', id, name: names[id] ?? '?' })
+  for (const id of scene.characterIds) {
+    const a = assets?.[id]
+    // the outfit this scene puts the character in (same @img place; only the picture and the words change)
+    const outfit = a ? sceneOutfit(scene, { id, data: a.data }) : null
+    const byText = outfit && !outfitImage({ data: a!.data }, outfit.id)
+    out.push({
+      n: out.length + 1, kind: 'character', id, name: names[id] ?? '?',
+      ...(outfit ? { outfit: outfit.name } : {}),
+      ...(byText ? { outfitByText: outfit.description?.trim() || outfit.name } : {}),
+    })
+  }
   if (scene.locationId) {
     out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
     const loc = assets?.[scene.locationId]

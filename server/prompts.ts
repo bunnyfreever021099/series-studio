@@ -6,7 +6,7 @@ import { knowledgeFor } from './knowledge.ts'
 import { ASSET_META, SERIES_FIELDS } from '../shared/fields.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import { getSettings } from './settings.ts'
-import { locationImageKind } from '../shared/mainImage.ts'
+import { locationImageKind, sceneOutfit } from '../shared/mainImage.ts'
 import type { Asset, Data, Scene, Series } from '../shared/types.ts'
 
 const KNOWLEDGE_BY_KIND = {
@@ -183,7 +183,8 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     if (gemini) {
       // Gemini names images in words, never by number: give the writer what each image shows
       const a = r.id ? byId[r.id] : null
-      const look = a ? [a.data.hair, a.data.outfit, a.data.description].filter((v) => typeof v === 'string' && v).join('; ') : ''
+      const worn = a && r.kind === 'character' ? sceneOutfit(sc, a) : null // the outfit sheet shows these clothes
+      const look = a ? [a.data.hair, worn ? `${worn.name}: ${worn.description ?? ''}` : a.data.outfit, a.data.description].filter((v) => typeof v === 'string' && v).join('; ') : ''
       if (r.kind === 'storyboard') return `Image ${r.n} (in send order): the line-art storyboard sheet you are designing now`
       if (r.kind === 'prevframe') return `Image ${r.n} (in send order): the LAST FRAME of the previous scene "${r.name}" — this clip starts right where that one ended`
       if (r.kind === 'landmark') return `Image ${r.n} (in send order): picture of the landmark "${r.name}" — one spot inside the location ${loc?.name ?? ''}`
@@ -193,7 +194,11 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     }
     if (r.kind === 'storyboard') return `@img${r.n} = the line-art storyboard sheet you are designing now (one panel per shot)`
     if (r.kind === 'prevframe') return `@img${r.n} = the LAST FRAME of the previous scene "${r.name}" — start this clip continuing from it (same positions, facing, outfits and light)`
-    if (r.kind === 'character') return `@img${r.n} = character sheet of ${r.name}`
+    if (r.kind === 'character')
+      return `@img${r.n} = character sheet of ${r.name}` +
+        (!r.outfit ? '' : r.outfitByText
+          ? ` (main-outfit picture: use it only for the face, hair and body; in this scene they wear the outfit "${r.outfit}": ${r.outfitByText} — describe these clothes in the prompt)`
+          : ` in the outfit "${r.outfit}" (this sheet shows the clothes worn in this scene)`)
     if (r.kind === 'landmark') return `@img${r.n} = picture of the landmark "${r.name}" (one spot inside ${loc?.name ?? 'the location'} — the exact look of that spot; use it when the action is there)`
     if (r.kind === 'location')
       return locKind === 'photo'
@@ -210,7 +215,15 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     `What happens:\n${sc.description || '(not written)'}`,
     `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
     sc.notes ? `Notes: ${sc.notes}` : '',
-    '## Cast in this scene', sc.characterIds.map((id) => (byId[id] ? assetBrief(byId[id]) : '')).join('\n\n') || '(none)',
+    '## Cast in this scene',
+    sc.characterIds
+      .map((id) => {
+        const a = byId[id]
+        if (!a) return ''
+        const o = sceneOutfit(sc, a)
+        return assetBrief(a) + (o ? `\n  IN THIS SCENE wears the outfit "${o.name}"${o.description ? `: ${o.description}` : ''} (replaces the main outfit and accessories above; describe these clothes)` : '')
+      })
+      .join('\n\n') || '(none)',
     '## Location',
     loc
       ? [

@@ -17,13 +17,16 @@ const FIELD_LABEL: Record<string, string> = Object.fromEntries(
 Object.assign(FIELD_LABEL, {
   name: 'ชื่อ', title: 'ชื่อ', description: 'รายละเอียด', dialogue: 'บทพูด', duration: 'ความยาว (วิ)', characterIds: 'ตัวละคร',
   locationId: 'สถานที่', landmarks: 'Landmark', propIds: 'พร็อพ', synopsis: 'เรื่องย่อ',
-  storyboardPrompt: 'Prompt storyboard', videoPrompt: 'Prompt วิดีโอ', sheetPrompt: 'Prompt ภาพหลัก',
+  storyboardPrompt: 'Prompt storyboard', videoPrompt: 'Prompt วิดีโอ', sheetPrompt: 'Prompt ภาพหลัก', outfits: 'ชุดในซีน',
   model: 'โมเดล', estimate: 'ค่าใช้จ่าย', clip: 'คลิป', refs: 'ภาพอ้างอิง',
 })
 
 const show = (v: unknown, names: Record<string, string>) => {
   if (v == null || v === '') return '—'
   if (Array.isArray(v)) return v.map((x) => names[String(x)] ?? String(x)).join(', ') || '—'
+  // e.g. a scene's outfits: { characterId: outfitId | '' }
+  if (typeof v === 'object')
+    return Object.entries(v as Record<string, unknown>).map(([k, x]) => `${names[k] ?? k}: ${x ? (names[String(x)] ?? String(x)) : 'ชุดหลัก'}`).join(', ') || '—'
   return names[String(v)] ?? String(v)
 }
 

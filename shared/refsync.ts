@@ -26,7 +26,9 @@ function roleLine(r: RefItem): string {
     case 'storyboard':
       return `${t} is the black-and-white line-art storyboard sheet: use it only for shot order and approximate composition; do not adopt its line-art style, borders or panel layout.`
     case 'character':
-      return `${t} is ${r.name}'s character sheet: use it only for her/his face, hair, outfit and accessories; the sheet background never appears.`
+      return r.outfitByText
+        ? `${t} is ${r.name}'s character sheet: use it only for her/his face, hair and body; in this clip they wear the outfit "${r.outfit}" (${r.outfitByText}), not the clothes in the sheet; the sheet background never appears.`
+        : `${t} is ${r.name}'s character sheet${r.outfit ? ` in the outfit "${r.outfit}"` : ''}: use it only for her/his face, hair, outfit and accessories; the sheet background never appears.`
     case 'location':
       return `${t} is the location reference for ${r.name}: use its architecture, materials, colours and lighting.`
     case 'prop':

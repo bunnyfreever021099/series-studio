@@ -43,12 +43,13 @@ export function describe(id: string): FinishedEvent | null {
       url = `/series/${g.seriesId}/episodes/${ep.id}/scenes/${sc.id}#${g.purpose === 'video' ? 'sc-video' : 'sc-storyboard'}`
     }
   } else {
-    const cut = g.targetKind === 'landmark' ? g.targetId.indexOf('~') : -1 // "<assetId>~<landmark name>"
+    const cut = g.targetKind === 'landmark' || g.targetKind === 'outfit' ? g.targetId.indexOf('~') : -1 // "<assetId>~<landmark name | outfit id>"
     const [assetId, spot] = cut > 0 ? [g.targetId.slice(0, cut), g.targetId.slice(cut + 1)] : [g.targetId, '']
     const a = D.getAsset(assetId)
     if (a) {
-      what = g.targetKind === 'landmark' ? 'ภาพ landmark' : (KIND_TH[a.kind] ?? 'sheet')
-      title = spot ? `${a.name} · ${spot}` : a.name
+      const outfit = g.targetKind === 'outfit' ? ((a.data.outfits as { id: string; name: string }[] | undefined) ?? []).find((o) => o.id === spot) : null
+      what = g.targetKind === 'landmark' ? 'ภาพ landmark' : g.targetKind === 'outfit' ? 'ภาพชุดตัวละคร' : (KIND_TH[a.kind] ?? 'sheet')
+      title = spot ? `${a.name} · ${outfit ? outfit.name : spot}` : a.name
       url = `/series/${g.seriesId}/${a.kind}/${a.id}`
     }
   }

@@ -76,3 +76,70 @@ export function defaultLandmarkPrompt(a: Pick<Asset, 'name' | 'data' | 'images'>
     .filter(Boolean)
     .join('\n')
 }
+
+// ---------------------------------------------------------------- outfits (one character, several costumes)
+/**
+ * A costume of a character, stored on the character as data.outfits[]: its own uploads and generated sheets, the
+ * picked main image and the prompt used to generate one. A scene picks one per character in data.outfits
+ * ({ <character id>: <outfit id> }); without a pick the character's own main image (the main outfit) is used.
+ */
+export interface Outfit {
+  id: string
+  name: string
+  /** what it looks like: clothes, shoes, accessories (written by the user) */
+  description?: string
+  images?: ImageRef[]
+  versions?: ImageRef[]
+  active?: string
+  prompt?: string
+}
+
+export const outfitList = (a: Pick<Asset, 'data'>): Outfit[] => (a.data.outfits as Outfit[] | undefined) ?? []
+
+/** Main image of an outfit: the pick, else the newest generated one, else the first upload, else none. */
+export function outfitImage(a: Pick<Asset, 'data'>, outfitId: string): { path: string; source: 'upload' | 'sheet' } | null {
+  const o = outfitList(a).find((x) => x.id === outfitId)
+  if (!o) return null
+  const gen = o.versions ?? []
+  const up = o.images ?? []
+  if (o.active && gen.some((x) => x.path === o.active)) return { path: o.active, source: 'sheet' }
+  if (o.active && up.some((x) => x.path === o.active)) return { path: o.active, source: 'upload' }
+  if (gen.length) return { path: gen[gen.length - 1].path, source: 'sheet' }
+  if (up.length) return { path: up[0].path, source: 'upload' }
+  return null
+}
+
+/** The outfit a scene puts a character in (null = the main outfit, also when the picked outfit was deleted). */
+export function sceneOutfit(scene: { data?: Record<string, unknown> }, a: Pick<Asset, 'id' | 'data'>): Outfit | null {
+  const id = (scene.data?.outfits as Record<string, string> | undefined)?.[a.id]
+  return id ? (outfitList(a).find((o) => o.id === id) ?? null) : null
+}
+
+/**
+ * The picture of a character as they look in a scene: the scene's outfit picture, or the main image. An outfit
+ * picture is optional: without one the main image is used and `byText` is true — the outfit is then given to the
+ * models in words (its name and description) and the image only stands for the face, hair and body.
+ */
+export function castImage(scene: { data?: Record<string, unknown> }, a: Pick<Asset, 'id' | 'images' | 'data'>): { path: string; source: 'upload' | 'sheet'; byText?: boolean } | null {
+  const o = sceneOutfit(scene, a)
+  const own = o ? outfitImage(a, o.id) : null
+  if (own) return own
+  const m = mainImage(a)
+  return m && o ? { ...m, byText: true } : m
+}
+
+/** Default English prompt for an outfit sheet: the same person, only the clothes change. */
+export function defaultOutfitPrompt(a: Pick<Asset, 'name' | 'data' | 'images'>, o: Pick<Outfit, 'name' | 'description'>): string {
+  const f = (k: string) => (typeof a.data[k] === 'string' ? String(a.data[k]).trim() : '')
+  const look = [f('faceShape'), f('eyes'), f('hair'), f('skin'), f('body')].filter(Boolean).join('; ')
+  return [
+    `Character reference sheet of ${a.name} wearing the outfit "${o.name}"${o.description?.trim() ? `: ${o.description.trim()}` : ''}.`,
+    mainImage(a)
+      ? 'The character reference image shows this exact person: keep the same face, hairstyle, skin tone, body shape and proportions. Only the clothes, shoes and accessories change to this outfit.'
+      : '',
+    look && `Look: ${look}`,
+    'Three views side by side: front, three-quarter, back, full body, neutral standing pose, plus a large close-up of the face. Soft even studio light, plain light grey background, no text.',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}

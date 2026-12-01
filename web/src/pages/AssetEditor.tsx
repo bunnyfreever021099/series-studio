@@ -10,6 +10,7 @@ import { api3, type VersionRef, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError, NameDialog } from '../components/dialogs.tsx'
 import { SuggestAssetDialog, PromptBox } from '../components/suggest.tsx'
 import { LandmarkViews } from '../components/LandmarkViews.tsx'
+import { Outfits } from '../components/Outfits.tsx'
 import { api, fileUrl, thumbProps } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
 import { ASSET_META, type AssetKind } from '../../../shared/fields.ts'
@@ -237,6 +238,15 @@ export default function AssetEditor() {
           />
         </div>
       </section>
+
+      {k === 'characters' && (
+        <Outfits
+          asset={asset}
+          beforeGenerate={() => save.flush()}
+          // only the outfits come from the server here; keep any field edits still being typed
+          onAsset={(a) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, outfits: a.data.outfits } } as Asset) : a))}
+        />
+      )}
 
       {k === 'locations' && (
         <LandmarkViews

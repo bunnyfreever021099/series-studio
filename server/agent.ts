@@ -11,7 +11,7 @@ import { knowledgeFor } from './knowledge.ts'
 import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, type AssetKind } from '../shared/fields.ts'
 import type { Data, Scene } from '../shared/types.ts'
 import * as H from './history.ts'
-import { mainImage, landmarkImage, locationImageKind } from '../shared/mainImage.ts'
+import { mainImage, landmarkImage, locationImageKind, outfitList, outfitImage } from '../shared/mainImage.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI } from '../shared/validate.ts'
 import { getSettings } from './settings.ts'
 import { withSkills, type FileRef } from '../shared/skills.ts'
@@ -77,6 +77,7 @@ export const TOOLS: Tool[] = [
         dialogue: str('dialogue lines "Name: Thai text (phonetic)" — only if the user asked for dialogue'),
         duration: { type: 'integer', description: 'whole seconds, 4–15 is typical' },
         characterIds: { type: 'array', items: { type: 'string' } },
+        outfits: { type: 'object', additionalProperties: { type: 'string' }, description: 'which outfit each character wears in this scene: { "<character id>": "<outfit id>" } — "" = the main outfit. Outfit ids are in get_overview (characters[].outfits).' },
         locationId: str('location id'),
         landmarks: { type: 'array', items: { type: 'string' }, description: 'landmark names of that location' },
         propIds: { type: 'array', items: { type: 'string' } },
@@ -91,6 +92,7 @@ export const TOOLS: Tool[] = [
       id: str('scene id'), title: str(''), description: str(''), dialogue: str(''), duration: { type: 'integer' },
       characterIds: { type: 'array', items: { type: 'string' } }, locationId: str(''), landmarks: { type: 'array', items: { type: 'string' } },
       propIds: { type: 'array', items: { type: 'string' } },
+      outfits: { type: 'object', additionalProperties: { type: 'string' }, description: 'which outfit each character wears in this scene: { "<character id>": "<outfit id>" } — "" = the main outfit. Outfit ids are in get_overview (characters[].outfits).' },
       storyboardPrompt: str('English line-art storyboard image prompt — call get_prompt_guide(kind "storyboard") first and follow its rules'),
       videoPrompt: str('video prompt for the video model in Settings — call get_prompt_guide(kind "video") first and follow its rules and reference numbering'),
     }, ['id']),
@@ -98,11 +100,12 @@ export const TOOLS: Tool[] = [
   {
     name: 'propose_generate_image',
     description:
-      'Propose generating ONE image: an item\'s sheet (character/location/prop), a scene\'s storyboard, or a landmark picture. The user sees a card and approves in the same cost dialog as the app\'s own button (model, price, references, exact prompt). The prompt used is the one saved in the app — put it in first with a proposal if needed.',
+      'Propose generating ONE image: an item\'s sheet (character/location/prop), a scene\'s storyboard, a landmark picture, or a character outfit sheet. The user sees a card and approves in the same cost dialog as the app\'s own button (model, price, references, exact prompt). The prompt used is the one saved in the app — put it in first with a proposal if needed.',
     parameters: obj({
-      target: { type: 'string', enum: ['sheet', 'storyboard', 'landmark'] },
-      id: str('character/location/prop id for sheet or landmark; scene id for storyboard'),
+      target: { type: 'string', enum: ['sheet', 'storyboard', 'landmark', 'outfit'] },
+      id: str('character/location/prop id for sheet, landmark or outfit; scene id for storyboard'),
       landmark: str('landmark name (target landmark only)'),
+      outfit: str('outfit id of that character (target outfit only; from get_overview characters[].outfits)'),
     }, ['target', 'id']),
   },
   {
@@ -178,7 +181,7 @@ function takeSummary(sc: Scene) {
 export function overview(seriesId: string) {
   const s = D.getSeries(seriesId)!
   const pick = (d: Data) =>
-    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|mainImageKind|useStoryboard)$/.test(k) && v !== '' && v != null))
+    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|outfits|mainImageKind|useStoryboard)$/.test(k) && v !== '' && v != null))
   const assets = (k: AssetKind) =>
     D.listAssets(seriesId, k).map((a) => {
       const m = mainImage(a)
@@ -187,6 +190,9 @@ export function overview(seriesId: string) {
         // the image the app attaches for this item (uploaded or generated, whichever the user starred)
         mainImage: m ? (m.source === 'upload' ? 'uploaded image' : 'generated sheet') : 'none',
         hasSheetPrompt: !!a.data.sheetPrompt,
+        ...(k === 'characters'
+          ? { outfits: outfitList(a).map((o) => ({ id: o.id, name: o.name, description: o.description ?? '', hasPicture: !!outfitImage(a, o.id) })) }
+          : {}),
         ...(k === 'locations'
           ? {
               mainImageKind: locationImageKind(a),
@@ -208,6 +214,8 @@ export function overview(seriesId: string) {
         hasStoryboardPrompt: !!sc.data.storyboardPrompt, hasStoryboard: !!((sc.data.storyboards as unknown[] | undefined) ?? []).length,
         hasVideoPrompt: !!sc.data.videoPrompt,
         takes: takeSummary(sc),
+        // outfit per character in this scene (characters not listed wear their main outfit)
+        outfits: (sc.data.outfits as Record<string, string> | undefined) ?? {},
       })),
     })),
   }
@@ -314,11 +322,22 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
       patch.locationId = loc?.id ?? null
     }
     if (a.landmarks !== undefined) patch.landmarks = (Array.isArray(a.landmarks) ? a.landmarks : []).map(String)
+    // outfits: { characterId: outfitId | '' } — checked against the characters' own outfit lists
+    let outfits: Record<string, string> | undefined
+    if (a.outfits !== undefined && a.outfits !== null && typeof a.outfits === 'object') {
+      outfits = {}
+      for (const [cid, oid] of Object.entries(a.outfits as Record<string, unknown>)) {
+        const ch = assetIn(cid, 'characters')
+        if (!ch) { bad.push(cid); continue }
+        if (oid && !outfitList(ch).some((o) => o.id === String(oid))) { bad.push(`${String(oid)} (no such outfit of ${ch.name})`); continue }
+        outfits[cid] = String(oid ?? '')
+      }
+    }
     const prompts: Record<string, string> = {}
     if (a.storyboardPrompt !== undefined) prompts.storyboardPrompt = String(a.storyboardPrompt).trim()
     if (a.videoPrompt !== undefined) prompts.videoPrompt = String(a.videoPrompt).trim()
     if (bad.length) return { text: `error: unknown ids ${bad.join(', ')} — only existing items can be used; propose creating them first and wait for approval` }
-    args = isCreate ? { episodeId: ep.id, ...patch, ...prompts } : { id: sc!.id, ...patch, ...prompts }
+    args = isCreate ? { episodeId: ep.id, ...patch, ...prompts, ...(outfits ? { outfits } : {}) } : { id: sc!.id, ...patch, ...prompts, ...(outfits ? { outfits } : {}) }
     before = sc
       ? {
           ...Object.fromEntries(Object.keys(patch).map((k) => [k, (sc as unknown as Record<string, unknown>)[k] ?? null])),
@@ -358,6 +377,12 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
           return { text: `error: "${name}" is not a landmark of ${x.name} — use one from its landmark list` }
         targetKind = 'landmark'
         targetId = landmarkTarget(x.id, name)
+      } else if (a.target === 'outfit') {
+        const oid = String(a.outfit ?? '')
+        if (x.kind !== 'characters' || !outfitList(x).some((o) => o.id === oid))
+          return { text: `error: "${oid}" is not an outfit of ${x.name} — use an id from get_overview characters[].outfits` }
+        targetKind = 'outfit'
+        targetId = `${x.id}~${oid}`
       } else {
         targetKind = 'asset'
         targetId = x.id
@@ -403,6 +428,17 @@ const promptData = (storyboardPrompt: unknown, videoPrompt: unknown): Data => ({
   ...(storyboardPrompt !== undefined ? { storyboardPrompt } : {}),
   ...(videoPrompt !== undefined ? { videoPrompt } : {}),
 })
+
+/** Merge proposed outfits ({ characterId: outfitId | '' }) into the scene's current picks. */
+const outfitData = (sc: Scene, outfits: unknown): Data => {
+  if (!outfits || typeof outfits !== 'object') return {}
+  const map = { ...((sc.data.outfits as Record<string, string> | undefined) ?? {}) }
+  for (const [cid, oid] of Object.entries(outfits as Record<string, string>)) {
+    if (oid) map[cid] = oid
+    else delete map[cid]
+  }
+  return { outfits: map }
+}
 
 /**
  * Approve or reject a proposal. A generation proposal is approved only through the app's cost dialog: the dialog
@@ -451,13 +487,14 @@ function decide(id: string, approve: boolean, generationId?: string): Proposal {
       D.updateEpisode(String(a.id), { title: a.title as string | undefined, data: a.synopsis !== undefined ? { synopsis: a.synopsis } : undefined })
       result = String(a.id)
     } else if (p.tool === 'propose_create_scene') {
-      const { episodeId, storyboardPrompt, videoPrompt, ...rest } = a
+      const { episodeId, storyboardPrompt, videoPrompt, outfits, ...rest } = a
       const sc = D.createScene(String(episodeId), String(rest.title ?? 'ซีนใหม่'))
-      D.updateScene(sc.id, { ...(rest as Partial<Scene>), data: promptData(storyboardPrompt, videoPrompt) })
+      D.updateScene(sc.id, { ...(rest as Partial<Scene>), data: { ...promptData(storyboardPrompt, videoPrompt), ...outfitData(sc, outfits) } })
       result = sc.id
     } else if (p.tool === 'propose_update_scene') {
-      const { id: sid, storyboardPrompt, videoPrompt, ...rest } = a
-      if (!D.updateScene(String(sid), { ...(rest as Partial<Scene>), data: promptData(storyboardPrompt, videoPrompt) })) throw new Error('ซีนถูกลบไปแล้ว')
+      const { id: sid, storyboardPrompt, videoPrompt, outfits, ...rest } = a
+      const cur = D.getScene(String(sid))
+      if (!cur || !D.updateScene(cur.id, { ...(rest as Partial<Scene>), data: { ...promptData(storyboardPrompt, videoPrompt), ...outfitData(cur, outfits) } })) throw new Error('ซีนถูกลบไปแล้ว')
       result = String(sid)
     }
     return done('approved', result)

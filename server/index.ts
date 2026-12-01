@@ -16,6 +16,7 @@ import * as K from './knowledge.ts'
 import * as P from './prompts.ts'
 import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
+import * as OF from './outfits.ts'
 import * as ATT from './attachments.ts'
 import * as Q from './queue.ts'
 import * as EXP from './export.ts'
@@ -25,7 +26,7 @@ import * as BUD from './budget.ts'
 import './refsync.ts' // keeps video prompt @img numbers in step with the attached images
 import * as HIST from './history.ts'
 import * as NOTE from './notify.ts' // prompt versions (after refsync: its renumbering is recorded too)
-import type { LandmarkView } from '../shared/mainImage.ts'
+import type { LandmarkView, Outfit } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
 import { thumb } from './thumbs.ts'
@@ -140,6 +141,20 @@ app.post('/api/assets/:id/duplicate', async (c) => {
       }),
     )
   }
+  const outfits = (a.data.outfits as Outfit[] | undefined) ?? []
+  if (outfits.length) {
+    const ofDir = join(dir, 'outfits')
+    mkdirSync(ofDir, { recursive: true })
+    const copyOf = (path: string) => {
+      const src = resolve(D.DATA_DIR, path)
+      if (!src.startsWith(resolve(D.DATA_DIR)) || !existsSync(src)) return null
+      const dst = join(ofDir, basename(src))
+      copyFileSync(src, dst)
+      return (moved[path] = relative(D.DATA_DIR, dst))
+    }
+    const list = (l?: ImageRef[]) => (l ?? []).flatMap((x) => { const p = copyOf(x.path); return p ? [{ ...x, path: p }] : [] })
+    data.outfits = outfits.map((o) => ({ ...o, images: list(o.images), versions: list(o.versions), active: o.active && moved[o.active] ? moved[o.active] : undefined }))
+  }
   return c.json(D.updateAsset(b.id, { data, images }), 201)
 })
 
@@ -193,6 +208,54 @@ app.post('/api/assets/:id/landmarks/images', async (c) => {
   }
   return c.json(LM.updateView(a.id, name, (v) => ({ ...v, images: [...(v.images ?? []), ...added] })))
 })
+// ---------- outfits of a character (see outfits.ts) ----------
+app.post('/api/assets/:id/outfits', async (c) => {
+  try { return c.json(OF.createOutfit(c.req.param('id'), await c.req.json<{ name: string; description?: string }>()), 201) }
+  catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
+app.patch('/api/assets/:id/outfits/:oid', async (c) => {
+  try { return c.json(OF.editOutfit(c.req.param('id'), c.req.param('oid'), await c.req.json<{ name?: string; description?: string; prompt?: string }>())) }
+  catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
+app.get('/api/assets/:id/outfits/:oid/scenes', (c) => {
+  try { return c.json(OF.scenesUsing(c.req.param('id'), c.req.param('oid')).map((s) => ({ id: s.id, title: s.title, episodeId: s.episodeId }))) }
+  catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
+app.delete('/api/assets/:id/outfits/:oid', (c) => {
+  try { return c.json(OF.deleteOutfit(c.req.param('id'), c.req.param('oid'))) }
+  catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
+app.post('/api/assets/:id/outfits/:oid/images', async (c) => {
+  try {
+    const { asset: a, outfit: o } = OF.parseOutfitTarget(OF.outfitTarget(c.req.param('id'), c.req.param('oid')))
+    const form = await c.req.formData()
+    const files = form.getAll('files').filter((f): f is File => f instanceof File)
+    if (!files.length) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+    const dir = join(D.DATA_DIR, 'series', a.seriesId, a.kind, a.id, 'outfits')
+    mkdirSync(dir, { recursive: true })
+    const added: ImageRef[] = []
+    for (const f of files) {
+      const ext = extname(f.name).toLowerCase()
+      if (!IMG_EXT.has(ext)) return c.json({ error: `ไฟล์ ${f.name} ไม่ใช่รูปภาพ` }, 400)
+      const file = join(dir, `${o.id}_${Date.now()}_${randomUUID().slice(0, 8)}${ext}`)
+      writeFileSync(file, Buffer.from(await f.arrayBuffer()))
+      added.push({ path: relative(D.DATA_DIR, file), name: f.name, addedAt: new Date().toISOString() })
+    }
+    return c.json(OF.updateOutfit(a.id, o.id, (x) => ({ ...x, images: [...(x.images ?? []), ...added] })))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+// which outfit a character wears in one scene ({ characterId, outfitId: '' = main outfit })
+app.put('/api/scenes/:id/outfit', async (c) => {
+  try {
+    const { characterId, outfitId } = await c.req.json<{ characterId: string; outfitId: string | null }>()
+    return c.json(OF.setSceneOutfit(c.req.param('id'), String(characterId), outfitId || null))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
 // prompt / rename (move pictures) / drop all pictures of one landmark
 app.patch('/api/assets/:id/landmarks', async (c) => {
   const a = D.getAsset(c.req.param('id'))
@@ -386,7 +449,7 @@ app.post('/api/scenes/:id/suggest', async (c) => {
 })
 
 // ---------- image generation (phase 3) ----------
-const isTarget = (k: string): k is IMG.Target => k === 'asset' || k === 'scene' || k === 'landmark'
+const isTarget = (k: string): k is IMG.Target => k === 'asset' || k === 'scene' || k === 'landmark' || k === 'outfit'
 app.get('/api/generate/image/:kind/:id/plan', (c) => {
   const k = c.req.param('kind')
   if (!isTarget(k)) return c.json(notFound, 404)

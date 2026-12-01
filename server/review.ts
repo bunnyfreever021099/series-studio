@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import * as D from './db.ts'
 import { completeJsonWithImages, type Part } from './ai.ts'
-import { mainImage } from '../shared/mainImage.ts'
+import { mainImage, castImage, sceneOutfit } from '../shared/mainImage.ts'
 import { getSettings } from './settings.ts'
 import { thumb } from './thumbs.ts'
 import type { ImageRef } from '../shared/types.ts'
@@ -89,11 +89,13 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
     }
     const assets = [...sc.characterIds, ...(sc.locationId ? [sc.locationId] : []), ...sc.propIds].map((id) => D.getAsset(id)).filter((a): a is NonNullable<typeof a> => !!a)
     for (const a of assets) {
-      const m = mainImage(a)
+      const m: { path: string; byText?: boolean } | null = a.kind === 'characters' ? castImage(sc, a) : mainImage(a) // the outfit worn in this scene
       const img = m ? await image(m.path) : null
       if (!img) continue
       const kind = a.kind === 'characters' ? 'CHARACTER' : a.kind === 'locations' ? 'LOCATION' : 'PROP'
-      parts.push({ type: 'text', text: `${kind} main image — ${a.name}:` }, img)
+      const o = a.kind === 'characters' ? sceneOutfit(sc, a) : null
+      const wear = o ? (m?.byText ? ` (in this scene they wear the outfit "${o.name}"${o.description ? `: ${o.description}` : ''} — judge the clothes by that, not by this image)` : ` (outfit "${o.name}")`) : ''
+      parts.push({ type: 'text', text: `${kind} main image — ${a.name}${wear}:` }, img)
       legend.push(`${kind.toLowerCase()} ${a.name}`)
     }
     for (const [i, f] of frames.entries()) {

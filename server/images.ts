@@ -10,7 +10,8 @@ import { secrets } from './secrets.ts'
 import { getSettings } from './settings.ts'
 import { placeholderPng } from './png.ts'
 import type { ImageRef } from '../shared/types.ts'
-import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind } from '../shared/mainImage.ts'
+import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, castImage, sceneOutfit, defaultOutfitPrompt } from '../shared/mainImage.ts'
+import * as OF from './outfits.ts'
 import * as LM from './landmarks.ts'
 import { CHATGPT_IMAGE, CHATGPT_MAX_REFS, generateChatGPTImage } from './chatgpt-image.ts'
 
@@ -64,7 +65,7 @@ export interface Generation {
   seriesId: string
   targetKind: Target
   targetId: string
-  purpose: 'sheet' | 'storyboard' | 'landmark' | 'video'
+  purpose: 'sheet' | 'storyboard' | 'landmark' | 'outfit' | 'video'
   media: 'image' | 'video'
   model: string
   params: Record<string, unknown>
@@ -80,8 +81,9 @@ export interface Generation {
   finishedAt: string | null
 }
 type Row = Record<string, unknown>
-/** 'landmark' targets one spot of a location: targetId = "<assetId>~<landmark name>" (see landmarks.ts) */
-export type Target = 'asset' | 'scene' | 'landmark'
+/** 'landmark' targets one spot of a location: targetId = "<assetId>~<landmark name>" (see landmarks.ts);
+ *  'outfit' one costume of a character: targetId = "<assetId>~<outfitId>" (see outfits.ts) */
+export type Target = 'asset' | 'scene' | 'landmark' | 'outfit'
 const toGen = (r: Row): Generation => ({
   id: String(r.id), seriesId: String(r.series_id), targetKind: r.target_kind as Generation['targetKind'],
   targetId: String(r.target_id), purpose: r.purpose as Generation['purpose'], media: r.media as Generation['media'],
@@ -116,7 +118,7 @@ export interface ImagePlan {
   targetKind: Target
   targetId: string
   seriesId: string
-  purpose: 'sheet' | 'storyboard' | 'landmark'
+  purpose: 'sheet' | 'storyboard' | 'landmark' | 'outfit'
   title: string
   model: string
   modelLabel: string
@@ -168,6 +170,25 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
         '',
         prompt,
       ].join('\n')
+  } else if (targetKind === 'outfit') {
+    const { asset: a, outfit: o } = OF.parseOutfitTarget(targetId)
+    seriesId = a.seriesId
+    purpose = 'outfit'
+    title = `ชุด "${o.name}" · ${a.name}`
+    prompt = (o.prompt ?? '').trim() || defaultOutfitPrompt(a, o)
+    // the character's main image keeps the same face and body; the outfit's own photos show the clothes
+    refs = []
+    const m = mainImage(a)
+    if (m) refs.push({ path: m.path, name: a.name })
+    else warnings.push(`${a.name} ยังไม่มีภาพหลัก — หน้าตาในชุดนี้อาจไม่ตรงกับตัวละคร`)
+    for (const i of o.images ?? []) refs.push({ path: i.path, name: `${o.name} · ${i.name}` })
+    if (refs.length)
+      prompt = [
+        'Reference images:',
+        ...refs.map((r, i) => (i === 0 && m ? `Image 1: ${a.name} — this exact person (face, hair, body); ignore the clothes in it` : `Image ${i + 1}: the outfit "${o.name}" (clothes to dress them in)`)),
+        '',
+        prompt,
+      ].join('\n')
   } else if (targetKind === 'asset') {
     const a = D.getAsset(targetId)
     if (!a) throw new Error('ไม่พบข้อมูล')
@@ -195,12 +216,18 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
     const legend: string[] = []
     const KIND = { characters: 'character', locations: 'location', props: 'prop' } as const
     for (const a of scAssets) {
-      const m = mainImage(a)
+      // a character in a scene outfit: that outfit's picture, or the main image with the outfit given in words
+      const outfit = a.kind === 'characters' ? sceneOutfit(sc, a) : null
+      const m: { path: string; byText?: boolean } | null = a.kind === 'characters' ? castImage(sc, a) : mainImage(a)
       if (!m) {
         warnings.push(`${a.name} ยังไม่มีภาพหลัก — จะวาดจากคำบรรยายอย่างเดียว`)
       } else {
-        refs.push({ path: m.path, name: a.name })
-        legend.push(`Image ${refs.length}: ${KIND[a.kind]} "${a.name}"`)
+        const wear = outfit ? `the outfit "${outfit.name}"${outfit.description ? ` (${outfit.description})` : ''}` : ''
+        refs.push({ path: m.path, name: outfit && !m.byText ? `${a.name} · ${outfit.name}` : a.name })
+        legend.push(
+          `Image ${refs.length}: ${KIND[a.kind]} "${a.name}"` +
+            (!outfit ? '' : m.byText ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image` : ` in ${wear}`),
+        )
       }
       // the landmarks picked for this scene that have their own picture: an exact look of each spot
       if (a.kind === 'locations')
@@ -344,6 +371,7 @@ async function run(id: string, plan: ImagePlan) {
   }
 
   if (plan.targetKind === 'landmark') return saveLandmark(id, plan, bytes, ext, cost)
+  if (plan.targetKind === 'outfit') return saveOutfit(id, plan, bytes, ext, cost)
   // save + attach as a new version
   const dir =
     plan.targetKind === 'asset'
@@ -386,8 +414,24 @@ function saveLandmark(id: string, plan: ImagePlan, bytes: Buffer, ext: string, c
   finish(id, { status: 'done', cost, output: ref.path })
 }
 
+function saveOutfit(id: string, plan: ImagePlan, bytes: Buffer, ext: string, cost: number | null) {
+  const { asset: a, outfit: o } = OF.parseOutfitTarget(plan.targetId)
+  const dir = join(D.DATA_DIR, 'series', a.seriesId, a.kind, a.id, 'outfits')
+  mkdirSync(dir, { recursive: true })
+  const n = (o.versions ?? []).length + 1
+  const file = join(dir, `${o.id}_v${n}${plan.mock ? '_mock' : ''}.${ext}`)
+  writeFileSync(file, bytes)
+  const ref = { path: relative(D.DATA_DIR, file), name: `v${n}`, addedAt: new Date().toISOString(), genId: id, model: plan.model, cost, mock: plan.mock }
+  OF.updateOutfit(a.id, o.id, (x) => ({ ...x, versions: [...(x.versions ?? []), ref], active: ref.path }))
+  finish(id, { status: 'done', cost, output: ref.path })
+}
+
 /** Delete one generated version (file + list entry). If it was the pick, the pick falls back to the default. */
 export function deleteVersion(targetKind: Target, targetId: string, path: string) {
+  if (targetKind === 'outfit') {
+    const { asset, outfit } = OF.parseOutfitTarget(targetId)
+    return OF.deletePicture(asset.id, outfit.id, path)
+  }
   if (targetKind === 'landmark') {
     const { asset, name } = LM.parseLandmarkTarget(targetId)
     return LM.deletePicture(asset.id, name, path)
@@ -408,6 +452,10 @@ export function deleteVersion(targetKind: Target, targetId: string, path: string
 
 /** Pick which version is used (later attached to the video). */
 export function setActive(targetKind: Target, targetId: string, path: string) {
+  if (targetKind === 'outfit') {
+    const { asset, outfit } = OF.parseOutfitTarget(targetId)
+    return OF.setPicked(asset.id, outfit.id, path)
+  }
   if (targetKind === 'landmark') {
     const { asset, name } = LM.parseLandmarkTarget(targetId)
     return LM.setPicked(asset.id, name, path)

@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { Checkbox, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, CircleIcon, DashIcon } from '@primer/octicons-react'
-import { mainImage } from '../../../shared/mainImage.ts'
+import { mainImage, castImage } from '../../../shared/mainImage.ts'
 import { sceneRefs, validateForModel } from '../../../shared/validate.ts'
 import { thumbProps, type TakeRef, type VersionRef } from '../api.ts'
 import { BatchQueue } from './BatchQueue.tsx'
@@ -26,7 +26,8 @@ type ColKey = (typeof COLS)[number]['key']
 /** What each scene still needs, step by step. A scene is "ready" when every step is done (or skipped). */
 function rowFor(sc: Scene, pools: Pools, byId: Record<string, Asset>, names: Record<string, string>, model: string): Record<ColKey, Cell> {
   const assets = [...sc.characterIds, ...(sc.locationId ? [sc.locationId] : []), ...sc.propIds].map((id) => byId[id]).filter(Boolean)
-  const missing = assets.filter((a) => !mainImage(a)).map((a) => a.name)
+  // a character in a scene outfit uses the outfit picture, or the main image when the outfit has none
+  const missing = assets.filter((a) => !(a.kind === 'characters' ? castImage(sc, a) : mainImage(a))).map((a) => a.name)
   const useSb = sc.data.useStoryboard !== false
   const sbs = (sc.data.storyboards as VersionRef[] | undefined) ?? []
   const sbPick = (sc.data.activeStoryboard as string | undefined) ?? sbs.at(-1)?.path

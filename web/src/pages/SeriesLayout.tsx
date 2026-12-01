@@ -11,6 +11,7 @@ import { NameDialog, LoadError } from '../components/dialogs.tsx'
 import { api, api5, DATA_CHANGED } from '../api.ts'
 import { useMedia } from '../hooks.ts'
 import ChatPanel from '../components/ChatPanel.tsx'
+import { outfitList } from '../../../shared/mainImage.ts'
 import type { Episode, Series } from '../../../shared/types.ts'
 import type { AssetKind } from '../../../shared/fields.ts'
 
@@ -88,7 +89,11 @@ export default function SeriesLayout() {
   const reloadCounts = useCallback(async () => {
     const [c, l, p] = await Promise.all([api.listAssets(sid, 'characters'), api.listAssets(sid, 'locations'), api.listAssets(sid, 'props')])
     setCounts({ characters: c.length, locations: l.length, props: p.length })
-    setNames(Object.fromEntries([...c, ...l, ...p].map((a) => [a.id, a.name])))
+    setNames(Object.fromEntries([
+      ...[...c, ...l, ...p].map((a) => [a.id, a.name]),
+      // outfit ids → names, for proposal cards that change a scene's outfits
+      ...c.flatMap((a) => outfitList(a).map((o) => [o.id, o.name])),
+    ]))
   }, [sid])
 
   useEffect(() => {
