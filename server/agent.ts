@@ -20,6 +20,7 @@ import * as ATT from './attachments.ts'
 import { planImage, getGeneration, type Target } from './images.ts'
 import { planVideo } from './videos.ts'
 import { landmarkTarget } from './landmarks.ts'
+import { episodeBudget, seriesBudget } from './budget.ts'
 
 D.db.exec(`
 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -127,6 +128,12 @@ export const TOOLS: Tool[] = [
       'Before writing a scene\'s storyboard or video prompt: the rules to follow, the images the app will attach (in order, with numbering), clip length, aspect, current video model and the current prompt.',
     parameters: obj({ sceneId: str('scene id'), kind: { type: 'string', enum: ['storyboard', 'video'] } }, ['sceneId', 'kind']),
   },
+  {
+    name: 'get_episode_budget',
+    description:
+      'Read real spending, running/queued commitments, estimated cost to finish remaining scenes, retake average and budget status (ok/near/over) in USD. Pass episodeId for one episode, or omit it for every episode in the series. Read-only.',
+    parameters: obj({ episodeId: str('episode id from get_overview (optional; omit for all episodes in the series)') }),
+  },
 ]
 
 /** What a prompt writer needs for one scene: rules + the exact attachments the app will send. */
@@ -175,6 +182,18 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
     currentPrompt: String(sc.data.videoPrompt ?? ''),
     rules: gemini ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md') : style === 'wan' ? knowledgeFor('shot_direction.md', 'video_prompt_wan.md') : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
   }
+}
+
+/** Real spending, commitments and remaining estimates for one episode or the whole series (read-only). */
+export function budgetReport(seriesId: string, episodeId?: string) {
+  const s = getSettings()
+  const currentModels = { imageModel: s.imageModel, videoModel: s.videoModel, videoResolution: s.videoResolution }
+  if (episodeId) {
+    const ep = D.getEpisode(episodeId)
+    if (!ep || ep.seriesId !== seriesId) return { error: `no episode ${episodeId} in this series — call get_overview for ids` }
+    return { currency: 'USD', currentModels, episode: { id: ep.id, number: ep.number, title: ep.title }, ...episodeBudget(ep.id) }
+  }
+  return { currency: 'USD', currentModels, ...seriesBudget(seriesId) }
 }
 
 /** Video takes of a scene with the user's stars/notes and the take check score, for the assistant. */
@@ -616,6 +635,7 @@ function systemPrompt(seriesId: string, page: string) {
     'You CAN write prompts into the app: a scene\'s storyboard and video prompts (propose_update_scene with storyboardPrompt / videoPrompt — call get_prompt_guide first and follow its rules exactly) and an item\'s sheet prompt (sheetPrompt). When the user asks for a prompt, put it in with a proposal instead of only pasting it in chat.',
     'The user can attach images and documents to a message. Images: look carefully and compare with the series (view_item_image shows a main image, landmark picture or a scene storyboard). Documents (story details, dialogue): use them as the user asks — e.g. propose the details into the app, or suggest edits to the dialogue — always through propose_* cards.',
     'Whether an item has a picture is in get_overview (mainImage: uploaded image / generated sheet / none). Never tell the user something has no picture without checking that.',
+    'For spending, budget limits and estimated cost to finish an episode, call get_episode_budget (do not guess prices).',
     'Field values are Thai. Dialogue: write it only if the user asks; keep Thai lines in Thai script, and add an English-letter pronunciation in brackets only in the spelling style the user already uses. Scene durations are whole seconds.',
     `The user is currently looking at: ${page || 'the series'}.`,
     `Series details: ${JSON.stringify({ title: s.title, ...s.data })}`,
@@ -699,6 +719,10 @@ export async function runChat(seriesId: string, userText: string, page: string, 
         else if (call.name === 'get_prompt_guide') {
           const a = call.arguments as { sceneId?: string; kind?: string }
           text = JSON.stringify(promptGuide(seriesId, String(a.sceneId ?? ''), a.kind === 'video' ? 'video' : 'storyboard'))
+        } else if (call.name === 'get_episode_budget') {
+          const a = call.arguments as { episodeId?: string }
+          const r = budgetReport(seriesId, a.episodeId ? String(a.episodeId) : undefined)
+          text = 'error' in r ? `error: ${r.error}` : JSON.stringify(r)
         } else {
           const r = propose(seriesId, call)
           text = r.text

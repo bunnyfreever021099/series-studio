@@ -13,6 +13,7 @@ import * as AG from './agent.ts'
 import * as K from './knowledge.ts'
 import { planImage } from './images.ts'
 import { planVideo } from './videos.ts'
+import { episodeBudget } from './budget.ts'
 import { thumb } from './thumbs.ts'
 import { getSettings } from './settings.ts'
 import { mainImage, locationImageKind } from '../shared/mainImage.ts'
@@ -25,7 +26,7 @@ const INSTRUCTIONS = [
   'Start with list_series, then get_overview. Use the series details and lore as the source of truth.',
   'To change anything call a propose_* tool: it shows the user an approval card in the Series Studio web app; nothing is saved until they approve, so never claim a change is done.',
   'Items you propose to create do not exist until approved: do not reference their ids before that.',
-  'You never start a paid generation. plan_image / plan_video report what it would cost; propose_generate_image / propose_generate_video put a card in the web app, and the user confirms it in the cost dialog.',
+  'You never start a paid generation. get_episode_budget reads episode/series spending and budget status; plan_image / plan_video report what one item would cost; propose_generate_image / propose_generate_video put a card in the web app, and the user confirms it in the cost dialog.',
   'Prompt-writing rules live in the knowledge files (list_knowledge / read_knowledge). Field values are in the user\'s language (Thai); image and video prompts are English.',
 ].join('\n')
 
@@ -99,7 +100,7 @@ function getItem(id: string) {
     }
   }
   const e = D.getEpisode(id)
-  if (e) return { type: 'episode', ...e, scenes: D.listScenes(e.id).map((s) => ({ id: s.id, title: s.title, duration: s.duration })) }
+  if (e) return { type: 'episode', ...e, budget: episodeBudget(e.id), scenes: D.listScenes(e.id).map((s) => ({ id: s.id, title: s.title, duration: s.duration })) }
   const sc = D.getScene(id)
   if (sc) {
     const ep = D.getEpisode(sc.episodeId)!
@@ -160,6 +161,10 @@ async function callTool(name: string, args: Record<string, unknown>, pinned: str
   if (name === 'get_prompt_guide') {
     const g = AG.promptGuide(seriesId, String(rest.sceneId ?? ''), rest.kind === 'video' ? 'video' : 'storyboard')
     return 'error' in g ? fail(String(g.error)) : ok(g)
+  }
+  if (name === 'get_episode_budget') {
+    const r = AG.budgetReport(seriesId, rest.episodeId ? String(rest.episodeId) : undefined)
+    return 'error' in r ? fail(String(r.error)) : ok(r)
   }
   if (name.startsWith('propose_')) {
     const r = AG.propose(seriesId, { name, arguments: rest as Parameters<typeof AG.propose>[1]["arguments"] }, `mcp:${client}`)

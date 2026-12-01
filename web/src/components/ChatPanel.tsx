@@ -327,7 +327,17 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
         ))}
         {tool && (
           <Text size="small" className="muted tool-line">
-            <ToolsIcon size={12} /> {tool === 'get_overview' ? 'กำลังอ่านข้อมูลเรื่อง…' : 'กำลังเตรียมข้อเสนอ…'}
+            <ToolsIcon size={12} /> {
+              tool === 'get_overview'
+                ? 'กำลังอ่านข้อมูลเรื่อง…'
+                : tool === 'get_episode_budget'
+                  ? 'กำลังอ่านงบของตอน…'
+                  : tool === 'get_prompt_guide'
+                    ? 'กำลังอ่านกฎ prompt…'
+                    : tool === 'view_item_image'
+                      ? 'กำลังดูภาพ…'
+                      : 'กำลังเตรียมข้อเสนอ…'
+            }
           </Text>
         )}
         {error && <Flash variant="danger">{error}{/ChatGPT/.test(error) && <> — <Link to="/settings#chat">ตั้งค่า</Link></>}</Flash>}

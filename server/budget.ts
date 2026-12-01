@@ -72,14 +72,19 @@ export function episodeBudget(episodeId: string): EpisodeBudget {
   spent.total = spent.storyboard + spent.video
 
   // queued items whose own generation has not started yet (a running item already counts as a running generation)
-  const queued = (D.db.prepare("SELECT kind, usd FROM queue_items WHERE episode_id=? AND status='queued'").all(episodeId) as Row[]).reduce(
-    (s, r) => s + Number(r.usd ?? 0),
-    0,
-  )
+  const hasQueue = !!D.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='queue_items'").get()
+  const queued = hasQueue
+    ? (D.db.prepare("SELECT kind, usd FROM queue_items WHERE episode_id=? AND status='queued'").all(episodeId) as Row[]).reduce(
+        (s, r) => s + Number(r.usd ?? 0),
+        0,
+      )
+    : 0
   const waiting = new Set(
-    (D.db.prepare("SELECT scene_id, kind FROM queue_items WHERE episode_id=? AND status IN ('queued','running')").all(episodeId) as Row[]).map(
-      (r) => `${r.kind}:${r.scene_id}`,
-    ),
+    hasQueue
+      ? (D.db.prepare("SELECT scene_id, kind FROM queue_items WHERE episode_id=? AND status IN ('queued','running')").all(episodeId) as Row[]).map(
+          (r) => `${r.kind}:${r.scene_id}`,
+        )
+      : [],
   )
 
   // a scene whose storyboard / video is being made right now is already counted as running
@@ -156,3 +161,72 @@ export function setBudget(episodeId: string, usd: number | null) {
 }
 
 export const sceneEpisode = (sceneId: string) => D.getScene(sceneId)?.episodeId ?? null
+
+export interface SeriesBudget {
+  seriesId: string
+  seriesAssets: { total: number; count: number }
+  retakes: { avg: number; extra: number } | null
+  totals: {
+    spent: number
+    committed: number
+    toFinish: number
+    projected: number
+    allSpentIncludingSeriesAssets: number
+  }
+  episodes: {
+    episodeId: string
+    number: number
+    title: string
+    budget: number | null
+    spent: EpisodeBudget['spent']
+    committed: EpisodeBudget['committed']
+    toFinish: EpisodeBudget['toFinish']
+    projected: number
+    level: BudgetLevel
+  }[]
+}
+
+/** Roll up budget, spending, commitments and remaining estimates across every episode in a series. */
+export function seriesBudget(seriesId: string): SeriesBudget {
+  const budgets = D.listEpisodes(seriesId).map((ep) => ({ ep, b: episodeBudget(ep.id) }))
+  const seriesAssets = budgets.length
+    ? budgets[0].b.series
+    : (() => {
+        const sr = D.db
+          .prepare(
+            `SELECT COUNT(*) n, COALESCE(SUM(COALESCE(cost, estimate)),0) usd FROM generations WHERE series_id=? AND target_kind!='scene' AND mock=0 AND status='done'`,
+          )
+          .get(seriesId) as Row
+        return { total: Number(sr.usd), count: Number(sr.n) }
+      })()
+  const avgRetakes = budgets[0]?.b.retakes ?? null
+  const toFinishVideo = budgets.reduce((s, { b }) => s + b.toFinish.video, 0)
+  const retakes = avgRetakes ? { avg: avgRetakes.avg, extra: Math.max(0, avgRetakes.avg - 1) * toFinishVideo } : null
+  const spent = budgets.reduce((s, { b }) => s + b.spent.total, 0)
+  const committed = budgets.reduce((s, { b }) => s + b.committed.total, 0)
+  const toFinish = budgets.reduce((s, { b }) => s + b.toFinish.total, 0)
+  const projected = budgets.reduce((s, { b }) => s + b.projected, 0)
+  return {
+    seriesId,
+    seriesAssets,
+    retakes,
+    totals: {
+      spent,
+      committed,
+      toFinish,
+      projected,
+      allSpentIncludingSeriesAssets: spent + seriesAssets.total,
+    },
+    episodes: budgets.map(({ ep, b }) => ({
+      episodeId: ep.id,
+      number: ep.number,
+      title: ep.title,
+      budget: b.budget,
+      spent: b.spent,
+      committed: b.committed,
+      toFinish: b.toFinish,
+      projected: b.projected,
+      level: b.level,
+    })),
+  }
+}
