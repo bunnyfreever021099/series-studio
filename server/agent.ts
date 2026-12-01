@@ -161,6 +161,19 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   }
 }
 
+/** Video takes of a scene with the user's stars/notes and the take check score, for the assistant. */
+function takeSummary(sc: Scene) {
+  const notes = (sc.data.takeNotes as Record<string, { stars: number; note: string }> | undefined) ?? {}
+  const reviews = (sc.data.takeReviews as Record<string, { score: number; promptFixes?: string[] }> | undefined) ?? {}
+  return ((sc.data.takes as { path: string; name?: string }[] | undefined) ?? []).map((t, i) => ({
+    name: t.name || `take ${i + 1}`,
+    inUse: t.path === sc.data.activeTake,
+    ...(notes[t.path]?.stars ? { userStars: notes[t.path].stars } : {}),
+    ...(notes[t.path]?.note ? { userNote: notes[t.path].note } : {}),
+    ...(reviews[t.path] ? { checkScore: reviews[t.path].score, checkFixes: reviews[t.path].promptFixes ?? [] } : {}),
+  }))
+}
+
 export function overview(seriesId: string) {
   const s = D.getSeries(seriesId)!
   const pick = (d: Data) =>
@@ -193,6 +206,7 @@ export function overview(seriesId: string) {
         characterIds: sc.characterIds, locationId: sc.locationId, landmarks: sc.landmarks, propIds: sc.propIds,
         hasStoryboardPrompt: !!sc.data.storyboardPrompt, hasStoryboard: !!((sc.data.storyboards as unknown[] | undefined) ?? []).length,
         hasVideoPrompt: !!sc.data.videoPrompt,
+        takes: takeSummary(sc),
       })),
     })),
   }

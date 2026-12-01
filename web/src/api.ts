@@ -216,6 +216,8 @@ export interface TakeReviewResult {
   frames: { path: string; time: number }[]
 }
 export interface TakeRef extends VersionRef { params?: Record<string, unknown> }
+/** the user's own rating (0–5, 0 = none) and note on a take: scene.data.takeNotes[<take path>] */
+export interface TakeNote { stars: number; note: string; at: string }
 
 export const api4 = {
   planVideo: (sceneId: string) => req<VideoPlan>('GET', `/api/generate/video/${sceneId}/plan`),
@@ -223,6 +225,7 @@ export const api4 = {
     req<Generation>('POST', `/api/generate/video/${sceneId}`, { prompt, usd, confirm: true }),
   sceneGenerations: (sceneId: string) => req<(Generation & { params: Record<string, unknown> })[]>('GET', `/api/scenes/${sceneId}/generations`),
   setActiveTake: (sceneId: string, path: string) => req<unknown>('PUT', `/api/scenes/${sceneId}/active-take`, { path }),
+  setTakeNote: (sceneId: string, path: string, p: { stars?: number; note?: string }) => req<Scene>('PUT', `/api/scenes/${sceneId}/take-note`, { path, ...p }),
   /** compare a take with the storyboard + main images (chat model, ChatGPT quota) */
   reviewTake: (sceneId: string, path: string) => req<TakeReviewResult>('POST', `/api/scenes/${sceneId}/review`, { path }),
   /** Google Flow hand-off: queue the scene for the Chrome extension */

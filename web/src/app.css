@@ -1216,3 +1216,25 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .budget-figures .dot.spent { background: var(--bgColor-accent-emphasis); }
 .budget-figures .dot.committed { background: repeating-linear-gradient(135deg, var(--bgColor-accent-emphasis) 0 2px, var(--bgColor-accent-muted) 2px 4px); }
 .budget-figures .dot.finish { background: var(--bgColor-accent-muted); box-shadow: inset 0 0 0 1px var(--borderColor-accent-muted); }
+
+/* ---------- take stars + notes, compare takes */
+.take-note { display: flex; flex-direction: column; gap: 4px; }
+.take-note-head { display: flex; align-items: center; gap: var(--base-size-8); }
+.take-stars { display: inline-flex; }
+.take-stars button { color: var(--fgColor-muted); }
+.take-stars button.on { color: var(--fgColor-attention); }
+.take-has-note { display: inline-flex; color: var(--fgColor-accent); }
+.take-compare { width: min(1440px, calc(100vw - 32px)) !important; max-width: none !important; max-height: calc(100dvh - 32px) !important; }
+.compare-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.compare-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--base-size-8); position: sticky; top: calc(-1 * var(--base-size-16)); z-index: 1; padding: 6px 0; background: var(--overlay-bgColor, var(--bgColor-default)); }
+.compare-scrub { flex: 1 1 200px; min-width: 120px; accent-color: var(--bgColor-accent-emphasis); }
+.compare-clock { color: var(--fgColor-muted); font-variant-numeric: tabular-nums; }
+.compare-grid { display: grid; gap: var(--base-size-12); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); align-items: start; }
+.compare-card { margin: 0; display: flex; flex-direction: column; gap: var(--base-size-8); padding: var(--base-size-8); border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); min-width: 0; }
+.compare-card.on { border-color: var(--borderColor-accent-emphasis); }
+.compare-card figcaption { display: flex; align-items: center; gap: 6px; min-height: 28px; }
+.compare-card figcaption .spacer { flex: 1; }
+.compare-card video, .compare-card.sb img { width: 100%; aspect-ratio: 16 / 9; object-fit: contain; background: #000; border-radius: var(--borderRadius-small); display: block; cursor: pointer; }
+.compare-card.sb img { background: #fff; cursor: zoom-in; }
+.compare-summary { margin: 0; }
+.compare-inuse { display: inline-flex; align-items: center; gap: 4px; color: var(--fgColor-attention); font-weight: 600; }

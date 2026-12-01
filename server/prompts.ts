@@ -7,7 +7,7 @@ import { ASSET_META, SERIES_FIELDS } from '../shared/fields.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import { getSettings } from './settings.ts'
 import { locationImageKind } from '../shared/mainImage.ts'
-import type { Asset, Data, Series } from '../shared/types.ts'
+import type { Asset, Data, Scene, Series } from '../shared/types.ts'
 
 const KNOWLEDGE_BY_KIND = {
   characters: 'character_sheet.md',
@@ -123,6 +123,33 @@ export interface SceneSuggestion {
   notes?: string
 }
 
+/** What the user (stars + notes) and the take check said about earlier takes of this scene, for the rewrite to fix. */
+export function takeLessons(sc: Scene): string {
+  const takes = (sc.data.takes as { path: string; name?: string }[] | undefined) ?? []
+  const notes = (sc.data.takeNotes as Record<string, { stars: number; note: string }> | undefined) ?? {}
+  const reviews = (sc.data.takeReviews as Record<string, { score: number; summary?: string; promptFixes?: string[] }> | undefined) ?? {}
+  const lines = takes
+    .map((t, i) => {
+      const n = notes[t.path]
+      const r = reviews[t.path]
+      if (!n && !r) return ''
+      return [
+        `- ${t.name || `take ${i + 1}`}${t.path === sc.data.activeTake ? ' (the one in use)' : ''}:`,
+        n?.stars ? `user rating ${n.stars}/5.` : '',
+        n?.note?.trim() ? `User note: "${n.note.trim()}".` : '',
+        r ? `Automatic check ${r.score}/10${r.summary ? ` - ${r.summary}` : ''}.${r.promptFixes?.length ? ` Suggested fixes: ${r.promptFixes.join('; ')}` : ''}` : '',
+      ].filter(Boolean).join(' ')
+    })
+    .filter(Boolean)
+    .slice(-6)
+  if (!lines.length) return ''
+  return [
+    '## Earlier takes of this scene (made from an earlier prompt)',
+    'Keep what the user liked and fix what they flagged: write the new prompt so each problem below does not happen again, in positive wording (say what should happen). Do not mention takes, ratings or notes in the prompts.',
+    ...lines,
+  ].join('\n')
+}
+
 export async function suggestScene(sceneId: string, userNote?: string): Promise<SceneSuggestion> {
   const sc = D.getScene(sceneId)
   if (!sc) throw new Error('ไม่พบซีน')
@@ -199,6 +226,7 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
       ? '## Images attached to the video (name each one in plain words in the prompt — never write @img or a number)'
       : '## Attached references for the video (fixed numbering — use exactly these, no others)',
     refLines.join('\n'),
+    takeLessons(sc),
     userNote ? `## User's extra request\n${userNote}` : '',
     '## Task',
     gemini

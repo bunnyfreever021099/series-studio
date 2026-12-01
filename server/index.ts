@@ -453,6 +453,14 @@ app.post('/api/generate/video/:sceneId', async (c) => {
 app.get('/api/scenes/:id/generations', (c) =>
   c.json(IMG.listGenerations(D.getEpisode(D.getScene(c.req.param('id'))?.episodeId ?? '')?.seriesId ?? '').filter((g) => g.targetId === c.req.param('id'))),
 )
+app.put('/api/scenes/:id/take-note', async (c) => {
+  try {
+    const { path, stars, note } = await c.req.json<{ path: string; stars?: number; note?: string }>()
+    return c.json(VID.setTakeNote(c.req.param('id'), path, { stars, note }))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 app.put('/api/scenes/:id/active-take', async (c) => {
   try {
     return c.json(VID.setActiveTake(c.req.param('id'), (await c.req.json<{ path: string }>()).path))

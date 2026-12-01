@@ -243,6 +243,22 @@ export function resumeVideoJobs() {
   }
 }
 
+export interface TakeNote { stars: number; note: string; at: string }
+/** The user's own verdict on a take: 0–5 stars (0 = none) and a short note on what is wrong or right. Stored on the
+ *  scene as data.takeNotes[<take path>]; the AI prompt rewrite reads them (prompts.ts) to fix what went wrong. */
+export function setTakeNote(sceneId: string, path: string, p: { stars?: number; note?: string }) {
+  const sc = D.getScene(sceneId)
+  if (!sc || !((sc.data.takes as ImageRef[] | undefined) ?? []).some((t) => t.path === path)) throw new Error('ไม่พบ take นี้')
+  const all = { ...((sc.data.takeNotes as Record<string, TakeNote> | undefined) ?? {}) }
+  const cur = all[path] ?? { stars: 0, note: '', at: '' }
+  const stars = p.stars === undefined ? cur.stars : Math.round(Number(p.stars))
+  if (!Number.isFinite(stars) || stars < 0 || stars > 5) throw new Error('ดาวต้องเป็น 0–5')
+  const note = p.note === undefined ? cur.note : String(p.note).slice(0, 2000)
+  if (!stars && !note.trim()) delete all[path]
+  else all[path] = { stars, note, at: new Date().toISOString() }
+  return D.updateScene(sceneId, { data: { takeNotes: all } })
+}
+
 export function setActiveTake(sceneId: string, path: string) {
   const sc = D.getScene(sceneId)
   if (!sc || !((sc.data.takes as ImageRef[] | undefined) ?? []).some((t) => t.path === path)) throw new Error('ไม่พบ take นี้')

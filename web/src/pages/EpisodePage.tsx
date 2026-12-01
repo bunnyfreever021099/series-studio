@@ -13,7 +13,7 @@ import { ProgressBoard } from '../components/ProgressBoard.tsx'
 import { EpisodePlayer } from '../components/EpisodePlayer.tsx'
 import { ContinueFromPrev } from '../components/ContinueFromPrev.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
-import { api4, thumbProps, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
+import { api4, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
 import { api2, api3, type VersionRef } from '../api.ts'
@@ -693,6 +693,14 @@ export function SceneCard({
                 onReviewed={(path, r) =>
                   onChange({ ...scene, data: { ...scene.data, takeReviews: { ...((scene.data.takeReviews as Record<string, TakeReviewResult> | undefined) ?? {}), [path]: r } } })
                 }
+                notes={(scene.data.takeNotes as Record<string, TakeNote> | undefined) ?? {}}
+                onNoted={(path, n) => {
+                  const all = { ...((scene.data.takeNotes as Record<string, TakeNote> | undefined) ?? {}) }
+                  if (n) all[path] = n
+                  else delete all[path]
+                  onChange({ ...scene, data: { ...scene.data, takeNotes: all } })
+                }}
+                storyboard={scene.data.useStoryboard === false ? null : ((scene.data.activeStoryboard as string | undefined) ?? ((scene.data.storyboards as VersionRef[] | undefined) ?? []).at(-1)?.path ?? null)}
               />
             </div>
           </section>

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
+import { TakeCompare, TakeNoteEditor } from './TakeCompare.tsx'
 import { Link } from 'react-router-dom'
-import { Dialog, Flash, Label, Spinner, Text } from '@primer/react'
-import { AlertIcon, CheckCircleFillIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
-import { api4, fileUrl, thumbProps, type Generation, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
+import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
+import { AlertIcon, CheckCircleFillIcon, ColumnsIcon, NoteIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
+import { api4, fileUrl, thumbProps, type Generation, type TakeNote, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
 import { TakeReview } from './TakeReview.tsx'
 import { SceneBudgetNote } from './Budget.tsx'
 import { ValidationView } from './suggest.tsx'
@@ -108,7 +109,7 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
 }
 
 /** All takes of a scene, newest first; star = the take used in the final edit. */
-export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}, onReviewed }: {
+export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}, onReviewed, notes = {}, onNoted, storyboard = null }: {
   takes: TakeRef[]
   active?: string
   onSetActive: (p: string) => void
@@ -116,12 +117,19 @@ export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}
   /** data.takeReviews of the scene, by take path */
   reviews?: Record<string, TakeReviewResult>
   onReviewed?: (path: string, r: TakeReviewResult) => void
+  /** data.takeNotes of the scene: the user's stars + note per take */
+  notes?: Record<string, TakeNote>
+  onNoted?: (path: string, n: TakeNote | null) => void
+  /** the scene's storyboard in use, shown next to the takes when comparing */
+  storyboard?: string | null
 }) {
+  const [comparing, setComparing] = useState(false)
   if (!takes.length) return <Text size="small" className="muted">ยังไม่มีวิดีโอ</Text>
   const cur = takes.find((t) => t.path === active) ?? takes[takes.length - 1]
   return (
     <div className="versions">
       <video key={cur.path} className="take-player" src={fileUrl(cur.path)} controls preload="metadata" />
+      {sceneId && onNoted && <TakeNoteEditor key={`n-${cur.path}`} sceneId={sceneId} path={cur.path} value={notes[cur.path]} label={cur.name} showName onSaved={(n) => onNoted(cur.path, n)} />}
       {sceneId && onReviewed && <TakeReview key={`r-${cur.path}`} sceneId={sceneId} takePath={cur.path} review={reviews[cur.path]} onReviewed={(r) => onReviewed(cur.path, r)} />}
       <div className="version-strip">
         {[...takes].reverse().map((t) => {
@@ -133,6 +141,8 @@ export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}
                 {on ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
                 <b>{t.name}</b>
                 {t.mock && <Label size="small">ทดสอบ</Label>}
+                {!!notes[t.path]?.stars && <Label size="small" title="ดาวที่คุณให้">★ {notes[t.path].stars}/5</Label>}
+                {!!notes[t.path]?.note?.trim() && <span className="take-has-note" title={notes[t.path].note}><NoteIcon size={12} aria-label="มีโน้ต" /></span>}
                 {reviews[t.path] && (
                   <Label size="small" variant={reviews[t.path].score >= 8 ? 'success' : reviews[t.path].score >= 5 ? 'attention' : 'danger'} title="คะแนนจากการตรวจกับ storyboard">
                     {reviews[t.path].score}/10
@@ -149,6 +159,25 @@ export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}
           )
         })}
       </div>
+      {sceneId && onNoted && takes.length > 1 && (
+        <div className="row-gap">
+          <Button size="small" leadingVisual={ColumnsIcon} onClick={() => setComparing(true)}>เทียบ take ข้างกัน</Button>
+          <Text size="small" className="muted">เล่น 2–3 take พร้อมกันข้าง storyboard ให้ดาวและจดโน้ตแต่ละอัน</Text>
+        </div>
+      )}
+      {comparing && sceneId && onNoted && (
+        <TakeCompare
+          sceneId={sceneId}
+          takes={takes}
+          active={active}
+          storyboard={storyboard}
+          reviews={reviews}
+          notes={notes}
+          onSetActive={onSetActive}
+          onNoted={onNoted}
+          onClose={() => setComparing(false)}
+        />
+      )}
     </div>
   )
 }
