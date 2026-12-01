@@ -175,6 +175,8 @@ export interface VersionRef {
   captions?: 'camera' | 'story' | null
   clean?: string
   cleanFailed?: boolean
+  source?: 'upload'
+  originalName?: string
 }
 
 /** 'landmark' = one spot of a location; its id is landmarkTarget(assetId, name). 'outfit' = one costume of a
@@ -191,6 +193,13 @@ export const api3 = {
   generation: (id: string) => req<Generation>('GET', `/api/generations/${id}`),
   setActive: (kind: ImageTarget, id: string, path: string) => req<unknown>('PUT', `/api/generate/image/${kind}/${tid(id)}/active`, { path }),
   deleteVersion: (kind: ImageTarget, id: string, path: string) => req<{ data: Record<string, unknown> }>('DELETE', `/api/generate/image/${kind}/${tid(id)}/version`, { path }),
+  uploadStoryboards: (sceneId: string, files: File[]) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return req<Scene>('POST', `/api/scenes/${sceneId}/storyboards`, fd)
+  },
+  stripStoryboard: (sceneId: string, path: string) => req<Scene>('POST', `/api/scenes/${sceneId}/storyboards/strip`, { path }),
+  clearStoryboardClean: (sceneId: string, path: string) => req<Scene>('DELETE', `/api/scenes/${sceneId}/storyboards/clean`, { path }),
   uploadLandmarkImages: (assetId: string, name: string, files: File[]) => {
     const fd = new FormData()
     fd.append('name', name)

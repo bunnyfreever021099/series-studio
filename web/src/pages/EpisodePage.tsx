@@ -451,6 +451,10 @@ export function SceneCard({
   const [videoOpen, setVideoOpen] = useState(false)
   const [running, setRunning] = useState<{ id: string; remote?: string; since: string } | null>(null)
   const [lastError, setLastError] = useState<string | null>(null)
+  const sbFileInput = useRef<HTMLInputElement>(null)
+  const [sbBusy, setSbBusy] = useState(false)
+  const [sbDrag, setSbDrag] = useState(false)
+  const [sbErr, setSbErr] = useState<string | null>(null)
   const useSb = scene.data.useStoryboard !== false
   // panels written in the prompt itself ("Panel 1: …"); the count saved by the last suggestion can be stale
   const panelCount = (() => {
@@ -504,6 +508,23 @@ export function SceneCard({
   const restored = (field: 'storyboardPrompt' | 'videoPrompt') => (s: Scene) => {
     const cur = latest.current.scene
     latest.current.onChange({ ...cur, data: { ...cur.data, [field]: s.data[field], videoRefs: s.data.videoRefs } })
+  }
+  const runSb = async (fn: () => Promise<Scene>) => {
+    setSbBusy(true)
+    setSbErr(null)
+    try {
+      await save.flush()
+      const fresh = await fn()
+      latest.current.onChange({ ...latest.current.scene, data: fresh.data })
+    } catch (e) {
+      setSbErr((e as Error).message)
+    } finally {
+      setSbBusy(false)
+    }
+  }
+  const uploadSb = (files: File[]) => {
+    const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
+    if (imgs.length) void runSb(() => api3.uploadStoryboards(scene.id, imgs))
   }
   const allNames = useMemo(
     () => Object.fromEntries([...pools.characters, ...pools.locations, ...pools.props].map((a) => [a.id, a.name])),
@@ -689,14 +710,32 @@ export function SceneCard({
 
           <section className="box stage" id="sc-storyboard">
             <div className="box-header row-between">
-              <span><ImageIcon /> Storyboard <span className="muted">(ภาพลายเส้น)</span></span>
+              <span><ImageIcon /> Storyboard</span>
               {useSb && (
-                <Button size="small" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setGenerating(true) }}>
-                  สร้าง storyboard
-                </Button>
+                <span className="row-gap">
+                  <Button size="small" leadingVisual={UploadIcon} disabled={sbBusy} onClick={() => sbFileInput.current?.click()}>
+                    {sbBusy ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
+                  </Button>
+                  <Button size="small" leadingVisual={SparklesFillIcon} disabled={sbBusy} onClick={async () => { await save.flush(); setGenerating(true) }}>
+                    สร้าง storyboard
+                  </Button>
+                  <input ref={sbFileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { uploadSb([...(e.target.files ?? [])]); e.target.value = '' }} />
+                </span>
               )}
             </div>
-            <div className="box-body">
+            <div
+              className={`box-body${useSb ? ` dropzone${sbDrag ? ' over' : ''}` : ''}`}
+              onDragOver={useSb ? (e) => { e.preventDefault(); setSbDrag(true) } : undefined}
+              onDragLeave={useSb ? () => setSbDrag(false) : undefined}
+              onDrop={useSb ? (e) => { e.preventDefault(); setSbDrag(false); uploadSb([...e.dataTransfer.files]) } : undefined}
+              onPaste={useSb ? (e) => {
+                const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
+                if (!imgs.length) return
+                e.preventDefault()
+                uploadSb(imgs)
+              } : undefined}
+            >
+              {sbErr && <Flash variant="danger">{sbErr}</Flash>}
               <label className="check-chip fit">
                 <Checkbox checked={useSb} onChange={(e) => patch({ data: { useStoryboard: e.target.checked } })} />
                 ใช้ภาพ storyboard (ปิดได้สำหรับคลิปช็อตเดียว — @img จะเลื่อนลำดับ ต้องแก้เลข @img ใน prompt วิดีโอ)
@@ -715,7 +754,7 @@ export function SceneCard({
                   <VersionGallery
                     versions={(scene.data.storyboards as VersionRef[] | undefined) ?? []}
                     active={sceneThumb(scene)}
-                    emptyText="ยังไม่มีภาพ storyboard — ต้องมี prompt storyboard ก่อน"
+                    emptyText='ยังไม่มีภาพ storyboard — กด "อัปโหลดภาพ", ลากรูปมาวาง, วางภาพจากคลิปบอร์ด หรือสร้างจาก prompt ด้านบน'
                     onSetActive={async (path) => {
                       await api3.setActive('scene', scene.id, path)
                       onChange({ ...scene, data: { ...scene.data, activeStoryboard: path } })
@@ -730,19 +769,37 @@ export function SceneCard({
                     const sbs = (scene.data.storyboards as VersionRef[] | undefined) ?? []
                     const pick = sceneThumb(scene)
                     const activeSb = (pick && sbs.find((v) => v.path === pick)) || sbs.at(-1)
-                    if (activeSb?.clean)
+                    if (!activeSb) return null
+                    if (activeSb.clean)
                       return (
-                        <Text as="p" size="small" className="muted">
-                          ตัดแถบข้อความเตรียมไว้ส่งให้โมเดลวิดีโอแล้ว · <a href={fileUrl(activeSb.clean)} target="_blank" rel="noreferrer">ดูภาพที่ตัดแล้ว</a>
-                        </Text>
+                        <div className="row-gap wrap">
+                          <Text size="small" className="muted">
+                            ตัดแถบข้อความเตรียมไว้ส่งให้โมเดลวิดีโอแล้ว · <a href={fileUrl(activeSb.clean)} target="_blank" rel="noreferrer">ดูภาพที่ตัดแล้ว</a>
+                          </Text>
+                          <Button size="small" variant="invisible" disabled={sbBusy} onClick={() => void runSb(() => api3.clearStoryboardClean(scene.id, activeSb.path))}>
+                            ใช้ภาพต้นฉบับแทน
+                          </Button>
+                        </div>
                       )
-                    if (activeSb?.cleanFailed)
+                    if (activeSb.cleanFailed)
                       return (
-                        <Text as="p" size="small" className="attention">
-                          <AlertIcon size={12} /> ตัดแถบข้อความใต้ช่องของเวอร์ชันนี้อัตโนมัติไม่สำเร็จ — ตอนสร้างวิดีโอจะส่งภาพต้นฉบับที่มีข้อความ (แนะนำให้สร้างใหม่)
-                        </Text>
+                        <div className="row-gap wrap">
+                          <Text size="small" className="attention">
+                            <AlertIcon size={12} /> ตัดแถบข้อความใต้ช่องของเวอร์ชันนี้อัตโนมัติไม่สำเร็จ — ตอนสร้างวิดีโอจะส่งภาพต้นฉบับที่มีข้อความ (แนะนำให้สร้างใหม่)
+                          </Text>
+                          <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
+                            ลองตัดแถบข้อความอีกครั้ง
+                          </Button>
+                        </div>
                       )
-                    return null
+                    return (
+                      <div className="row-gap wrap">
+                        <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
+                          ตัดแถบข้อความใต้ช่อง
+                        </Button>
+                        <Text size="small" className="muted">ถ้าภาพนี้มีแถบข้อความใต้ช่อง กดตัดออกก่อนส่งให้โมเดลวิดีโอได้</Text>
+                      </div>
+                    )
                   })()}
                 </>
               ) : (

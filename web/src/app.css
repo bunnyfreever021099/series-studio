@@ -404,6 +404,7 @@ a {
 .version-tile.on { border-color: var(--borderColor-accent-emphasis); box-shadow: 0 0 0 1px var(--borderColor-accent-emphasis); }
 .version-tile img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; cursor: pointer; background: var(--bgColor-muted); }
 .version-tile figcaption { display: flex; align-items: center; gap: 6px; padding: 2px 6px; font-size: 12px; }
+.version-tile figcaption > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .version-tile .star { background: none; border: none; padding: 2px; cursor: pointer; color: var(--fgColor-muted); display: inline-flex; }
 .version-tile.on .star { color: var(--fgColor-attention); }
 

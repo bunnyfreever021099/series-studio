@@ -495,3 +495,66 @@ export function setActive(targetKind: Target, targetId: string, path: string) {
   if (!s || !((s.data.storyboards as ImageRef[] | undefined) ?? []).some((v) => v.path === path)) throw new Error('ไม่พบเวอร์ชันนี้')
   return D.updateScene(targetId, { data: { activeStoryboard: path } })
 }
+
+/** Attach user-uploaded storyboard images to a scene and set the last one as active. */
+export function uploadStoryboards(sceneId: string, files: { name: string; bytes: Buffer; ext: string }[]) {
+  if (!files.length) throw new Error('ไม่มีไฟล์')
+  const sc = D.getScene(sceneId)
+  if (!sc) throw new Error('ไม่พบซีน')
+  const ep = D.getEpisode(sc.episodeId)!
+  const dir = join(D.DATA_DIR, 'series', ep.seriesId, 'scenes', sc.id)
+  mkdirSync(dir, { recursive: true })
+  const versions = ((sc.data.storyboards as (ImageRef & Record<string, unknown>)[] | undefined) ?? []).slice()
+  for (const f of files) {
+    const file = join(dir, `storyboard_upload_${Date.now()}_${randomUUID().slice(0, 8)}${f.ext}`)
+    writeFileSync(file, f.bytes)
+    versions.push({
+      path: relative(D.DATA_DIR, file),
+      name: `v${versions.length + 1}`,
+      originalName: f.name,
+      addedAt: new Date().toISOString(),
+      source: 'upload' as const,
+      cost: null,
+      mock: false,
+    })
+  }
+  return D.updateScene(sceneId, { data: { storyboards: versions, activeStoryboard: versions[versions.length - 1].path } })!
+}
+
+/** Crop caption strips from an existing storyboard version (generated or uploaded) into a `_clean.png` copy for video models. */
+export async function stripStoryboardCaptions(sceneId: string, path: string) {
+  const sc = D.getScene(sceneId)
+  if (!sc) throw new Error('ไม่พบซีน')
+  const versions = ((sc.data.storyboards as (ImageRef & Record<string, unknown>)[] | undefined) ?? []).slice()
+  const idx = versions.findIndex((v) => v.path === path)
+  if (idx < 0) throw new Error('ไม่พบภาพนี้')
+  const abs = resolve(D.DATA_DIR, path)
+  if (!abs.startsWith(resolve(D.DATA_DIR)) || !existsSync(abs)) throw new Error('ไม่พบไฟล์ภาพ')
+  const rows = sceneLayout(sc, getSettings().videoModel).layout.rows
+  let cleanAbs = abs.replace(/(\.[^.]+)$/, '_clean.png')
+  if (cleanAbs === abs) cleanAbs = `${abs}_clean.png`
+  let removed = await stripCaptions(abs, cleanAbs, rows).catch(() => null)
+  if (!removed) removed = await stripCaptions(abs, cleanAbs).catch(() => null)
+  if (!removed)
+    throw new Error('ไม่พบแถบข้อความใต้ช่องในภาพนี้ — ตรวจว่าตาราง storyboard ด้านบนมีจำนวนแถวตรงกับภาพ หรือภาพนี้ไม่มีแถบข้อความ')
+  const { cleanFailed: _drop, ...rest } = versions[idx]
+  versions[idx] = { ...rest, clean: relative(D.DATA_DIR, cleanAbs) }
+  return D.updateScene(sceneId, { data: { storyboards: versions } })!
+}
+
+/** Remove a storyboard version's `_clean.png` copy so the video model uses the original image as-is. */
+export function clearStoryboardClean(sceneId: string, path: string) {
+  const sc = D.getScene(sceneId)
+  if (!sc) throw new Error('ไม่พบซีน')
+  const versions = ((sc.data.storyboards as (ImageRef & Record<string, unknown>)[] | undefined) ?? []).slice()
+  const idx = versions.findIndex((v) => v.path === path)
+  if (idx < 0) throw new Error('ไม่พบภาพนี้')
+  const cleanRel = versions[idx].clean
+  if (typeof cleanRel === 'string' && cleanRel) {
+    const abs = resolve(D.DATA_DIR, cleanRel)
+    if (abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
+  }
+  const { clean: _dropClean, cleanFailed: _dropFailed, ...rest } = versions[idx]
+  versions[idx] = rest
+  return D.updateScene(sceneId, { data: { storyboards: versions } })!
+}

@@ -196,6 +196,7 @@ app.post('/api/assets/:id/duplicate', async (c) => {
 
 // Upload reference images to an asset: multipart field "files"
 const IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+const IMG_MIME: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }
 app.post('/api/assets/:id/images', async (c) => {
   const a = D.getAsset(c.req.param('id'))
   if (!a) return c.json(notFound, 404)
@@ -349,6 +350,39 @@ app.patch('/api/scenes/:id', async (c) => {
   return s ? c.json(s) : c.json(notFound, 404)
 })
 app.delete('/api/scenes/:id', (c) => (D.deleteScene(c.req.param('id')) ? c.json({ ok: true }) : c.json(notFound, 404)))
+app.post('/api/scenes/:id/storyboards', async (c) => {
+  const form = await c.req.formData()
+  const files = form.getAll('files').filter((f): f is File => f instanceof File)
+  if (!files.length) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const items: { name: string; bytes: Buffer; ext: string }[] = []
+  for (const f of files) {
+    const ext = extname(f.name).toLowerCase() || IMG_MIME[f.type] || ''
+    if (!IMG_EXT.has(ext)) return c.json({ error: `ไฟล์ ${f.name || '(ไม่มีชื่อ)'} ไม่ใช่รูปภาพ` }, 400)
+    if (f.size > 25 * 1024 * 1024) return c.json({ error: `ไฟล์ ${f.name} ใหญ่เกิน 25 MB` }, 400)
+    items.push({ name: f.name || `storyboard${ext}`, bytes: Buffer.from(await f.arrayBuffer()), ext })
+  }
+  try {
+    return c.json(IMG.uploadStoryboards(c.req.param('id'), items), 201)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.post('/api/scenes/:id/storyboards/strip', async (c) => {
+  try {
+    const { path } = await c.req.json<{ path: string }>()
+    return c.json(await IMG.stripStoryboardCaptions(c.req.param('id'), path))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.delete('/api/scenes/:id/storyboards/clean', async (c) => {
+  try {
+    const { path } = await c.req.json<{ path: string }>()
+    return c.json(IMG.clearStoryboardClean(c.req.param('id'), path))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 
 // ---------- settings ----------
 app.get('/api/settings', async (c) =>

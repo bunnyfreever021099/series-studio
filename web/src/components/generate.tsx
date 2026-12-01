@@ -188,8 +188,8 @@ export function VersionGallery({
                 <button type="button" className="star" onClick={() => onSetActive(v.path)} aria-label={on ? 'เวอร์ชันที่ใช้' : 'ใช้เวอร์ชันนี้'} title={on ? 'เวอร์ชันที่ใช้' : 'ใช้เวอร์ชันนี้'}>
                   {on ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
                 </button>
-                <span>{v.name}</span>
-                {v.mock ? <Label size="small">ทดสอบ</Label> : v.cost != null && <span className="muted">{usd(v.cost)}</span>}
+                <span title={v.originalName ?? v.name}>{v.name}</span>
+                {v.source === 'upload' ? <Label size="small">อัปโหลด</Label> : v.mock ? <Label size="small">ทดสอบ</Label> : v.cost != null && <span className="muted">{usd(v.cost)}</span>}
                 {onDelete && (
                   <button type="button" className="star del" onClick={() => { setErr(null); setConfirm(v) }} aria-label={`ลบ ${v.name}`} title={`ลบ ${v.name}`}>
                     <TrashIcon size={12} />
