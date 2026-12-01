@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Button, Flash, IconButton, Label, Spinner, Text, Textarea } from '@primer/react'
 import { CheckIcon, XIcon, PaperAirplaneIcon, SquareFillIcon, TrashIcon, ToolsIcon, SparklesFillIcon, PaperclipIcon, FileIcon } from '@primer/octicons-react'
@@ -7,6 +7,7 @@ import { GenerateImageDialog } from './generate.tsx'
 import { splitSkills, withSkills } from '../../../shared/skills.ts'
 import { ConfirmDelete } from './dialogs.tsx'
 import { GenerateVideoDialog } from './video.tsx'
+import { Markdown } from './Markdown.tsx'
 import { ASSET_META, SERIES_FIELDS, EPISODE_FIELDS } from '../../../shared/fields.ts'
 
 const FIELD_LABEL: Record<string, string> = Object.fromEntries(
@@ -18,23 +19,6 @@ Object.assign(FIELD_LABEL, {
   storyboardPrompt: 'Prompt storyboard', videoPrompt: 'Prompt วิดีโอ', sheetPrompt: 'Prompt ภาพหลัก',
   model: 'โมเดล', estimate: 'ค่าใช้จ่าย', clip: 'คลิป', refs: 'ภาพอ้างอิง',
 })
-
-/** Tiny safe markdown: **bold**, `code`, bullet lines, line breaks. */
-function Md({ text }: { text: string }) {
-  const lines = text.split('\n')
-  return (
-    <div className="md">
-      {lines.map((l, i) => {
-        const bullet = /^\s*[-*•]\s+/.test(l)
-        const body = l.replace(/^\s*[-*•]\s+/, '')
-        const parts = body.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((p, j) =>
-          p.startsWith('**') && p.endsWith('**') ? <b key={j}>{p.slice(2, -2)}</b> : p.startsWith('`') && p.endsWith('`') ? <code key={j}>{p.slice(1, -1)}</code> : <Fragment key={j}>{p}</Fragment>,
-        )
-        return bullet ? <div key={i} className="md-li">• {parts}</div> : l.trim() ? <div key={i}>{parts}</div> : <div key={i} className="md-gap" />
-      })}
-    </div>
-  )
-}
 
 const show = (v: unknown, names: Record<string, string>) => {
   if (v == null || v === '') return '—'
@@ -313,7 +297,7 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
               })()}
             </div>
           ) : (
-            <div key={i} className="msg assistant">{it.text ? <Md text={it.text} /> : busy && i === items.length - 1 ? <Spinner size="small" /> : null}</div>
+            <div key={i} className="msg assistant">{it.text ? <Markdown text={it.text} /> : busy && i === items.length - 1 ? <Spinner size="small" /> : null}</div>
           ),
         )}
         {asks.map((a) => (
