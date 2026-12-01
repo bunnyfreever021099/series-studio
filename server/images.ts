@@ -12,6 +12,8 @@ import { placeholderPng } from './png.ts'
 import type { ImageRef } from '../shared/types.ts'
 import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, castImage, sceneOutfit, defaultOutfitPrompt } from '../shared/mainImage.ts'
 import * as OF from './outfits.ts'
+import { sceneLayout, sheetStyle } from '../shared/storyboardLayout.ts'
+import { stripCaptions } from './stripCaptions.ts'
 import * as LM from './landmarks.ts'
 import { CHATGPT_IMAGE, CHATGPT_MAX_REFS, generateChatGPTImage } from './chatgpt-image.ts'
 
@@ -206,6 +208,12 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
     title = `storyboard · ${sc.title}`
     prompt = String(sc.data.storyboardPrompt ?? '').trim()
     aspect = String(D.getSeries(seriesId)?.data.aspect ?? '16:9')
+    // the grid this scene's storyboard should have; a prompt with another number of panels gets a warning (not blocked)
+    const { layout, note } = sceneLayout(sc, s.videoModel)
+    if (note) warnings.push(note)
+    const written = Math.max(0, ...[...prompt.matchAll(/^\s*panel\s+(\d+)\s*[:.]/gim)].map((m) => Number(m[1])))
+    if (written && written !== layout.panels)
+      warnings.push(`prompt มี ${written} ช่อง แต่ตาราง storyboard ของซีนนี้คือ ${layout.cols}×${layout.rows} (${layout.panels} ช่อง) — ให้ AI เขียนใหม่ หรือเปลี่ยนตารางในซีน`)
     // attach each scene asset's main image (uploaded or generated) so the line art matches the real look
     const scAssets = [
       ...sc.characterIds.map((id) => D.getAsset(id)),
@@ -247,7 +255,7 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
     legend.length = Math.min(legend.length, caps.maxRefs) // the rest is dropped below and reported as droppedRefs
     if (prompt && legend.length)
       prompt = [
-        'Reference images (use them only for each subject\'s shapes, proportions, hairstyle, outfit and layout; still draw everything as clean black line art with no colour and no shading):',
+        `Reference images (use them only for each subject's shapes, proportions, hairstyle, outfit and layout; still draw everything as ${sheetStyle(s.videoModel).look}):`,
         ...legend,
         '',
         prompt,
@@ -290,7 +298,13 @@ export function startImage(targetKind: Target, targetId: string, confirmedPrompt
   const params: Record<string, unknown> = { aspect: plan.aspect }
   if (plan.quality) params.quality = plan.quality
   if (plan.resolution) params.resolution = plan.resolution
-  if (targetKind === 'scene') params.promptVersion = H.versionForGeneration(targetId, 'storyboardPrompt')
+  if (targetKind === 'scene') {
+    params.promptVersion = H.versionForGeneration(targetId, 'storyboardPrompt')
+    // the sheet's style (from the video model) and grid: captioned sheets get a no-text copy for the video model
+    const sc = D.getScene(targetId)!
+    params.caption = sheetStyle(getSettings().videoModel).caption
+    params.gridRows = sceneLayout(sc, getSettings().videoModel).layout.rows
+  }
   D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, plan.seriesId, targetKind, targetId, plan.purpose, 'image', plan.model, JSON.stringify(params), plan.prompt,
@@ -395,6 +409,13 @@ async function run(id: string, plan: ImagePlan) {
     mock: plan.mock,
     ...(plan.targetKind === 'scene' ? { promptVersion: (getGeneration(id)?.params.promptVersion as number | null | undefined) ?? null } : {}),
   }
+  // a storyboard with caption strips: also save a copy without them; the video model gets that one
+  const gp = getGeneration(id)?.params ?? {}
+  if (plan.targetKind === 'scene' && gp.caption && !plan.mock) {
+    const clean = file.replace(/(\.\w+)$/, '_clean.png')
+    const removed = await stripCaptions(file, clean, Number(gp.gridRows) || undefined).catch(() => null)
+    Object.assign(ref, removed ? { captions: gp.caption, clean: relative(D.DATA_DIR, clean) } : { captions: gp.caption, cleanFailed: true })
+  }
   versions.push(ref)
   const data = { [listKey]: versions, [activeKey]: ref.path }
   if (plan.targetKind === 'asset') D.updateAsset(plan.targetId, { data })
@@ -440,13 +461,17 @@ export function deleteVersion(targetKind: Target, targetId: string, path: string
   if (!target) throw new Error('ไม่พบข้อมูล')
   const listKey = targetKind === 'asset' ? 'sheets' : 'storyboards'
   const activeKey = targetKind === 'asset' ? 'activeSheet' : 'activeStoryboard'
-  const versions = (target.data[listKey] as ImageRef[] | undefined) ?? []
-  if (!versions.some((v) => v.path === path)) throw new Error('ไม่พบภาพนี้')
+  const versions = (target.data[listKey] as (ImageRef & { clean?: string })[] | undefined) ?? []
+  const doomed = versions.find((v) => v.path === path)
+  if (!doomed) throw new Error('ไม่พบภาพนี้')
   const left = versions.filter((v) => v.path !== path)
   const data: Record<string, unknown> = { [listKey]: left }
   if (target.data[activeKey] === path) data[activeKey] = targetKind === 'scene' ? (left[left.length - 1]?.path ?? null) : null
-  const abs = resolve(D.DATA_DIR, path)
-  if (abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
+  for (const p of [path, doomed.clean]) {
+    if (!p) continue
+    const abs = resolve(D.DATA_DIR, p)
+    if (abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
+  }
   return targetKind === 'asset' ? D.updateAsset(targetId, { data }) : D.updateScene(targetId, { data })
 }
 

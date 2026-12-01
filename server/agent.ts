@@ -12,7 +12,8 @@ import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, type AssetKind } from '../sh
 import type { Data, Scene } from '../shared/types.ts'
 import * as H from './history.ts'
 import { mainImage, landmarkImage, locationImageKind, outfitList, outfitImage } from '../shared/mainImage.ts'
-import { sceneRefs, validateForModel, GEMINI_OMNI } from '../shared/validate.ts'
+import { sceneRefs, validateForModel, promptStyle, refTag } from '../shared/validate.ts'
+import { sceneLayout, gridLine, panelFormat, sheetStyle } from '../shared/storyboardLayout.ts'
 import { getSettings } from './settings.ts'
 import { withSkills, type FileRef } from '../shared/skills.ts'
 import * as ATT from './attachments.ts'
@@ -93,7 +94,7 @@ export const TOOLS: Tool[] = [
       characterIds: { type: 'array', items: { type: 'string' } }, locationId: str(''), landmarks: { type: 'array', items: { type: 'string' } },
       propIds: { type: 'array', items: { type: 'string' } },
       outfits: { type: 'object', additionalProperties: { type: 'string' }, description: 'which outfit each character wears in this scene: { "<character id>": "<outfit id>" } — "" = the main outfit. Outfit ids are in get_overview (characters[].outfits).' },
-      storyboardPrompt: str('English line-art storyboard image prompt — call get_prompt_guide(kind "storyboard") first and follow its rules'),
+      storyboardPrompt: str('English storyboard image prompt — call get_prompt_guide(kind "storyboard") first and follow its rules'),
       videoPrompt: str('video prompt for the video model in Settings — call get_prompt_guide(kind "video") first and follow its rules and reference numbering'),
     }, ['id']),
   },
@@ -135,33 +136,44 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   if (!sc || !ep || ep.seriesId !== seriesId) return { error: `no scene ${sceneId} in this series — call get_overview for ids` }
   const s = D.getSeries(seriesId)!
   const aspect = String(s.data.aspect ?? '16:9')
+  // the storyboard grid of this scene (picked in the scene, or automatic by clip length for the video model)
+  const { layout } = sceneLayout(sc, getSettings().videoModel)
+  const vm = getSettings().videoModel
+  const st = sheetStyle(vm)
+  const storyboardGrid = { panels: layout.panels, columns: layout.cols, rows: layout.rows, style: st.look, captionStrip: st.caption, firstSentence: gridLine(layout, aspect, vm), panelLine: panelFormat(vm) }
   if (kind === 'storyboard') {
     const plan = planImage('scene', sceneId)
     return {
       kind, scene: sc.title, duration: sc.duration, clipAspect: aspect,
+      storyboardGrid,
       attachedImages: plan.refs.map((r, i) => `Image ${i + 1}: ${r.name}`),
       missingMainImages: plan.warnings,
-      note: 'The app writes the numbered image legend above your prompt by itself: do not write image numbers. Write ONLY the English storyboard prompt.',
+      note: `The app writes the numbered image legend above your prompt by itself: do not write image numbers. Write ONLY the English storyboard prompt: start with storyboardGrid.firstSentence word for word, then exactly ${layout.panels} lines written like storyboardGrid.panelLine, "Panel 1" to "Panel ${layout.panels}" (one key moment each, spread evenly over ${sc.duration} s). ${st.caption ? 'Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : 'Include NO text, letters, numbers or captions anywhere in the image.'}`,
       currentPrompt: String(sc.data.storyboardPrompt ?? ''),
       rules: knowledgeFor('storyboard.md'),
     }
   }
   const model = getSettings().videoModel
-  const gemini = model === GEMINI_OMNI
+  const style = promptStyle(model)
+  const gemini = style === 'gemini'
   const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
   const byId = Object.fromEntries(all.map((a) => [a.id, a]))
   const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId)
   return {
     kind, scene: sc.title, duration: sc.duration, aspect, videoModel: model,
+    ...(sc.data.useStoryboard === false ? {} : { storyboardGrid: { panels: layout.panels, columns: layout.cols, rows: layout.rows, note: 'each shot covers one or more consecutive panels — say which' } }),
     attachedReferences: refs.map((r) => ({
-      ...(gemini ? { order: r.n } : { tag: `@img${r.n}` }), kind: r.kind, name: r.name,
+      ...(gemini ? { order: r.n } : { tag: refTag(model, r.n) }), kind: r.kind, name: r.name,
+      ...(r.outfit ? { outfit: r.outfit, ...(r.outfitByText ? { outfitInWords: r.outfitByText } : {}) } : {}),
       ...(r.kind === 'location' && r.id && byId[r.id] ? { imageKind: locationImageKind(byId[r.id]) } : {}),
     })),
     note: gemini
       ? 'Gemini Omni: name each image in words, never @img or numbers. Lines go with the dialogue the user wrote, word for word.'
-      : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.',
+      : style === 'wan'
+        ? 'Wan 3.0: cite each image as "Image N" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word; write "No dialogue." when nobody speaks.'
+        : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.',
     currentPrompt: String(sc.data.videoPrompt ?? ''),
-    rules: gemini ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md') : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
+    rules: gemini ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md') : style === 'wan' ? knowledgeFor('shot_direction.md', 'video_prompt_wan.md') : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
   }
 }
 

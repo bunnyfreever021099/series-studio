@@ -2,7 +2,7 @@
 // prompt numbered like the images that will really be attached. Registered as hooks in db.ts.
 import * as D from './db.ts'
 import * as H from './history.ts'
-import { sceneRefs, GEMINI_OMNI } from '../shared/validate.ts'
+import { sceneRefs, promptStyle } from '../shared/validate.ts'
 import { snapshot, sameRefs, syncPrompt, type RefSnap } from '../shared/refsync.ts'
 import { getSettings } from './settings.ts'
 import type { Scene } from '../shared/types.ts'
@@ -34,9 +34,9 @@ export function afterSceneUpdate(id: string, patch: Partial<Scene>) {
       return
     }
     if (sameRefs(old, now)) return
-    // numbered prompts (Seedance style) are renumbered even when Settings now says Gemini, and vice versa
-    const words = !/@img\d+/i.test(prompt) && getSettings().videoModel === GEMINI_OMNI
-    const next = syncPrompt(prompt, old, refs, words)
+    // the prompt's own form decides (it may have been written for another model than the one in Settings now)
+    const style = /@img\d+/i.test(prompt) ? 'seedance' : /\bImage \d+\b/.test(prompt) ? 'wan' : promptStyle(getSettings().videoModel)
+    const next = syncPrompt(prompt, old, refs, style)
     H.withSource('auto', () => D.updateScene(id, { data: { videoPrompt: next, videoRefs: now } }))
   } finally {
     busy = false

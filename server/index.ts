@@ -17,6 +17,10 @@ import * as P from './prompts.ts'
 import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
 import * as OF from './outfits.ts'
+import * as BK from './backup.ts'
+import { createReadStream, createWriteStream, statSync } from 'node:fs'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import * as ATT from './attachments.ts'
 import * as Q from './queue.ts'
 import * as EXP from './export.ts'
@@ -68,6 +72,38 @@ app.delete('/api/series/:id', (c) => {
   const ok = D.deleteSeries(id)
   if (ok) rmSync(join(D.DATA_DIR, 'series', id), { recursive: true, force: true })
   return ok ? c.json({ ok }) : c.json(notFound, 404)
+})
+
+// ---------- backup / move a series as one .zip (see backup.ts) ----------
+app.get('/api/series/:sid/backup/info', (c) => {
+  try { return c.json(BK.backupInfo(c.req.param('sid'))) } catch (e) { return c.json({ error: (e as Error).message }, 404) }
+})
+app.get('/api/series/:sid/backup', (c) => {
+  let zip: { path: string; name: string }
+  try { zip = BK.buildBackup(c.req.param('sid'), c.req.query('exports') === '1') } catch (e) { return c.json({ error: (e as Error).message }, 400) }
+  const stream = createReadStream(zip.path)
+  stream.on('close', () => rmSync(zip.path, { force: true })) // the zip is only a temporary file
+  return new Response(Readable.toWeb(stream) as ReadableStream, {
+    headers: {
+      'Content-Type': 'application/zip',
+      'Content-Length': String(statSync(zip.path).size),
+      'Content-Disposition': `attachment; filename="series-backup.zip"; filename*=UTF-8''${encodeURIComponent(zip.name)}`,
+    },
+  })
+})
+// body = the .zip file itself (streamed to a temporary file, then imported as a NEW series)
+app.post('/api/series/import', async (c) => {
+  const body = c.req.raw.body
+  if (!body) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const tmp = BK.tempZip()
+  try {
+    await pipeline(Readable.fromWeb(body as never), createWriteStream(tmp))
+    return c.json(BK.importBackup(tmp), 201)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
 })
 
 // ---------- assets ----------

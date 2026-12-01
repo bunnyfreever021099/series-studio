@@ -25,10 +25,11 @@ Write them as full sentences, in this order:
 Close with the exclusions.
 
 ## Reference images (what the app attaches)
-The app sends, in this order: the line-art storyboard sheet (when the scene uses one), then the main image of each
+The app sends, in this order: the pencil-sketch storyboard sheet (when the scene uses one), then the main image of each
 character, the location, then each prop. Up to 10 images. Each image gets ONE job and ONE sentence:
-- Storyboard: "Use the black-and-white line-art storyboard sheet only for the order of shots and the composition of each
-  shot; do not show the sheet, its panels or its line-art style in the video."
+- Storyboard: "Use the pencil-sketch storyboard sheet only for the order of shots and the composition of each
+  shot; do not show the sheet, its panels or its pencil-sketch style in the video." Then say how its panels (read left to
+  right, top to bottom) map to the timecodes — a shot may cover several consecutive panels.
 - Character: "<Name> is the <woman/man> in the character sheet with <one distinctive visible feature, e.g. waist-length
   straight black hair>; keep <her/his> face, hair and outfit." The feature tells two similar sheets apart; the name is how
   the rest of the prompt refers to the person.
@@ -66,7 +67,7 @@ shows: framing, action, acting, the lines and the sound.
 - Never write an exclusion that contradicts a layer you asked for (no "No dialogue" with a voiceover).
 
 ## Example (fictional placeholders — two characters, location, storyboard attached, 8 s, three shots)
-Use the black-and-white line-art storyboard sheet only for the order of shots and the composition of each shot; do not show the sheet, its panels or its line-art style in the video. Lea is the woman in the character sheet with waist-length straight black hair; keep her face, hair and outfit. Nina is the woman in the character sheet with shoulder-length black hair and a light blue shirt; keep her face, hair and outfit. Use the moonlit garden in the location sheet as the location, keeping its stone path, small fountain and iron gate; build a real garden from it rather than showing the cutaway drawing.
+Use the pencil-sketch storyboard sheet only for the order of shots and the composition of each shot; do not show the sheet, its panels or its pencil-sketch style in the video. Lea is the woman in the character sheet with waist-length straight black hair; keep her face, hair and outfit. Nina is the woman in the character sheet with shoulder-length black hair and a light blue shirt; keep her face, hair and outfit. Use the moonlit garden in the location sheet as the location, keeping its stone path, small fountain and iron gate; build a real garden from it rather than showing the cutaway drawing.
 [0-3s] Wide shot at eye level from inside the garden: Nina pushes the old iron gate open and steps onto the stone path, looking around in wonder.
 [3-6s] Medium shot, the camera slowly tracking beside Nina as she walks past the small fountain and slows down when she notices someone.
 [6-8s] Medium close-up on Lea sitting on the stone bench, looking up from her pruning shears; she smiles and says softly to Nina, in Thai: "มาแล้วเหรอ"

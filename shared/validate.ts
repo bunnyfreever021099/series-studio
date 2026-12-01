@@ -206,7 +206,64 @@ export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: 
   return { errors, warnings }
 }
 
+export const WAN_30 = 'alibaba/wan-3.0'
+
+/** How a video model's prompt names the attached images: '@img3' (Seedance), 'Image 3' (Wan), or in words (Gemini). */
+export type PromptStyle = 'seedance' | 'wan' | 'gemini'
+export const promptStyle = (model: string): PromptStyle => (model === GEMINI_OMNI ? 'gemini' : model === WAN_30 ? 'wan' : 'seedance')
+/** The tag of image n for a model (null = images are named in words). */
+export const refTag = (model: string, n: number) => {
+  const st = promptStyle(model)
+  return st === 'seedance' ? `@img${n}` : st === 'wan' ? `Image ${n}` : null
+}
+
+/**
+ * Checker for Wan 3.0 prompts (knowledge/video_prompt_wan.md, after Alibaba's wan3.0 prompt guide): images cited as
+ * "Image N" in the order they are sent, optional "Shot N [a-bs]" lines running 0 → clip length, an explicit dialogue
+ * line or "No dialogue", and a negative list at the end. Up to 20,000 characters.
+ */
+export function validateWanPrompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (/@img\d+/i.test(prompt)) errors.push('Wan 3.0 ไม่ใช้ @img — อ้างถึงภาพด้วย "Image 1", "Image 2" ตามลำดับภาพที่แนบ')
+  if (/【[^】]+】/.test(prompt)) errors.push('Wan 3.0 ไม่ใช้หัวข้อ 【】 (หัวข้อแบบ Seedance) — เขียนเป็นย่อหน้าตามสูตร Wan')
+  if (prompt.length > 20000) errors.push(`prompt ยาว ${prompt.length} ตัวอักษร — Wan รับได้ไม่เกิน 20,000 (เกินจะถูกตัดทิ้ง)`)
+
+  // every attached image cited as Image N; no number outside the list
+  const cited = new Set([...prompt.matchAll(/\bImage\s+(\d+)\b/g)].map((m) => Number(m[1])))
+  for (const n of cited) if (n < 1 || n > refs.length) errors.push(`มี "Image ${n}" แต่แนบภาพแค่ ${refs.length} ภาพ`)
+  const single = refs.length === 1 && /reference image/i.test(prompt)
+  for (const r of refs) if (!cited.has(r.n) && !single) warnings.push(`ยังไม่ได้บอกว่า Image ${r.n} (${r.name}) ใช้ทำอะไร`)
+  const sb = refs.find((r) => r.kind === 'storyboard')
+  if (sb && !new RegExp(`(storyboard|Image ${sb.n}\\b)[^.]*(only|guidance|guide)|(only|guidance)[^.]*(storyboard|Image ${sb.n}\\b)`, 'i').test(prompt))
+    warnings.push('มี storyboard แนบอยู่ — ควรบอกว่า "use Image N only as shot guidance; do not generate video from it as a single image"')
+  if (refs.some((r) => r.kind === 'prevframe') && !/previous (scene|shot|clip)|last frame|continu/i.test(prompt))
+    warnings.push('แนบเฟรมสุดท้ายของซีนก่อนหน้าอยู่ แต่ prompt ไม่ได้บอกให้เริ่มต่อจากภาพนั้น')
+
+  // shots: "Shot 1 [0-3s]" / "Shot 1 (00:00-00:03)" / "[0-3s]" — whole seconds, back to back from 0 to the clip length
+  const sec = (t: string) => (t.includes(':') ? t.split(':').reduce((a, x) => a * 60 + Number(x), 0) : Number(t))
+  const ranges = [...prompt.matchAll(/[[(]\s*(\d+(?::\d+)?(?:\.\d+)?)\s*s?\s*-\s*(\d+(?::\d+)?(?:\.\d+)?)\s*s?\s*[\])]/g)].map((m) => [sec(m[1]), sec(m[2])] as [number, number])
+  if (ranges.length) {
+    if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
+    for (let i = 0; i < ranges.length; i++) {
+      const [a, b] = ranges[i]
+      if (!Number.isInteger(a) || !Number.isInteger(b)) errors.push(`ช่วง ${a}-${b}s ต้องเป็นวินาทีเต็ม`)
+      if (b <= a) errors.push(`ช่วง ${a}-${b}s ไม่ถูกต้อง`)
+      if (i > 0 && a !== ranges[i - 1][1]) errors.push(`ช่วงเวลาไม่ต่อกัน: ${ranges[i - 1][1]}s → ${a}s`)
+      if (b - a < 2 || b - a > 5) warnings.push(`ช่วง ${a}-${b}s ยาว ${b - a} วิ — Wan แนะนำช็อตละ 2–5 วิ`)
+    }
+    const end = ranges[ranges.length - 1][1]
+    if (end !== duration) errors.push(`ช่วงเวลาสุดท้ายจบที่ ${end}s แต่ซีนยาว ${duration}s`)
+  } else if (!/single shot|one continuous shot|continuous shot|no cuts/i.test(prompt))
+    warnings.push('ยังไม่ได้กำหนดช็อต — เขียน "Generate single shot." หรือแบ่ง "Shot 1 [0-3s] …"')
+
+  if (!/"[^"]+"|“[^”]+”|no dialogue/i.test(prompt)) warnings.push('ไม่มีบทพูดและไม่ได้เขียน "No dialogue" — Wan จะตัดสินใจเองว่าจะให้ตัวละครพูดไหม')
+  if (!/no subtitles/i.test(prompt)) warnings.push('ควรมี "No subtitles" ในรายการสิ่งที่ไม่ต้องการ กันซับขึ้นในภาพ')
+  return { errors, warnings }
+}
+
 /** Pick the checker for the video model in Settings. */
 export function validateForModel(model: string, prompt: string, refs: RefItem[], duration: number): ValidationResult {
-  return model === GEMINI_OMNI ? validateGeminiPrompt(prompt, refs, duration) : validateVideoPrompt(prompt, refs, duration)
+  const st = promptStyle(model)
+  return st === 'gemini' ? validateGeminiPrompt(prompt, refs, duration) : st === 'wan' ? validateWanPrompt(prompt, refs, duration) : validateVideoPrompt(prompt, refs, duration)
 }

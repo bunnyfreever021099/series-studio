@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, FormControl, Heading, TextInput } from '@primer/react'
+import { BackupBox } from '../components/Backup.tsx'
 import { TrashIcon } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { FieldForm, SaveIndicator } from '../components/inputs.tsx'
@@ -51,6 +52,8 @@ export default function DetailsPage() {
           </div>
         </section>
       )}
+
+      <BackupBox seriesId={series.id} />
 
       <section className="box danger-zone">
         <div className="box-header">โซนอันตราย</div>

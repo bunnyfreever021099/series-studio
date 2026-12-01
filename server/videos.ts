@@ -1,7 +1,8 @@
 // Video generation through OpenRouter's Video API (POST /api/v1/videos → poll → download).
 // One clip at a time. Every clip is planned, shown to the user with its price, and only runs after confirmation.
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { join, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -12,7 +13,7 @@ import { getSettings } from './settings.ts'
 import { mainImage, landmarkImage, castImage } from '../shared/mainImage.ts'
 import { dataUrl, finish, getGeneration, type Generation } from './images.ts'
 import { maybeAutoReview } from './review.ts'
-import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
+import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 const run = promisify(execFile)
@@ -49,6 +50,16 @@ export const VIDEO_CAPS: Record<string, {
     perSecond: (res) => ({ '360p': 0.023172, '720p': 0.069504, '1080p': 0.104256, '4K': 0.208512 })[res] ?? 0.104256,
     priceNote: 'ราคาต่อวินาที (รวมเสียง) ตามความละเอียด + ภาพอ้างอิงคิดเป็น input token เล็กน้อย',
   },
+  // GET /api/v1/videos/models (2026-12-01): 2–30 s, 480p/720p/1080p, 6 aspects, audio on/off, priced per second.
+  // Alibaba API reference: up to 10 reference images, cited as "Image N" in send order; PNG must have no alpha.
+  'alibaba/wan-3.0': {
+    durations: [2, 30],
+    resolutions: ['480p', '720p', '1080p'],
+    aspects: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+    audioOptional: true,
+    perSecond: (res) => ({ '480p': 0.05, '720p': 0.1, '1080p': 0.2 })[res] ?? 0.2,
+    priceNote: 'ราคาต่อวินาทีตามความละเอียด (OpenRouter: 480p $0.05 · 720p $0.10 · 1080p $0.20)',
+  },
 }
 
 export interface VideoPlan {
@@ -61,19 +72,40 @@ export interface VideoPlan {
   duration: number
   audio: boolean
   prompt: string
-  refs: (RefItem & { path: string | null })[]
+  refs: (RefItem & { path: string | null; note?: string })[]
   validation: ValidationResult
   estimate: { usd: number; basis: string }
   mock: boolean
   hasKey: boolean
   problems: string[]
+  warnings: string[]
   running: string | null // id of a video generation already running (one at a time)
 }
 
-const activePath = (data: Record<string, unknown>, list: string, active: string) => {
-  const versions = (data[list] as ImageRef[] | undefined) ?? []
-  const a = data[active] as string | undefined
-  return a && versions.some((v) => v.path === a) ? a : versions[versions.length - 1]?.path ?? null
+export interface StoryboardVersion extends ImageRef {
+  captions?: string | null
+  clean?: string
+  cleanFailed?: boolean
+}
+
+/** Pick the active storyboard version and prefer its caption-stripped copy (`clean`) when it exists on disk. */
+export function activeStoryboard(data: Record<string, unknown>): {
+  path: string | null
+  original: string | null
+  cleaned: boolean
+  cleanFailed: boolean
+} {
+  const versions = (data.storyboards as StoryboardVersion[] | undefined) ?? []
+  const active = data.activeStoryboard as string | undefined
+  const v = (active && versions.find((x) => x.path === active)) || versions[versions.length - 1]
+  if (!v) return { path: null, original: null, cleaned: false, cleanFailed: false }
+  if (v.clean) {
+    const abs = resolve(D.DATA_DIR, v.clean)
+    if (abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs))
+      return { path: v.clean, original: v.path, cleaned: true, cleanFailed: false }
+    return { path: v.path, original: v.path, cleaned: false, cleanFailed: !!v.captions }
+  }
+  return { path: v.path, original: v.path, cleaned: false, cleanFailed: !!v.cleanFailed }
 }
 
 export function planVideo(sceneId: string): VideoPlan {
@@ -86,11 +118,13 @@ export function planVideo(sceneId: string): VideoPlan {
   const series = D.getSeries(ep.seriesId)!
   const all = [...D.listAssets(series.id, 'characters'), ...D.listAssets(series.id, 'locations'), ...D.listAssets(series.id, 'props')]
   const byId = Object.fromEntries(all.map((a) => [a.id, a]))
+  const sb = activeStoryboard(sc.data)
   const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId).map((r) => ({
     ...r,
+    ...(r.kind === 'storyboard' && sb.cleaned ? { note: 'ตัดแถบข้อความแล้ว' } : {}),
     path:
       r.kind === 'storyboard'
-        ? activePath(sc.data, 'storyboards', 'activeStoryboard')
+        ? sb.path
         : r.kind === 'prevframe'
           ? ((sc.data.prevFrame as { path?: string } | null | undefined)?.path ?? null)
         : r.kind === 'landmark'
@@ -104,16 +138,20 @@ export function planVideo(sceneId: string): VideoPlan {
   const duration = sc.duration
   const audio = caps.audioOptional ? s.videoAudio : true
   const problems: string[] = []
+  const warnings: string[] = []
   const validation = validateForModel(s.videoModel, prompt, refs, duration)
 
   if (!prompt) problems.push('ยังไม่มี prompt วิดีโอ')
   if (validation.errors.length) problems.push(`prompt ไม่ผ่านตัวตรวจ ${validation.errors.length} ข้อ — แก้ก่อน`)
+  if (sc.data.useStoryboard !== false && sb.cleanFailed)
+    warnings.push('ตัดแถบข้อความใต้ช่องของ storyboard นี้อัตโนมัติไม่สำเร็จ — จะส่งภาพต้นฉบับที่มีข้อความไปให้โมเดลวิดีโอ (โมเดลอาจคัดลอกข้อความเข้าวิดีโอ แนะนำให้สร้าง storyboard ใหม่)')
   for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
   if (duration < caps.durations[0] || duration > caps.durations[1]) problems.push(`โมเดลนี้ทำได้ ${caps.durations[0]}–${caps.durations[1]} วิ แต่ซีนยาว ${duration} วิ`)
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   // Gemini Omni with reference images: 3–10 s and at most 10 images (Runware docs, reference-driven video)
   if (s.videoModel === GEMINI_OMNI && refs.length && duration > 10) problems.push(`Gemini Omni ที่แนบภาพอ้างอิงทำได้ไม่เกิน 10 วิ แต่ซีนยาว ${duration} วิ`)
   if (s.videoModel === GEMINI_OMNI && refs.length > 10) problems.push(`Gemini Omni รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
+  if (s.videoModel === WAN_30 && refs.length > 10) problems.push(`Wan 3.0 รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
   if (s.videoResolution !== resolution) problems.push(`โมเดลนี้ไม่มี ${s.videoResolution} — เปลี่ยนที่หน้าตั้งค่า`)
   const hasKey = !!secrets.getOpenRouterKey()
   if (!hasKey && !s.mockGeneration) problems.push('ยังไม่ได้ใส่ OpenRouter API key')
@@ -125,7 +163,7 @@ export function planVideo(sceneId: string): VideoPlan {
     sceneId, seriesId: series.id, title: `${sc.title} · EP${String(ep.number).padStart(2, '0')}`, model: s.videoModel,
     resolution, aspect, duration, audio, prompt, refs, validation,
     estimate: { usd, basis: `${caps.priceNote} · ${duration} วิ × $${caps.perSecond(resolution, w, h).toFixed(4)}` },
-    mock: s.mockGeneration, hasKey, problems, running: runningRow?.id ?? null,
+    mock: s.mockGeneration, hasKey, problems, warnings, running: runningRow?.id ?? null,
   }
 }
 
@@ -151,7 +189,21 @@ function setParams(id: string, patch: Record<string, unknown>) {
   D.db.prepare('UPDATE generations SET params=? WHERE id=?').run(JSON.stringify({ ...g.params, ...patch }), id)
 }
 
+/** Wan 3.0 rejects PNGs with an alpha channel (Alibaba API reference): send those as JPEG copies (kept in data/tmp). */
+export async function opaqueRef(path: string, model: string) {
+  if (model !== WAN_30 || !/\.png$/i.test(path)) return path
+  const abs = resolve(D.DATA_DIR, path)
+  const head = readFileSync(abs).subarray(0, 26)
+  if (head[25] !== 4 && head[25] !== 6) return path // PNG colour type 4/6 = has alpha
+  const dir = join(D.DATA_DIR, 'tmp', 'refs')
+  mkdirSync(dir, { recursive: true })
+  const out = join(dir, `${createHash('sha1').update(abs).digest('hex').slice(0, 16)}.jpg`)
+  if (!existsSync(out)) await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', abs, '-vf', 'format=rgb24', '-q:v', '2', out])
+  return relative(D.DATA_DIR, out)
+}
+
 async function submit(id: string, plan: VideoPlan) {
+  const refPaths = await Promise.all(plan.refs.map((r) => opaqueRef(r.path!, plan.model)))
   const body: Record<string, unknown> = {
     model: plan.model,
     prompt: plan.prompt,
@@ -159,7 +211,7 @@ async function submit(id: string, plan: VideoPlan) {
     resolution: plan.resolution,
     aspect_ratio: plan.aspect,
     generate_audio: plan.audio,
-    input_references: plan.refs.map((r) => ({ type: 'image_url', image_url: { url: dataUrl(r.path!) } })),
+    input_references: refPaths.map((p) => ({ type: 'image_url', image_url: { url: dataUrl(p) } })),
   }
   const r = await fetch(`${API}/videos`, {
     method: 'POST',

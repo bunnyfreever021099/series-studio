@@ -8,6 +8,7 @@ export const IMAGE_MODELS = [
 export const VIDEO_MODELS = [
   { id: 'bytedance/seedance-2.5', label: 'Seedance 2.5' },
   { id: 'google/gemini-omni-1.2-flash', label: 'Gemini Omni 1.2 Flash' },
+  { id: 'alibaba/wan-3.0', label: 'Wan 3.0' },
 ] as const
 
 export interface Settings {

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Button, Heading, Label, Spinner, Text, Flash } from '@primer/react'
+import { ImportButton } from '../components/Backup.tsx'
 import { PlusIcon, PersonIcon, LocationIcon, PackageIcon, VideoIcon } from '@primer/octicons-react'
 import TopBar from '../components/TopBar.tsx'
 import { NameDialog, LoadError } from '../components/dialogs.tsx'
@@ -20,9 +21,12 @@ export default function Home() {
           <Heading as="h1" variant="medium">
             เรื่องทั้งหมด
           </Heading>
-          <Button variant="primary" leadingVisual={PlusIcon} onClick={() => setCreating(true)}>
-            เรื่องใหม่
-          </Button>
+          <div className="row-gap wrap">
+            <ImportButton />
+            <Button variant="primary" leadingVisual={PlusIcon} onClick={() => setCreating(true)}>
+              เรื่องใหม่
+            </Button>
+          </div>
         </div>
 
         {error && <LoadError message={error} onRetry={() => void reload()} />}

@@ -4,7 +4,7 @@ import { CopyIcon, CheckIcon, AlertIcon, XCircleFillIcon, CheckCircleFillIcon, S
 import { Link } from 'react-router-dom'
 import { api2, type AssetSuggestion, type SceneSuggestion } from '../api.ts'
 import { ASSET_META, type AssetKind } from '../../../shared/fields.ts'
-import type { ValidationResult } from '../../../shared/validate.ts'
+import { refTag, type ValidationResult } from '../../../shared/validate.ts'
 import type { Data } from '../../../shared/types.ts'
 
 const show = (v: unknown) => (v == null ? '' : Array.isArray(v) ? v.join(', ') : String(v))
@@ -240,14 +240,15 @@ export function SuggestSceneDialog({ sceneId, onApply, onClose }: { sceneId: str
   )
 }
 
-export function RefList({ refs }: { refs: { n: number; kind: string; name: string }[] }) {
+/** model: the video model in Settings — decides how the prompt names each image (@img3 / Image 3 / in words) */
+export function RefList({ refs, model = '' }: { refs: { n: number; kind: string; name: string }[]; model?: string }) {
   const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ' }
   return (
     <div className="ref-list">
       <Text size="small" weight="semibold">ไฟล์ที่จะแนบตอนเจน (ตามลำดับ):</Text>
       {refs.map((r) => (
         <span key={r.n} className="ref-chip">
-          <b>@img{r.n}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
+          <b>{refTag(model, r.n) ?? `ภาพที่ ${r.n}`}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
         </span>
       ))}
     </div>

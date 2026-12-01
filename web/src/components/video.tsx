@@ -5,6 +5,7 @@ import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, ColumnsIcon, NoteIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { api4, fileUrl, thumbProps, type Generation, type TakeNote, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
 import { TakeReview } from './TakeReview.tsx'
+import { refTag } from '../../../shared/validate.ts'
 import { SceneBudgetNote } from './Budget.tsx'
 import { ValidationView } from './suggest.tsx'
 
@@ -66,6 +67,9 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
           {plan.problems.map((p) => (
             <Flash key={p} variant="danger">{p}</Flash>
           ))}
+          {plan.warnings?.map((w) => (
+            <Flash key={w} variant="warning"><AlertIcon /> {w}</Flash>
+          ))}
           <table className="plan-table">
             <tbody>
               <tr><th>โมเดล</th><td className="mono">{plan.model}</td></tr>
@@ -88,7 +92,7 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
                       <figure key={r.n} className={`ref-fig${r.path ? '' : ' missing'}`}>
                         {r.path ? <img {...thumbProps(r.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
                         <figcaption>
-                          <b>@img{r.n}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
+                          <b>{refTag(plan.model, r.n) ?? `ภาพที่ ${r.n}`}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}{r.note ? ` · ${r.note}` : ''}
                         </figcaption>
                       </figure>
                     ))}

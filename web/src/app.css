@@ -1284,3 +1284,7 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .scene-outfits { display: flex; flex-direction: column; gap: 6px; margin-top: var(--base-size-8); }
 .scene-outfit { display: flex; flex-wrap: wrap; align-items: center; gap: var(--base-size-8); }
 .scene-outfit > label { color: var(--fgColor-muted); }
+.import-err { flex-basis: 100%; }
+.layout-picker { display: flex; flex-direction: column; gap: 4px; }
+.layout-picker p { margin: 0; }
+.layout-picker label { color: var(--fgColor-muted); }

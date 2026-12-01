@@ -14,7 +14,7 @@ import { EpisodePlayer } from '../components/EpisodePlayer.tsx'
 import { PromptHistoryButton } from '../components/PromptHistory.tsx'
 import { ContinueFromPrev } from '../components/ContinueFromPrev.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
-import { api4, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
+import { api4, fileUrl, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
 import { api2, api3, type VersionRef } from '../api.ts'
@@ -30,11 +30,12 @@ function useVideoModel() {
   return m
 }
 import { SuggestSceneDialog, PromptBox, ValidationView, RefList } from '../components/suggest.tsx'
-import { sceneRefs, validateForModel, GEMINI_OMNI } from '../../../shared/validate.ts'
+import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30 } from '../../../shared/validate.ts'
 import { api } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
 import { useSortable } from '../components/sortable.ts'
 import { mainImage, landmarkImage, outfitList, outfitImage, sceneOutfit, castImage } from '../../../shared/mainImage.ts'
+import { sceneLayout, autoLayout, layoutsFor, layoutAdvice, maxPanels, sheetStyle, type Layout } from '../../../shared/storyboardLayout.ts'
 import type { Asset, Data, Episode, Scene } from '../../../shared/types.ts'
 
 export interface Pools {
@@ -49,6 +50,37 @@ const readView = (): View => {
 }
 const sceneThumb = (sc: Scene) =>
   (sc.data.activeStoryboard as string | undefined) ?? ((sc.data.storyboards as VersionRef[] | undefined) ?? []).at(-1)?.path
+
+/** Storyboard grid of a scene: automatic by clip length, or one of the presets the video model follows. */
+function LayoutPicker({ scene, model, written, onPick }: { scene: Scene; model: string; written: number; onPick: (id: string | null) => void }) {
+  if (!model) return null
+  const { layout, auto, note } = sceneLayout(scene, model)
+  const st = sheetStyle(model)
+  const fit = (l: Layout) => (l.fits[0] === l.fits[1] ? `${l.fits[0]} วิ` : `${l.fits[0]}–${l.fits[1]} วิ`)
+  const advice = layoutAdvice(layout, scene.duration)
+  return (
+    <div className="layout-picker">
+      <div className="row-gap wrap">
+        <label className="small" htmlFor={`sb-layout-${scene.id}`}>ตาราง storyboard</label>
+        <Select id={`sb-layout-${scene.id}`} size="small" value={auto ? '' : layout.id} onChange={(e) => onPick(e.target.value || null)}>
+          <Select.Option value="">อัตโนมัติตามความยาว ({autoLayout(scene.duration, model).cols}×{autoLayout(scene.duration, model).rows})</Select.Option>
+          {layoutsFor(model).map((l) => (
+            <Select.Option key={l.id} value={l.id}>{l.cols}×{l.rows} · {l.panels} ช่อง · เหมาะกับ {fit(l)}</Select.Option>
+          ))}
+        </Select>
+        <Text size="small" className="muted">ใช้ {layout.cols}×{layout.rows} = {layout.panels} ช่อง · อ่านซ้ายไปขวา บนลงล่าง · {maxPanels(model) === 15 ? 'Seedance รับได้ไม่เกิน 15 ช่อง' : 'โมเดลนี้แนะนำไม่เกิน 9 ช่อง'}</Text>
+      </div>
+      <Text as="p" size="small" className="muted">
+        สไตล์ storyboard: {st.label}{st.caption ? ' · แอปตัดแถบข้อความออกให้ก่อนส่งเข้าโมเดลวิดีโอ' : ''}
+      </Text>
+      {note && <Text as="p" size="small" className="attention"><AlertIcon size={12} /> {note}</Text>}
+      {advice && <Text as="p" size="small" className="muted">{advice}</Text>}
+      {written > 0 && written !== layout.panels && (
+        <Text as="p" size="small" className="attention"><AlertIcon size={12} /> prompt ด้านล่างมี {written} ช่อง ไม่ตรงกับตาราง {layout.panels} ช่อง — ให้ AI เขียนใหม่ หรือแก้ prompt</Text>
+      )}
+    </div>
+  )
+}
 
 /** Which outfit each character in the scene wears (only characters that have outfits; the rest wear their main one). */
 function SceneOutfits({ scene, cast, onPick }: { scene: Scene; cast: Asset[]; onPick: (map: Record<string, string>) => void }) {
@@ -482,6 +514,7 @@ export function SceneCard({
   const videoPrompt = String(scene.data.videoPrompt ?? '')
   const videoModel = useVideoModel()
   const gemini = videoModel === GEMINI_OMNI
+  const wan = videoModel === WAN_30
   const validation = useMemo(() => (videoPrompt && videoModel ? validateForModel(videoModel, videoPrompt, refs, scene.duration) : null), [videoModel, videoPrompt, refs, scene.duration])
   const location = pools.locations.find((l) => l.id === scene.locationId)
   const landmarks = (location?.data.landmarks as string[] | undefined) ?? []
@@ -670,11 +703,12 @@ export function SceneCard({
               </label>
               {useSb ? (
                 <>
+                  <LayoutPicker scene={scene} model={videoModel} written={panelCount} onPick={(id) => patch({ data: { storyboardLayout: id } })} />
                   <PromptBox
                     label={`Prompt storyboard${panelCount ? ` (${panelCount} ช่อง)` : ''}`}
                     value={String(scene.data.storyboardPrompt ?? '')}
                     rows={6}
-                    placeholder="ภาพลายเส้นหลายช่อง หนึ่งช่องต่อหนึ่งช็อต (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
+                    placeholder="ภาพลายเส้นหลายช่องตามตารางด้านบน หนึ่งช่องต่อหนึ่งจังหวะสำคัญ (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
                     onChange={(v) => patch({ data: { storyboardPrompt: v } })}
                     actions={<PromptHistoryButton sceneId={scene.id} field="storyboardPrompt" label="prompt storyboard" beforeOpen={() => save.flush()} onRestored={restored('storyboardPrompt')} />}
                   />
@@ -692,6 +726,24 @@ export function SceneCard({
                       onChange({ ...scene, data: fresh.data })
                     }}
                   />
+                  {(() => {
+                    const sbs = (scene.data.storyboards as VersionRef[] | undefined) ?? []
+                    const pick = sceneThumb(scene)
+                    const activeSb = (pick && sbs.find((v) => v.path === pick)) || sbs.at(-1)
+                    if (activeSb?.clean)
+                      return (
+                        <Text as="p" size="small" className="muted">
+                          ตัดแถบข้อความเตรียมไว้ส่งให้โมเดลวิดีโอแล้ว · <a href={fileUrl(activeSb.clean)} target="_blank" rel="noreferrer">ดูภาพที่ตัดแล้ว</a>
+                        </Text>
+                      )
+                    if (activeSb?.cleanFailed)
+                      return (
+                        <Text as="p" size="small" className="attention">
+                          <AlertIcon size={12} /> ตัดแถบข้อความใต้ช่องของเวอร์ชันนี้อัตโนมัติไม่สำเร็จ — ตอนสร้างวิดีโอจะส่งภาพต้นฉบับที่มีข้อความ (แนะนำให้สร้างใหม่)
+                        </Text>
+                      )
+                    return null
+                  })()}
                 </>
               ) : (
                 <Text size="small" className="muted">ซีนนี้ไม่ใช้ storyboard — วิดีโอจะใช้แค่ภาพหลักของตัวละคร สถานที่ และพร็อพ</Text>
@@ -714,12 +766,12 @@ export function SceneCard({
             </div>
             <div className="box-body">
               <ContinueFromPrev scene={scene} onChange={onChange} />
-              <RefList refs={refs} />
+              <RefList refs={refs} model={videoModel} />
               <PromptBox
-                label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : 'Seedance 2.5'})`}
+                label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : 'Seedance 2.5'})`}
                 value={videoPrompt}
                 rows={14}
-                placeholder={gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : '【Generation Goal】 … (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)'}
+                placeholder={wan ? 'ภาษาอังกฤษ ตามสูตร Wan: ภาพรวม → ภาพไหนใช้ทำอะไร (Image 1, Image 2 …) → Shot 1 [0-3s] … → บทพูด หรือ No dialogue. → เสียง → สไตล์ → สิ่งที่ไม่ต้องการ (No subtitles …) (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : '【Generation Goal】 … (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)'}
                 onChange={(v) => patch({ data: { videoPrompt: v } })}
                 actions={<PromptHistoryButton sceneId={scene.id} field="videoPrompt" label="prompt วิดีโอ" beforeOpen={() => save.flush()} onRestored={restored('videoPrompt')} />}
               />

@@ -19,6 +19,14 @@
       "sources": []
     },
     {
+      "name": "video_prompt_wan.md",
+      "title": "กฎ prompt วิดีโอ (Wan 3.0)",
+      "usedBy": [
+        "prompt วิดีโอ (เมื่อเลือก Wan 3.0)"
+      ],
+      "sources": []
+    },
+    {
       "name": "video_prompt_examples.md",
       "title": "ตัวอย่าง prompt วิดีโอ",
       "usedBy": [

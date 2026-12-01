@@ -4,9 +4,10 @@ import * as D from './db.ts'
 import { completeJson } from './ai.ts'
 import { knowledgeFor } from './knowledge.ts'
 import { ASSET_META, SERIES_FIELDS } from '../shared/fields.ts'
-import { sceneRefs, validateForModel, GEMINI_OMNI, type RefItem, type ValidationResult } from '../shared/validate.ts'
+import { sceneRefs, validateForModel, promptStyle, refTag, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import { getSettings } from './settings.ts'
 import { locationImageKind, sceneOutfit } from '../shared/mainImage.ts'
+import { sceneLayout, gridLine, panelFormat, sheetStyle } from '../shared/storyboardLayout.ts'
 import type { Asset, Data, Scene, Series } from '../shared/types.ts'
 
 const KNOWLEDGE_BY_KIND = {
@@ -165,16 +166,23 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
   const aspect = String(s.data.aspect ?? '16:9')
   // the video prompt follows the rules of the model chosen in Settings
   const model = getSettings().videoModel
-  const gemini = model === GEMINI_OMNI
-  const modelName = gemini ? 'Gemini Omni Flash 1.2' : 'Seedance 2.5'
-  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : 'video_prompt_rules.md'
+  const style = promptStyle(model)
+  const gemini = style === 'gemini'
+  const wan = style === 'wan'
+  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : 'Seedance 2.5'
+  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : 'video_prompt_rules.md'
+  // how the numbered reference list names image n: "@img3" (Seedance) or "Image 3" (Wan)
+  const tag = (n: number) => refTag(model, n) ?? `Image ${n}`
+  // storyboard grid: picked in the scene, or automatic by clip length within what the video model follows
+  const { layout } = sceneLayout(sc, model)
+  const grid = `${layout.panels} panels, ${layout.cols} columns × ${layout.rows} rows`
 
   const system = [
     `You are a film director and ${modelName} prompt writer for a Thai creator. Reply in JSON.`,
-    `You write two things for ONE scene (= one video clip): a line-art storyboard image prompt and the ${modelName} video prompt.`,
+    `You write two things for ONE scene (= one video clip): a storyboard sheet image prompt and the ${modelName} video prompt.`,
     'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue. If there is no dialogue, the characters do not speak.',
     'Story facts come only from the series, episode and scene text. Do not add characters that are not in the scene.',
-    gemini
+    gemini || wan
       ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile)
       : knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile, 'video_prompt_examples.md'),
   ].join('\n\n')
@@ -185,26 +193,26 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
       const a = r.id ? byId[r.id] : null
       const worn = a && r.kind === 'character' ? sceneOutfit(sc, a) : null // the outfit sheet shows these clothes
       const look = a ? [a.data.hair, worn ? `${worn.name}: ${worn.description ?? ''}` : a.data.outfit, a.data.description].filter((v) => typeof v === 'string' && v).join('; ') : ''
-      if (r.kind === 'storyboard') return `Image ${r.n} (in send order): the line-art storyboard sheet you are designing now`
+      if (r.kind === 'storyboard') return `Image ${r.n} (in send order): the pencil-sketch storyboard sheet you are designing now`
       if (r.kind === 'prevframe') return `Image ${r.n} (in send order): the LAST FRAME of the previous scene "${r.name}" — this clip starts right where that one ended`
       if (r.kind === 'landmark') return `Image ${r.n} (in send order): picture of the landmark "${r.name}" — one spot inside the location ${loc?.name ?? ''}`
       if (r.kind === 'location')
         return `Image ${r.n} (in send order): ${locKind === 'photo' ? 'location PHOTO' : 'location SHEET (isometric cutaway layout)'} of ${r.name}${look ? ` — shows: ${look}` : ''}`
       return `Image ${r.n} (in send order): ${r.kind} main image of ${r.name}${look ? ` — shows: ${look}` : ''}`
     }
-    if (r.kind === 'storyboard') return `@img${r.n} = the line-art storyboard sheet you are designing now (one panel per shot)`
-    if (r.kind === 'prevframe') return `@img${r.n} = the LAST FRAME of the previous scene "${r.name}" — start this clip continuing from it (same positions, facing, outfits and light)`
+    if (r.kind === 'storyboard') return `${tag(r.n)} = the ${wan ? 'soft pencil' : 'line-art'} storyboard sheet you are designing now (${grid}, read left to right, top to bottom; one panel per key moment)`
+    if (r.kind === 'prevframe') return `${tag(r.n)} = the LAST FRAME of the previous scene "${r.name}" — start this clip continuing from it (same positions, facing, outfits and light)`
     if (r.kind === 'character')
-      return `@img${r.n} = character sheet of ${r.name}` +
+      return `${tag(r.n)} = character sheet of ${r.name}` +
         (!r.outfit ? '' : r.outfitByText
           ? ` (main-outfit picture: use it only for the face, hair and body; in this scene they wear the outfit "${r.outfit}": ${r.outfitByText} — describe these clothes in the prompt)`
           : ` in the outfit "${r.outfit}" (this sheet shows the clothes worn in this scene)`)
-    if (r.kind === 'landmark') return `@img${r.n} = picture of the landmark "${r.name}" (one spot inside ${loc?.name ?? 'the location'} — the exact look of that spot; use it when the action is there)`
+    if (r.kind === 'landmark') return `${tag(r.n)} = picture of the landmark "${r.name}" (one spot inside ${loc?.name ?? 'the location'} — the exact look of that spot; use it when the action is there)`
     if (r.kind === 'location')
       return locKind === 'photo'
-        ? `@img${r.n} = location PHOTO of ${r.name} (a normal picture of the real place — use its look, light and layout; it may be the background)`
-        : `@img${r.n} = location sheet of ${r.name} (isometric cutaway — layout reference only, not a background)`
-    return `@img${r.n} = prop sheet of ${r.name}`
+        ? `${tag(r.n)} = location PHOTO of ${r.name} (a normal picture of the real place — use its look, light and layout; it may be the background)`
+        : `${tag(r.n)} = location sheet of ${r.name} (isometric cutaway — layout reference only, not a background)`
+    return `${tag(r.n)} = prop sheet of ${r.name}`
   })
 
   const user = [
@@ -237,22 +245,28 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     '## Props', sc.propIds.map((id) => (byId[id] ? assetBrief(byId[id]) : '')).join('\n\n') || '(none)',
     gemini
       ? '## Images attached to the video (name each one in plain words in the prompt — never write @img or a number)'
-      : '## Attached references for the video (fixed numbering — use exactly these, no others)',
+      : wan
+        ? '## Images attached to the video, in send order (cite each as "Image N" exactly as numbered here — never @img)'
+        : '## Attached references for the video (fixed numbering — use exactly these, no others)',
     refLines.join('\n'),
     takeLessons(sc),
     userNote ? `## User's extra request\n${userNote}` : '',
     '## Task',
     gemini
       ? `1. Decide the shots: either one continuous shot, or up to 4 shots with whole-second timecodes covering 0-${sc.duration}s.`
-      : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
+      : wan
+        ? `1. Decide the shots: "Generate single shot." or shots of 2-5 s each with whole-second ranges covering 0-${sc.duration}s.`
+        : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
     sc.data.useStoryboard === false
       ? '2. This scene uses NO storyboard image (single continuous shot is fine). Return "storyboardPrompt": "" and do not mention a storyboard in the video prompt.'
-      : `2. "storyboardPrompt": English prompt for ONE line-art storyboard sheet with exactly one panel per shot, panels ${aspect}, following storyboard.md (no text/numbers in the image).`,
-    gemini
+      : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — one key moment each, spread evenly over the ${sc.duration} seconds.${sheetStyle(model).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.`,
+    wan
+      ? `3. "videoPrompt": the Wan 3.0 prompt following video_prompt_wan.md exactly (overall description; what each "Image N" is for; "Shot N [a-bs]" lines ending at ${sc.duration}s or "Generate single shot."; dialogue lines or "No dialogue."; sound; style and mood from the series Visual Style; negative list ending with no subtitles).`
+      : gemini
       ? `3. "videoPrompt": the Gemini Omni prompt following video_prompt_gemini_omni.md exactly (plain prose: one reference sentence per attached image, then subject, action, setting, camera, lighting, audio, exclusions; timecode lines [a-bs] ending at ${sc.duration}s if there are several shots). The look must follow the series Visual Style, written in words without brand names.`
       : `3. "videoPrompt": the Seedance prompt following video_prompt_rules.md exactly (headings each on their own line, one asset per line, one time range per line, Event Script ends at ${sc.duration}s). Visual Style must use the series Visual Style line when given.`,
     '4. "notes": one short Thai sentence.',
-    'Return: {"panels": <number of shots>, "storyboardPrompt": "...", "videoPrompt": "...", "notes": "..."}',
+    `Return: {"panels": ${sc.data.useStoryboard === false ? 0 : layout.panels}, "storyboardPrompt": "...", "videoPrompt": "...", "notes": "..."}`,
   ]
     .filter(Boolean)
     .join('\n\n')

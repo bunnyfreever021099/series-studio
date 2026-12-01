@@ -164,7 +164,18 @@ export interface Generation {
   createdAt: string
   finishedAt: string | null
 }
-export interface VersionRef { path: string; name: string; addedAt: string; genId?: string; model?: string; cost?: number | null; mock?: boolean }
+export interface VersionRef {
+  path: string
+  name: string
+  addedAt: string
+  genId?: string
+  model?: string
+  cost?: number | null
+  mock?: boolean
+  captions?: 'camera' | 'story' | null
+  clean?: string
+  cleanFailed?: boolean
+}
 
 /** 'landmark' = one spot of a location; its id is landmarkTarget(assetId, name). 'outfit' = one costume of a
  *  character; its id is outfitTarget(assetId, outfitId) */
@@ -202,12 +213,13 @@ export interface VideoPlan {
   duration: number
   audio: boolean
   prompt: string
-  refs: (RefItem & { path: string | null })[]
+  refs: (RefItem & { path: string | null; note?: string })[]
   validation: ValidationResult
   estimate: { usd: number; basis: string }
   mock: boolean
   hasKey: boolean
   problems: string[]
+  warnings?: string[]
   running: string | null
 }
 export interface TakeReviewResult {
@@ -438,4 +450,27 @@ export const api12 = {
     return req<Asset>('POST', `/api/assets/${assetId}/outfits/${outfitId}/images`, fd)
   },
   setSceneOutfit: (sceneId: string, characterId: string, outfitId: string | null) => req<Scene>('PUT', `/api/scenes/${sceneId}/outfit`, { characterId, outfitId }),
+}
+
+// ---------- backup / move a series as one .zip
+export const api13 = {
+  backupInfo: (sid: string) => req<{ files: number; bytes: number; exportsBytes: number }>('GET', `/api/series/${sid}/backup/info`),
+  backupUrl: (sid: string, withExports: boolean) => `/api/series/${sid}/backup${withExports ? '?exports=1' : ''}`,
+  /** upload a backup zip; onProgress gets 0..1 while sending */
+  importSeries(file: File, onProgress: (f: number) => void) {
+    return new Promise<{ id: string; title: string; files: number }>((resolve, reject) => {
+      const x = new XMLHttpRequest()
+      x.open('POST', '/api/series/import')
+      x.setRequestHeader('Content-Type', 'application/zip')
+      x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total)
+      x.onload = () => {
+        let d: { error?: string; id?: string; title?: string; files?: number } = {}
+        try { d = JSON.parse(x.responseText) } catch { /* not JSON */ }
+        if (x.status >= 200 && x.status < 300 && d.id) resolve(d as { id: string; title: string; files: number })
+        else reject(new Error(d.error ?? `HTTP ${x.status}`))
+      }
+      x.onerror = () => reject(new Error('อัปโหลดไม่สำเร็จ — server ไม่ตอบ'))
+      x.send(file)
+    })
+  },
 }

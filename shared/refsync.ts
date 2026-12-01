@@ -15,16 +15,18 @@ export const snapshot = (refs: RefItem[]): RefSnap[] => refs.map((r) => ({ key: 
 
 export const sameRefs = (a: RefSnap[], b: RefSnap[]) => a.length === b.length && a.every((x, i) => x.key === b[i].key && x.n === b[i].n)
 
-/** Role line for an image added after the prompt was written (Seedance style, one line per image). */
-function roleLine(r: RefItem): string {
-  const t = `@img${r.n}`
+/** Role line for an image added after the prompt was written (one line per image: "@img3 is …" / "Image 3 is …"). */
+function roleLine(r: RefItem, wan = false): string {
+  const t = wan ? `Image ${r.n}` : `@img${r.n}`
   switch (r.kind) {
     case 'prevframe':
       return `${t} is the last frame of the previous scene "${r.name}": this clip starts exactly from that moment — same positions, facing, outfits and light. It is not a separate shot.`
     case 'landmark':
       return `${t} is a picture of one spot of the location, "${r.name}": use it for exactly how that spot looks whenever the action is there.`
     case 'storyboard':
-      return `${t} is the black-and-white line-art storyboard sheet: use it only for shot order and approximate composition; do not adopt its line-art style, borders or panel layout.`
+      return wan
+        ? `${t} is the soft pencil storyboard sheet: use ${t} only as shot guidance; do not generate video from it as a single image, and do not adopt its pencil-sketch style, borders or panel layout.`
+        : `${t} is the black-and-white line-art storyboard sheet: use it only for shot order and approximate composition; do not adopt its line-art style, borders or panel layout.`
     case 'character':
       return r.outfitByText
         ? `${t} is ${r.name}'s character sheet: use it only for her/his face, hair and body; in this clip they wear the outfit "${r.outfit}" (${r.outfitByText}), not the clothes in the sheet; the sheet background never appears.`
@@ -44,7 +46,14 @@ function geminiLine(r: RefItem): string | null {
 const inWords = (s: RefSnap) =>
   s.kind === 'prevframe' ? `the previous scene's last frame` : s.kind === 'storyboard' ? 'the storyboard' : s.kind === 'landmark' ? `the spot "${s.name}"` : s.name
 
-export function syncPrompt(prompt: string, old: RefSnap[], now: RefItem[], gemini: boolean): string {
+/** style: 'seedance' = @imgN tags, 'wan' = "Image N" citations, 'gemini' = images named in words. */
+export function syncPrompt(prompt: string, old: RefSnap[], now: RefItem[], style: 'seedance' | 'wan' | 'gemini'): string {
+  const gemini = style === 'gemini'
+  const wan = style === 'wan'
+  const TAG = wan ? /\bImage (\d+)\b/g : /@img(\d+)\b/gi
+  const AT_START = wan ? /^Image (\d+)\b/ : /^@img(\d+)\b/i
+  const BRACKET = wan ? /\s*\(Image (\d+)\)/g : /\s*\(@img(\d+)\)/gi
+  const tagOf = (n: number) => (wan ? `Image ${n}` : `@img${n}`)
   const nowKeys = new Map(now.map((r) => [refKey(r), r]))
   const oldKeys = new Set(old.map((o) => o.key))
   const added = now.filter((r) => !oldKeys.has(refKey(r)))
@@ -65,28 +74,30 @@ export function syncPrompt(prompt: string, old: RefSnap[], now: RefItem[], gemin
   const removedN = new Set(removed.map((o) => o.n))
   // 1) drop the role lines of removed images (a line that starts with their tag)
   let lines = prompt.split('\n').filter((l) => {
-    const m = l.trim().match(/^@img(\d+)\b/i)
+    const m = l.trim().match(AT_START)
     return !(m && removedN.has(Number(m[1])))
   })
   // 2) renumber every tag in one pass (no collisions); a removed image is named in words, and a bracketed tag
   //    after a name ("Lea (@img2)") simply goes
   lines = lines.map((l) =>
-    l.replace(/\s*\(@img(\d+)\)/gi, (m, d: string) => (removedN.has(Number(d)) ? '' : m)).replace(/@img(\d+)\b/gi, (tag, d: string) => {
+    l.replace(BRACKET, (m, d: string) => (removedN.has(Number(d)) ? '' : m)).replace(TAG, (tag, d: string) => {
       const o = byOldN.get(Number(d))
       if (!o) return tag
       const r = nowKeys.get(o.key)
-      return r ? `@img${r.n}` : inWords(o)
+      return r ? tagOf(r.n) : inWords(o)
     }),
   )
   // 3) add role lines for new images, in number order inside 【Reference Asset Roles】 (or after the last role line)
   for (const r of added.sort((a, b) => a.n - b.n)) {
-    const roleIdx = lines.map((l, i) => ({ l: l.trim(), i })).filter((x) => /^@img\d+\b/i.test(x.l))
-    const after = roleIdx.filter((x) => Number(x.l.match(/^@img(\d+)/i)![1]) < r.n).at(-1)
-    const before = roleIdx.find((x) => Number(x.l.match(/^@img(\d+)/i)![1]) > r.n)
+    const roleIdx = lines.map((l, i) => ({ l: l.trim(), i })).filter((x) => AT_START.test(x.l))
+    const after = roleIdx.filter((x) => Number(x.l.match(AT_START)![1]) < r.n).at(-1)
+    const before = roleIdx.find((x) => Number(x.l.match(AT_START)![1]) > r.n)
     const head = lines.findIndex((l) => l.trim() === '【Reference Asset Roles】')
-    const at = after ? after.i + 1 : before ? before.i : head >= 0 ? head + 1 : -1
-    if (at >= 0) lines.splice(at, 0, roleLine(r))
-    else lines.push('', roleLine(r))
+    // Wan prose has no role block: after the first paragraph (the overall description)
+    const firstBreak = wan ? Math.max(1, lines.findIndex((l) => !l.trim())) : -1
+    const at = after ? after.i + 1 : before ? before.i : head >= 0 ? head + 1 : wan ? firstBreak : -1
+    if (at >= 0) lines.splice(at, 0, roleLine(r, wan))
+    else lines.push('', roleLine(r, wan))
   }
   return lines.join('\n')
 }
