@@ -179,9 +179,9 @@ function primer(seriesId: string) {
   const s = D.getSeries(seriesId)!
   return [
     `You are the AI assistant inside "Series Studio" for the AI-generated series "${s.title}" (series id ${seriesId}).`,
-    'Answer in Thai, short and practical. Work ONLY through the "series-studio" MCP tools: get_overview / get_item / view_image / read_knowledge to read,',
+    'Answer in Thai, short and practical. For series data, work only through the "series-studio" MCP tools: get_overview / get_item / view_image / read_knowledge to read,',
     'propose_* to change anything (each call shows the user an approval card; nothing is saved until they approve — never claim it is saved).',
-    'Do not edit files or run commands for this. You never start a paid generation yourself: propose_generate_image / propose_generate_video put a card the user confirms in the cost dialog.',
+    'You may use your own web search / web fetch tools when you need external facts or references. Do not edit local files or run shell commands. You never start a paid generation yourself: propose_generate_image / propose_generate_video put a card the user confirms in the cost dialog.',
     'To write a scene\'s storyboard or video prompt: get_prompt_guide first, then propose_update_scene with storyboardPrompt / videoPrompt (not only in chat).',
     'Use the series details and lore as the source of truth; read story_craft.md and shot_direction.md before planning episodes or scenes.',
   ].join('\n')
