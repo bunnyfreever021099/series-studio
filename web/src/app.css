@@ -1258,3 +1258,20 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .ph-text ins { text-decoration: none; background: var(--bgColor-success-muted); color: var(--fgColor-success); border-radius: 2px; }
 .ph-text del { background: var(--bgColor-danger-muted); color: var(--fgColor-danger); border-radius: 2px; }
 @media (max-width: 767px) { .ph-layout { grid-template-columns: 1fr; } .ph-list { max-height: 30vh; } }
+
+/* ---------- "finished" toasts (bottom right, every page) */
+.toasts { position: fixed; right: var(--base-size-16); bottom: var(--base-size-16); z-index: 200; display: flex; flex-direction: column; gap: var(--base-size-8); width: min(360px, calc(100vw - 32px)); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: flex-start; gap: var(--base-size-8); padding: var(--base-size-8) var(--base-size-8) var(--base-size-8) var(--base-size-12); background: var(--overlay-bgColor, var(--bgColor-default)); border: 1px solid var(--borderColor-default); box-shadow: var(--shadow-floating-small, 0 8px 24px rgba(0,0,0,.4)); border-radius: var(--borderRadius-medium); animation: toast-in 180ms ease-out; }
+.toast.done .toast-icon { color: var(--fgColor-success); }
+.toast.error .toast-icon { color: var(--fgColor-danger); }
+.toast-icon { padding-top: 2px; }
+.toast-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.toast-body > * { overflow: hidden; text-overflow: ellipsis; }
+.toast-err { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* ---------- chat model picker */
+.chat-model-btn { max-width: 150px; min-width: 0; flex-shrink: 1; padding-inline: 6px !important; color: var(--fgColor-muted) !important; }
+.chat-model-btn [data-component="text"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-model-note { margin: 0; padding: 0 var(--base-size-12) var(--base-size-8); }

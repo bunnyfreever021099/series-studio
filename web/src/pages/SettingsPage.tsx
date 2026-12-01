@@ -7,6 +7,7 @@ import TopBar from '../components/TopBar.tsx'
 import KnowledgePanel from '../components/KnowledgePanel.tsx'
 import { api2, api5, type AgentInfo, type Catalog, type LoginStatus, type SettingsResponse } from '../api.ts'
 import { PromptBox } from '../components/suggest.tsx'
+import { readNotifyPref, writeNotifyPref, systemPermission, showSystemNotification, type NotifyPref } from '../components/Notifications.tsx'
 
 type Tab = 'models' | 'chat' | 'knowledge'
 
@@ -222,6 +223,8 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
           <ToggleSwitch aria-labelledby="review-label" size="small" checked={s.autoReview} onClick={() => void set({ autoReview: !s.autoReview })} />
         </div>
       </section>
+
+      <NotifySettings />
 
       <section className="box">
         <div className="box-header">โหมดทดสอบ</div>
@@ -507,6 +510,66 @@ function McpBox({ url, appDir }: { url: string; appDir: string }) {
         <PromptBox label="OpenCode (opencode.json)" value={JSON.stringify({ mcp: { 'series-studio': { type: 'remote', url } } }, null, 2)} rows={5} onChange={noop} />
         <PromptBox label="agent ที่รับแค่คำสั่ง (stdio)" value={stdio} rows={1} onChange={noop} />
         <Text as="p" size="small" className="muted box-note">เพิ่ม <code>?series=&lt;id ของเรื่อง&gt;</code> ท้าย URL (หรือ <code>-- --series &lt;id&gt;</code> ท้ายคำสั่ง stdio) เพื่อจำกัดให้ agent เห็นแค่เรื่องเดียว</Text>
+      </div>
+    </section>
+  )
+}
+
+/** Per-browser: toast in the app, and the OS notification while the app is in the background. */
+function NotifySettings() {
+  const [pref, setPref] = useState(readNotifyPref)
+  const [perm, setPerm] = useState(systemPermission)
+  const [tried, setTried] = useState(false)
+  const set = (p: NotifyPref) => { setPref(p); writeNotifyPref(p) }
+  const ask = async () => {
+    if (!('Notification' in window)) return
+    setPerm(await Notification.requestPermission())
+    setTried(true)
+  }
+  const test = () =>
+    showSystemNotification(
+      { type: 'generation', id: `test-${Date.now()}`, status: 'done', media: 'video', what: 'วิดีโอ', title: 'นี่คือการแจ้งเตือนตัวอย่าง', series: 'Series Studio', url: '/settings', mock: true, error: null, at: new Date().toISOString() },
+      () => undefined,
+    )
+  return (
+    <section className="box" id="notify">
+      <div className="box-header">แจ้งเตือนเมื่อสร้างเสร็จ</div>
+      <div className="box-body dialog-stack">
+        <div className="row-between">
+          <div>
+            <Text as="div" weight="semibold" id="toast-label">แสดงกล่องแจ้งในแอป</Text>
+            <Text as="div" size="small" className="muted">มุมขวาล่าง เมื่อภาพหรือวิดีโอของทุกเรื่องสร้างเสร็จหรือไม่สำเร็จ มีลิงก์ไปที่ซีนหรือตัวละครนั้น</Text>
+          </div>
+          <ToggleSwitch aria-labelledby="toast-label" size="small" checked={pref.toast} onClick={() => set({ ...pref, toast: !pref.toast })} />
+        </div>
+        <div className="row-between">
+          <div>
+            <Text as="div" weight="semibold" id="system-label">แจ้งเตือนของเบราว์เซอร์ตอนไม่ได้ดูแอป</Text>
+            <Text as="div" size="small" className="muted">
+              เมื่อสลับไปแท็บหรือโปรแกรมอื่น จะเด้งแจ้งเตือนของระบบ และชื่อแท็บขึ้นจำนวนงานที่เสร็จ เช่น "(2) Series Studio" · กดแจ้งเตือนเพื่อกลับมาที่ซีนนั้น
+            </Text>
+          </div>
+          <ToggleSwitch aria-labelledby="system-label" size="small" checked={pref.system} onClick={() => set({ ...pref, system: !pref.system })} />
+        </div>
+        {pref.system && (
+          perm === 'unsupported' ? (
+            <Flash variant="warning">เบราว์เซอร์นี้ไม่รองรับการแจ้งเตือน — ยังมีกล่องแจ้งในแอปและตัวเลขบนชื่อแท็บ</Flash>
+          ) : perm === 'granted' ? (
+            <div className="row-gap">
+              <Text size="small" className="success">เบราว์เซอร์อนุญาตแล้ว</Text>
+              <Button size="small" onClick={test}>ลองแจ้งเตือน</Button>
+            </div>
+          ) : perm === 'denied' ? (
+            <Flash variant="warning">
+              เบราว์เซอร์ปิดการแจ้งเตือนของเว็บนี้ไว้ — เปิดได้ที่ไอคอนข้างช่องที่อยู่เว็บ (การตั้งค่าเว็บไซต์ → การแจ้งเตือน → อนุญาต) แล้วโหลดหน้าใหม่
+            </Flash>
+          ) : (
+            <div className="row-gap">
+              <Button size="small" variant="primary" onClick={() => void ask()}>อนุญาตการแจ้งเตือน</Button>
+              <Text size="small" className="muted">{tried ? 'ยังไม่ได้อนุญาต — กดอีกครั้งได้' : 'เบราว์เซอร์จะถามครั้งเดียว'}</Text>
+            </div>
+          )
+        )}
       </div>
     </section>
   )

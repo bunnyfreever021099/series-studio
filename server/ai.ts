@@ -132,6 +132,33 @@ function currentModel(): Model<Api> {
   return m
 }
 
+// ---------- thinking level of the chat (picked in the chat box; prompt suggestions and checks stay on 'low')
+const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+type Level = (typeof LEVELS)[number]
+/** Levels the current chat model really supports: a level mapped to null is unsupported, and levels that map to the
+ *  same provider value are shown once (the one named like the value). */
+export function chatThinkingLevels(): { id: Level; name: string }[] {
+  let m: Model<Api>
+  try { m = currentModel() } catch { return [] }
+  if (!m.reasoning) return []
+  const map = (m.thinkingLevelMap ?? {}) as Partial<Record<Level, string | null>>
+  const value = (l: Level) => (l in map ? map[l] : l === 'off' || l === 'minimal' ? null : l)
+  const byValue = new Map<string, Level>()
+  for (const l of LEVELS) {
+    const v = value(l)
+    if (v == null) continue
+    if (!byValue.has(v) || l === v) byValue.set(v, l)
+  }
+  const keep = new Set(byValue.values())
+  return LEVELS.filter((l) => keep.has(l)).map((l) => ({ id: l, name: l }))
+}
+function chatReasoning() {
+  const want = getSettings().chatThinking as Level
+  const ok = chatThinkingLevels().map((l) => l.id)
+  const lvl: Level | undefined = ok.includes(want) ? want : ok.includes('low') ? 'low' : ok.find((l) => l !== 'off')
+  return lvl === 'off' ? undefined : lvl
+}
+
 /** One-shot completion: returns the assistant's text. */
 export async function complete(systemPrompt: string, user: string, signal?: AbortSignal): Promise<string> {
   const s = getSettings()
@@ -191,5 +218,5 @@ export async function streamChat(context: Context, signal?: AbortSignal) {
   const s = getSettings()
   const signedIn = (await credentialStore.read(s.chatProvider))?.type === 'oauth'
   if (!signedIn) throw new Error('ยังไม่ได้เข้าสู่ระบบ ChatGPT')
-  return models.streamSimple(currentModel(), context, { signal, reasoning: 'low' })
+  return models.streamSimple(currentModel(), context, { signal, reasoning: chatReasoning() })
 }

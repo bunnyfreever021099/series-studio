@@ -400,3 +400,25 @@ export const api10 = {
   promptHistory: (sceneId: string, field: PromptField) => req<PromptHistory>('GET', `/api/scenes/${sceneId}/prompt-history?field=${field}`),
   restorePrompt: (sceneId: string, field: PromptField, n: number) => req<Scene>('POST', `/api/scenes/${sceneId}/prompt-history/restore`, { field, n }),
 }
+
+// ---------- model picker in the chat box (built-in ChatGPT model, or the ACP agent's own models)
+export interface ChatModels {
+  agentId: string
+  label: string
+  /** ACP: the agent is open for this series (built-in: always true) */
+  running: boolean
+  /** false = list not known yet; start the agent to read it */
+  known: boolean
+  /** the agent offers a model choice at all */
+  offers: boolean
+  current: string | null
+  options: { id: string; name: string; description?: string }[]
+  /** thought / reasoning level, when the model or agent offers one */
+  thought: { current: string; options: { id: string; name: string; description?: string }[] } | null
+}
+export const api11 = {
+  chatModels: (sid: string) => req<ChatModels>('GET', `/api/series/${sid}/chat/models`),
+  setChatModel: (sid: string, model: string) => req<ChatModels>('POST', `/api/series/${sid}/chat/model`, { model }),
+  setChatThought: (sid: string, thought: string) => req<ChatModels>('POST', `/api/series/${sid}/chat/model`, { thought }),
+  startAgent: (sid: string) => req<ChatModels>('POST', `/api/series/${sid}/chat/agent/start`),
+}

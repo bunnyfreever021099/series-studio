@@ -23,7 +23,8 @@ import * as REV from './review.ts'
 import * as CONT from './continuity.ts'
 import * as BUD from './budget.ts'
 import './refsync.ts' // keeps video prompt @img numbers in step with the attached images
-import * as HIST from './history.ts' // prompt versions (after refsync: its renumbering is recorded too)
+import * as HIST from './history.ts'
+import * as NOTE from './notify.ts' // prompt versions (after refsync: its renumbering is recorded too)
 import type { LandmarkView } from '../shared/mainImage.ts'
 import * as VID from './videos.ts'
 import * as AG from './agent.ts'
@@ -488,6 +489,51 @@ app.delete('/api/series/:sid/chat', (c) => {
   ACP.stopAgent(c.req.param('sid')) // a cleared chat also starts the outside agent afresh
   return c.json({ ok: true })
 })
+// ---- model + thought level picker in the chat box: the built-in assistant (ChatGPT, global settings) or the ACP agent's own lists
+async function chatModels(sid: string) {
+  const st = getSettings()
+  if (st.chatAgent === 'builtin') {
+    const list = await AI.listChatModels(st.chatProvider)
+    const levels = AI.chatThinkingLevels()
+    return {
+      agentId: 'builtin', label: 'AI ในแอป', running: true, known: true, offers: list.length > 0, current: st.chatModel || null,
+      options: list.map((m) => ({ id: m.id, name: m.name })),
+      thought: levels.length ? { current: levels.some((l) => l.id === st.chatThinking) ? st.chatThinking : 'low', options: levels } : null,
+    }
+  }
+  return ACP.agentModels(sid)
+}
+app.get('/api/series/:sid/chat/models', async (c) => {
+  try { return c.json(await chatModels(c.req.param('sid'))) } catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
+// body: { model } or { thought }
+app.post('/api/series/:sid/chat/model', async (c) => {
+  const sid = c.req.param('sid')
+  const { model, thought } = await c.req.json<{ model?: string; thought?: string }>()
+  try {
+    if (getSettings().chatAgent === 'builtin') {
+      if (model !== undefined) {
+        const list = await AI.listChatModels(getSettings().chatProvider)
+        if (!list.some((m) => m.id === model)) throw new Error(`ไม่มีโมเดล ${model}`)
+        updateSettings({ chatModel: model })
+      }
+      if (thought !== undefined) {
+        if (!AI.chatThinkingLevels().some((l) => l.id === thought)) throw new Error(`โมเดลนี้ไม่มีระดับการคิด ${thought}`)
+        updateSettings({ chatThinking: thought })
+      }
+      return c.json(await chatModels(sid))
+    }
+    if (model !== undefined) await ACP.chooseAgentOption(sid, 'model', String(model))
+    if (thought !== undefined) await ACP.chooseAgentOption(sid, 'thought', String(thought))
+    return c.json(await chatModels(sid))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+// open the ACP agent without a message, to read its model list
+app.post('/api/series/:sid/chat/agent/start', async (c) => {
+  try { return c.json(await ACP.warmAgent(c.req.param('sid'))) } catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
 app.post('/api/series/:sid/chat/stop', (c) => {
   AG.stopChat(c.req.param('sid'))
   void ACP.cancelAcp(c.req.param('sid'))
@@ -695,6 +741,18 @@ app.get('/api/series/:sid/events', (c) => {
     AG.seriesEvents.off(sid, h)
   })
 })
+
+// every open tab of the app: "image/video finished" events for notifications (server/notify.ts)
+app.get('/api/events', (c) =>
+  streamSSE(c, async (sse) => {
+    const h = (e: unknown) => void sse.writeSSE({ data: JSON.stringify(e) })
+    NOTE.appEvents.on('event', h)
+    const ping = setInterval(() => void sse.writeSSE({ event: 'ping', data: '' }), 25_000)
+    await new Promise<void>((resolve) => sse.onAbort(() => resolve()))
+    clearInterval(ping)
+    NOTE.appEvents.off('event', h)
+  }),
+)
 
 // ---------- MCP (for outside agents; see server/mcp.ts) ----------
 app.all('/mcp', (c) => handleMcp(c.req.raw))

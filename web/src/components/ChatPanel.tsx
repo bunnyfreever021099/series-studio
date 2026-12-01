@@ -8,6 +8,7 @@ import { splitSkills, withSkills } from '../../../shared/skills.ts'
 import { ConfirmDelete } from './dialogs.tsx'
 import { GenerateVideoDialog } from './video.tsx'
 import { Markdown } from './Markdown.tsx'
+import { ChatModelPicker } from './ChatModelPicker.tsx'
 import { ASSET_META, SERIES_FIELDS, EPISODE_FIELDS } from '../../../shared/fields.ts'
 
 const FIELD_LABEL: Record<string, string> = Object.fromEntries(
@@ -145,7 +146,7 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
         const id = s.chatAgent
         if (id === 'builtin') {
           const prov = st.chatProviders.find((p) => p.id === s.chatProvider)?.label ?? s.chatProvider
-          setWho({ name: 'AI ในแอป', detail: `${prov} · ${s.chatModel}` })
+          setWho({ name: 'AI ในแอป', detail: prov })
         } else {
           const name = id === 'custom' ? s.chatAgentCommand.split(/\s+/)[0] || 'agent ของคุณ' : (ag.find((a) => a.id === id)?.label ?? id)
           setWho({ name, detail: 'agent ภายนอก ผ่าน ACP' })
@@ -475,6 +476,7 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
             }}
           />
           <span className="spacer" />
+          <ChatModelPicker seriesId={seriesId} disabled={busy} refreshKey={`${busy}${pathname}`} onError={setError} />
           {busy ? (
             <Button size="small" leadingVisual={SquareFillIcon} onClick={() => void api5.stop(seriesId)}>หยุด</Button>
           ) : (

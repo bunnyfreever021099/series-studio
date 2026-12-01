@@ -24,6 +24,9 @@ export interface Settings {
   chatAgent: string // 'builtin' (ChatGPT via OAuth) or an ACP agent id from server/acp.ts, or 'custom'
   chatAgentCommand: string // command line for chatAgent = 'custom'
   autoReview: boolean // check every new video take against its storyboard with the chat model (uses ChatGPT quota)
+  chatAgentModels: Record<string, string> // model chosen in the chat box per ACP agent id (applied when its session opens)
+  chatAgentThought: Record<string, string> // thought level chosen in the chat box per ACP agent id
+  chatThinking: string // built-in assistant chat: pi thinking level (off|minimal|low|medium|high|xhigh|max)
 }
 
 const DEFAULTS: Settings = {
@@ -40,6 +43,9 @@ const DEFAULTS: Settings = {
   chatAgent: 'builtin',
   chatAgentCommand: '',
   autoReview: false,
+  chatAgentModels: {},
+  chatAgentThought: {},
+  chatThinking: 'low',
 }
 
 db.exec(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
@@ -64,6 +70,8 @@ export function updateSettings(patch: Partial<Settings>): Settings {
     if (k === 'imageResolution' && !['1K', '1.5K', '2K'].includes(String(v))) throw new Error('ความละเอียดภาพไม่ถูกต้อง')
     if (k === 'chatProvider' && v !== 'openai' && v !== 'openai-codex') throw new Error('ผู้ให้บริการแชตไม่รองรับ')
     if (k === 'chatAgent' && !/^[a-z-]{2,20}$/.test(String(v))) throw new Error('agent ไม่ถูกต้อง')
+    if ((k === 'chatAgentModels' || k === 'chatAgentThought') && (typeof v !== 'object' || v === null || Object.values(v).some((x) => typeof x !== 'string' || x.length > 200))) throw new Error('โมเดลของ agent ไม่ถูกต้อง')
+    if (k === 'chatThinking' && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(v))) throw new Error('ระดับการคิดไม่ถูกต้อง')
     st.run(k, JSON.stringify(v))
   }
   return getSettings()

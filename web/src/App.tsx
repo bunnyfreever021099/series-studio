@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { Spinner } from '@primer/react'
 import Home from './pages/Home.tsx'
 import SeriesLayout from './pages/SeriesLayout.tsx'
+import { NotificationsHost } from './components/Notifications.tsx'
 
 // Pages load on first visit; the shell (home, series layout, chat) stays in the main bundle.
 const DetailsPage = lazy(() => import('./pages/DetailsPage.tsx'))
@@ -16,6 +17,8 @@ const page = (el: React.ReactNode) => <Suspense fallback={<Spinner />}>{el}</Sus
 
 export default function App() {
   return (
+    <>
+    <NotificationsHost />
     <Routes>
       <Route path="/" element={<Home />} />
       <Route path="/settings" element={page(<SettingsPage />)} />
@@ -29,5 +32,6 @@ export default function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </>
   )
 }

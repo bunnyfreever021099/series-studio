@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import * as acp from '@agentclientprotocol/sdk'
 import * as D from './db.ts'
 import * as AG from './agent.ts'
-import { getSettings } from './settings.ts'
+import { getSettings, updateSettings } from './settings.ts'
 
 export interface AgentDef {
   id: string
@@ -87,6 +87,112 @@ interface Running {
   session: acp.ActiveSession
   stderr: string[]
   primed: boolean
+  /** the agent's model / thought level choices, if it offers them (read from session/new, kept up to date) */
+  config: AgentConfig
+}
+
+// ---------------------------------------------------------------- model + thought level choice
+// ACP agents offer these as session config options with category "model" / "thought_level"
+// (session/set_config_option). Older adapters use the unstable `models` field + session/set_model for the model.
+export interface Choice { id: string; name: string; description?: string }
+export interface AgentSelect { via: 'config' | 'legacy'; configId: string; current: string; options: Choice[] }
+export type AgentPick = 'model' | 'thought'
+interface AgentConfig { model: AgentSelect | null; thought: AgentSelect | null }
+/** last lists seen per agent id, so the chat box can show them before the agent is started again */
+const known = new Map<string, AgentConfig>()
+
+type ConfigOption = { id: string; name: string; category?: string | null; type: string; currentValue?: unknown; options?: unknown }
+function selectFrom(configOptions: ConfigOption[] | null | undefined, category: string): AgentSelect | null {
+  const opt = (configOptions ?? []).find((o) => o.type === 'select' && (o.category === category || (category === 'model' && o.id === 'model')))
+  if (!opt) return null
+  const flat: Choice[] = []
+  for (const o of (opt.options as { value?: string; name: string; description?: string | null; options?: { value: string; name: string; description?: string | null }[] }[] | undefined) ?? []) {
+    if (o.options) for (const x of o.options) flat.push({ id: x.value, name: x.name, description: x.description ?? undefined })
+    else if (o.value) flat.push({ id: o.value, name: o.name, description: o.description ?? undefined })
+  }
+  return flat.length ? { via: 'config', configId: opt.id, current: String(opt.currentValue ?? ''), options: flat } : null
+}
+function configFrom(configOptions: ConfigOption[] | null | undefined, legacy: unknown): AgentConfig {
+  let model = selectFrom(configOptions, 'model')
+  const l = legacy as { currentModelId?: string; availableModels?: { modelId: string; name: string; description?: string | null }[] } | null | undefined
+  if (!model && l?.availableModels?.length)
+    model = { via: 'legacy', configId: 'model', current: String(l.currentModelId ?? ''), options: l.availableModels.map((m) => ({ id: m.modelId, name: m.name, description: m.description ?? undefined })) }
+  return { model, thought: selectFrom(configOptions, 'thought_level') }
+}
+
+async function setPick(r: Running, pick: AgentPick, value: string) {
+  const sel = r.config[pick]
+  const what = pick === 'model' ? 'โมเดล' : 'ระดับการคิด'
+  if (!sel) throw new Error(`${r.label} ไม่มีให้เลือก${what}`)
+  if (!sel.options.some((o) => o.id === value)) throw new Error(`${r.label} ไม่มี${what} ${value}`)
+  if (sel.current === value) return
+  const opts = { cancellationSignal: AbortSignal.timeout(30_000), stopWaitingOnCancel: true }
+  if (sel.via === 'config') {
+    const res = (await r.conn.agent.request(
+      acp.methods.agent.session.setConfigOption,
+      { sessionId: r.session.sessionId, configId: sel.configId, value },
+      opts,
+    )) as { configOptions?: ConfigOption[] }
+    // the response lists every option again (a new model can change the thought levels)
+    const next = configFrom(res.configOptions, null)
+    r.config = { model: next.model ?? (pick === 'model' ? { ...sel, current: value } : r.config.model), thought: next.thought ?? (pick === 'thought' ? { ...sel, current: value } : null) }
+  } else {
+    await (r.conn.agent as unknown as { request: (m: string, p: unknown, o: unknown) => Promise<unknown> }).request('session/set_model', { sessionId: r.session.sessionId, modelId: value }, opts)
+    r.config = { ...r.config, model: { ...sel, current: value } }
+  }
+  known.set(r.agentId, r.config)
+}
+
+const prefKey = (pick: AgentPick) => (pick === 'model' ? 'chatAgentModels' : 'chatAgentThought')
+/** What the chat box shows for the current ACP agent of a series. */
+export function agentModels(seriesId: string) {
+  const s = getSettings()
+  const agentId = s.chatAgent
+  const r = running.get(seriesId)
+  const live = r && r.agentId === agentId ? r : null
+  const cfg = live ? live.config : (known.get(agentId) ?? null)
+  const view = (pick: AgentPick) => {
+    const sel = cfg?.[pick] ?? null
+    if (!sel) return null
+    return { current: live ? sel.current : (s[prefKey(pick)][agentId] ?? sel.current), options: sel.options }
+  }
+  const model = view('model')
+  return {
+    agentId,
+    label: live?.label ?? (() => { try { return commandFor(agentId).label } catch { return agentId } })(),
+    running: !!live,
+    /** false = the lists are not known yet (start the agent to read them) */
+    known: !!cfg || !!live,
+    offers: !!model,
+    current: model?.current ?? null,
+    options: model?.options ?? [],
+    thought: view('thought'),
+  }
+}
+
+/** Remember the choice for this agent and apply it now if the agent is running for this series. */
+export async function chooseAgentOption(seriesId: string, pick: AgentPick, value: string) {
+  if (busy.has(seriesId)) throw new Error('รอให้ AI ตอบเสร็จก่อนค่อยเปลี่ยน')
+  const s = getSettings()
+  const r = running.get(seriesId)
+  if (r && r.agentId === s.chatAgent) await setPick(r, pick, value)
+  else {
+    const sel = known.get(s.chatAgent)?.[pick]
+    if (sel && !sel.options.some((o) => o.id === value)) throw new Error(`ไม่มีตัวเลือก ${value}`)
+  }
+  updateSettings({ [prefKey(pick)]: { ...s[prefKey(pick)], [s.chatAgent]: value } })
+  return agentModels(seriesId)
+}
+
+/** Open the agent for this series without sending anything (to read its model list). */
+export async function warmAgent(seriesId: string) {
+  const agentId = getSettings().chatAgent
+  const r = running.get(seriesId)
+  if (r && r.agentId === agentId) return agentModels(seriesId)
+  if (busy.has(seriesId)) throw new Error('กำลังตอบอยู่')
+  if (r) stopAgent(seriesId)
+  await start(seriesId, agentId)
+  return agentModels(seriesId)
 }
 const running = new Map<string, Running>()
 const busy = new Set<string>()
@@ -163,8 +269,17 @@ async function start(seriesId: string, agentId: string): Promise<Running> {
     ? { type: 'http', name: 'series-studio', url: `http://127.0.0.1:${port}/mcp?series=${seriesId}`, headers: [] }
     : { name: 'series-studio', command: process.execPath, args: [tsxCli, join(D.ROOT, 'server', 'mcp-stdio.ts'), '--series', seriesId], env: [] }
   const session = await conn.agent.buildSession(workspace(seriesId)).withMcpServer(mcp).start(timeout(120_000))
-  const r: Running = { agentId, label, child, conn, session, stderr, primed: false }
+  const res = session.newSessionResponse as { configOptions?: ConfigOption[]; models?: unknown }
+  const r: Running = { agentId, label, child, conn, session, stderr, primed: false, config: configFrom(res.configOptions, res.models) }
+  known.set(agentId, r.config)
   running.set(seriesId, r)
+  // the model and thought level picked in the chat box for this agent (model first: it can change the levels)
+  for (const pick of ['model', 'thought'] as const) {
+    const want = getSettings()[prefKey(pick)][agentId]
+    const sel = r.config[pick]
+    if (want && sel && sel.current !== want && sel.options.some((o) => o.id === want))
+      await setPick(r, pick, want).catch((e: Error) => stderr.push(`ตั้ง ${pick} เป็น ${want} ไม่ได้: ${e.message}`))
+  }
   return r
 }
 
@@ -226,6 +341,11 @@ export async function runAcpChat(seriesId: string, userText: string, page: strin
         reply += u.content.text
         emit({ type: 'text', delta: u.content.text })
       } else if (u.sessionUpdate === 'tool_call') emit({ type: 'tool', name: u.title })
+      else if (u.sessionUpdate === 'config_option_update') {
+        const c = configFrom((u as { configOptions?: ConfigOption[] }).configOptions, null)
+        r.config = { model: c.model ?? r.config.model, thought: c.thought }
+        known.set(r.agentId, r.config)
+      }
     }
     const res = await done
     if (res.stopReason === 'cancelled') throw new Error('หยุดแล้ว')

@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { join, relative, extname, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import * as D from './db.ts'
 import * as H from './history.ts'
 import { secrets } from './secrets.ts'
@@ -272,10 +273,15 @@ export function startImage(targetKind: Target, targetId: string, confirmedPrompt
   return getGeneration(id)!
 }
 
+/** 'finished' (generation id) after every image/video job ends, done or failed — read by notify.ts */
+export const generationEvents = new EventEmitter()
+generationEvents.setMaxListeners(50)
+
 export function finish(id: string, p: { status: 'done' | 'error'; cost?: number | null; error?: string; output?: string }) {
   D.db.prepare('UPDATE generations SET status=?, cost=?, error=?, output=?, finished_at=? WHERE id=?').run(
     p.status, p.cost ?? null, p.error ?? null, p.output ?? null, new Date().toISOString(), id,
   )
+  generationEvents.emit('finished', id)
 }
 
 export function dataUrl(path: string) {
