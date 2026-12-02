@@ -1,5 +1,6 @@
 import type { Asset, Episode, Scene, Series, SeriesSummary } from '../../shared/types.ts'
 import type { AssetKind } from '../../shared/fields.ts'
+import type { CanvasImageOverride, CanvasRefInput, CanvasVideoOverride, SceneCanvas } from '../../shared/canvas.ts'
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method }
@@ -56,6 +57,12 @@ export const api = {
   updateScene: (id: string, patch: Partial<Scene>) => req<Scene>('PATCH', `/api/scenes/${id}`, patch),
   deleteScene: (id: string) => req<{ ok: boolean }>('DELETE', `/api/scenes/${id}`),
   reorderScenes: (eid: string, ids: string[]) => req<Scene[]>('PUT', `/api/episodes/${eid}/scenes/order`, { ids }),
+  saveCanvas: (sceneId: string, canvas: SceneCanvas) => req<Scene>('PUT', `/api/scenes/${sceneId}/canvas`, { canvas }),
+  uploadCanvasImage: (sceneId: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return req<{ path: string; name: string }>('POST', `/api/scenes/${sceneId}/canvas/images`, fd)
+  },
 }
 
 export const fileUrl = (path: string) => `/files/${path.split('/').map(encodeURIComponent).join('/')}`
@@ -148,6 +155,26 @@ export const api2 = {
 
   suggestAsset: (id: string, note?: string, mode: 'follow' | 'fresh' = 'follow') => req<AssetSuggestion>('POST', `/api/assets/${id}/suggest`, { note, mode }),
   suggestScene: (id: string, note?: string, mode: 'follow' | 'fresh' = 'follow') => req<SceneSuggestion>('POST', `/api/scenes/${id}/suggest`, { note, mode }),
+  suggestCanvas: (sceneId: string, body: CanvasSuggestRequest) => req<CanvasSuggestResponse>('POST', `/api/scenes/${sceneId}/canvas/suggest`, body),
+}
+
+export interface CanvasSuggestRequest {
+  target: 'storyboard' | 'video'
+  refs: CanvasRefInput[]
+  layout?: string
+  mode?: 'fresh' | 'adapt'
+  currentPrompt?: string
+  storyboardContext?: { prompt?: string; layout?: string }
+  userNote?: string
+}
+
+export interface CanvasSuggestResponse {
+  storyboardPrompt?: string
+  videoPrompt?: string
+  panels?: number
+  refs: RefItem[]
+  validation?: ValidationResult
+  notes?: string
 }
 
 // ---------- phase 3: image generation ----------
@@ -185,6 +212,7 @@ export interface Generation {
   media: 'image' | 'video'
   targetKind: string
   targetId: string
+  params?: Record<string, unknown>
   createdAt: string
   finishedAt: string | null
 }
@@ -193,6 +221,7 @@ export interface VersionRef {
   name: string
   addedAt: string
   genId?: string
+  canvasNodeId?: string
   model?: string
   cost?: number | null
   mock?: boolean
@@ -211,9 +240,12 @@ export const outfitTarget = (assetId: string, outfitId: string) => `${assetId}~$
 const tid = (id: string) => encodeURIComponent(id)
 
 export const api3 = {
-  planImage: (kind: ImageTarget, id: string) => req<ImagePlan>('GET', `/api/generate/image/${kind}/${tid(id)}/plan`),
-  startImage: (kind: ImageTarget, id: string, prompt: string) =>
-    req<Generation>('POST', `/api/generate/image/${kind}/${tid(id)}`, { prompt, confirm: true }),
+  planImage: (kind: ImageTarget, id: string, canvas?: CanvasImageOverride) =>
+    canvas
+      ? req<ImagePlan>('POST', `/api/generate/image/${kind}/${tid(id)}/plan`, { canvas })
+      : req<ImagePlan>('GET', `/api/generate/image/${kind}/${tid(id)}/plan`),
+  startImage: (kind: ImageTarget, id: string, prompt: string, canvas?: CanvasImageOverride) =>
+    req<Generation>('POST', `/api/generate/image/${kind}/${tid(id)}`, { prompt, confirm: true, ...(canvas ? { canvas } : {}) }),
   generation: (id: string) => req<Generation>('GET', `/api/generations/${id}`),
   setActive: (kind: ImageTarget, id: string, path: string) => req<unknown>('PUT', `/api/generate/image/${kind}/${tid(id)}/active`, { path }),
   deleteVersion: (kind: ImageTarget, id: string, path: string) => req<{ data: Record<string, unknown> }>('DELETE', `/api/generate/image/${kind}/${tid(id)}/version`, { path }),
@@ -283,9 +315,12 @@ export interface TakeRef extends VersionRef { params?: Record<string, unknown> }
 export interface TakeNote { stars: number; note: string; at: string }
 
 export const api4 = {
-  planVideo: (sceneId: string) => req<VideoPlan>('GET', `/api/generate/video/${sceneId}/plan`),
-  startVideo: (sceneId: string, prompt: string, usd: number) =>
-    req<Generation>('POST', `/api/generate/video/${sceneId}`, { prompt, usd, confirm: true }),
+  planVideo: (sceneId: string, canvas?: CanvasVideoOverride) =>
+    canvas
+      ? req<VideoPlan>('POST', `/api/generate/video/${sceneId}/plan`, { canvas })
+      : req<VideoPlan>('GET', `/api/generate/video/${sceneId}/plan`),
+  startVideo: (sceneId: string, prompt: string, usd: number, canvas?: CanvasVideoOverride) =>
+    req<Generation>('POST', `/api/generate/video/${sceneId}`, { prompt, usd, confirm: true, ...(canvas ? { canvas } : {}) }),
   sceneGenerations: (sceneId: string) => req<(Generation & { params: Record<string, unknown> })[]>('GET', `/api/scenes/${sceneId}/generations`),
   setActiveTake: (sceneId: string, path: string) => req<unknown>('PUT', `/api/scenes/${sceneId}/active-take`, { path }),
   setTakeNote: (sceneId: string, path: string, p: { stars?: number; note?: string }) => req<Scene>('PUT', `/api/scenes/${sceneId}/take-note`, { path, ...p }),

@@ -6,7 +6,7 @@ import {
 import {
   ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
   ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon, ChecklistIcon, AlertIcon,
-  CheckCircleFillIcon, StarFillIcon, StarIcon,
+  CheckCircleFillIcon, StarFillIcon, StarIcon, WorkflowIcon,
 } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { ChipsInput, SaveIndicator } from '../components/inputs.tsx'
@@ -490,6 +490,7 @@ export function SceneCard({
   onDelete: () => Promise<void>
 }) {
   const { series } = useSeries()
+  const nav = useNavigate()
   const { hash } = useLocation()
   const tabUid = useId()
   const [tab, setTab] = useState<SceneTab>(() => (open ? tabFromHash(hash) : 'setup'))
@@ -718,6 +719,19 @@ export function SceneCard({
               {location && <Label>{location.name}</Label>}
             </div>
             <div className="scene-topbar-actions">
+              {!bare && (
+                <Button
+                  size="small"
+                  leadingVisual={WorkflowIcon}
+                  title="เปิดกระดานต่อ Node แบบ ComfyUI สำหรับซีนนี้"
+                  onClick={async () => {
+                    await save.flush()
+                    nav(`/series/${series.id}/episodes/${scene.episodeId}/scenes/${scene.id}/canvas`)
+                  }}
+                >
+                  Canvas Mode
+                </Button>
+              )}
               <Button
                 size="small"
                 variant={videoPrompt ? 'default' : 'primary'}

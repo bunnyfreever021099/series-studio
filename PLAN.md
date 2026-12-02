@@ -276,6 +276,8 @@ B ต้องรอ A · C และ D ไม่ขึ้นกับ A/B ท�
 
 27. **รูปปกเรื่อง (แสดงผลเท่านั้น · ไม่มีผลต่อ AI):** เพิ่มอัปโหลด/ลากวาง/วางภาพ `Ctrl+V`, เปลี่ยน และลบรูปปกเรื่องในหน้า **รายละเอียดเรื่อง** (`POST`/`DELETE /api/series/:id/cover`) เพื่อแสดงบนการ์ดหน้าแรกและรวมในแบ็กอัป `.zip` โดยไม่ส่งเข้า AI ✅
 
+28. **Scene Canvas Mode (`1 Canvas = 1 ซีน`):** กระดานต่อ Node อิสระต่อซีนด้วย `@xyflow/react` (`shared/canvas.ts`, `SceneCanvasPage`, `CanvasNodes`, `CanvasSuggestDialog`, `PUT /api/scenes/:id/canvas`, `POST /api/scenes/:id/canvas/images`, `POST /api/scenes/:id/canvas/suggest`) รองรับ Node รูปภาพ (ตัวละคร+ชุด/สถานที่+landmark+มุม 3D/พร็อพ/เฟรมก่อนหน้า/storyboard/อัปโหลด-ลากวาง), Node Storyboard และ Node วิดีโอ, ต่อสายอิสระทั้ง `Image → Storyboard → Video` และ `Image → Video` ตรงๆ, จัดลำดับ `@img`, AI ช่วยคิด prompt ราย Node, และสร้าง Storyboard/Take เข้าคลังซีนเดียวกันพร้อม `canvasReview` snapshot สำหรับตรวจ Take ✅
+
 จะทำต่อ:
 
 เรื่องค้าง: — (ครบตามแผนแล้ว)

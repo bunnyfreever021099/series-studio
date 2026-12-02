@@ -5,6 +5,7 @@ import { completeJson } from './ai.ts'
 import { knowledgeFor } from './knowledge.ts'
 import { ASSET_META, MOOD_OPTIONS, SERIES_FIELDS, sceneMood } from '../shared/fields.ts'
 import { sceneRefs, validateForModel, promptStyle, refTag, type RefItem, type ValidationResult } from '../shared/validate.ts'
+import { toRefItems, type CanvasRefInput } from '../shared/canvas.ts'
 import { getSettings } from './settings.ts'
 import { locationImageKind, sceneOutfit } from '../shared/mainImage.ts'
 import { sceneLayout, gridLine, panelFormat, sheetStyle } from '../shared/storyboardLayout.ts'
@@ -435,5 +436,228 @@ export async function suggestScene(sceneId: string, userNote?: string, mode: Sug
     validation,
     notes: out.notes,
     ...suggestedMood,
+  }
+}
+
+export interface CanvasSuggestRequest {
+  target: 'storyboard' | 'video'
+  refs: CanvasRefInput[]
+  layout?: string
+  mode?: 'fresh' | 'adapt'
+  currentPrompt?: string
+  storyboardContext?: { prompt?: string; layout?: string }
+  userNote?: string
+}
+
+export interface CanvasSuggestResponse {
+  storyboardPrompt?: string
+  videoPrompt?: string
+  panels?: number
+  refs: RefItem[]
+  validation?: ValidationResult
+  notes?: string
+}
+
+export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestRequest) {
+  const sc = D.getScene(sceneId)
+  if (!sc) throw new Error('ไม่พบซีน')
+  const ep = D.getEpisode(sc.episodeId)!
+  const s = D.getSeries(ep.seriesId)!
+  const all = [...D.listAssets(s.id, 'characters'), ...D.listAssets(s.id, 'locations'), ...D.listAssets(s.id, 'props')]
+  const byId = Object.fromEntries(all.map((a) => [a.id, a]))
+  const model = getSettings().videoModel
+  const style = promptStyle(model)
+  const gemini = style === 'gemini'
+  const wan = style === 'wan'
+  const magi2 = style === 'magi2'
+  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'
+  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : magi2 ? 'video_prompt_magi2.md' : 'video_prompt_rules.md'
+  const tag = (n: number) => refTag(model, n) ?? `Image ${n}`
+
+  const refs = toRefItems(body.refs ?? [])
+  const rawByN = new Map((body.refs ?? []).map((r, i) => [i + 1, r]))
+  const layoutScene = body.layout ? { duration: sc.duration, data: { storyboardLayout: body.layout } } : sc
+  const { layout } = sceneLayout(layoutScene, model)
+  const grid = `${layout.panels} panels, ${layout.cols} columns × ${layout.rows} rows`
+  const hasSbRef = refs.some((r) => r.kind === 'storyboard')
+  const aspect = String(s.data.aspect ?? '16:9')
+  const mood = sceneMood(sc.data, s.data)
+  const hasMood = !!(mood.tags.length || mood.note || sc.characterIds.some((id) => mood.acting[id]))
+  const adapt = body.mode === 'adapt' && !!body.currentPrompt?.trim()
+
+  const refLines = refs.map((r) => {
+    const raw = rawByN.get(r.n)
+    if (body.target === 'storyboard') {
+      if (r.kind === 'character') {
+        return `Image ${r.n}: character "${r.name}"` + (!r.outfit ? '' : r.outfitByText ? ` (main sheet only — wear "${r.outfit}": ${r.outfitByText})` : ` in outfit "${r.outfit}"`)
+      }
+      if (r.kind === 'location') {
+        return `Image ${r.n}: location "${r.name}" (${raw?.locationKind === 'photo' ? 'location PHOTO' : 'location isometric SHEET'})`
+      }
+      if (r.kind === 'landmark') return `Image ${r.n}: landmark "${r.name}"`
+      if (r.kind === 'prop') return `Image ${r.n}: prop "${r.name}"`
+      if (r.kind === 'prevframe') return `Image ${r.n}: the LAST FRAME of previous scene "${r.name}"`
+      if (r.kind === 'storyboard') return `Image ${r.n}: reference storyboard sheet`
+      return `Image ${r.n}: user-provided custom reference image "${r.name}"`
+    }
+
+    if (gemini) {
+      const a = r.id ? byId[r.id] : null
+      const worn = a && r.kind === 'character' ? sceneOutfit(sc, a) : null
+      const look = a ? [a.data.hair, worn ? `${worn.name}: ${worn.description ?? ''}` : a.data.outfit, a.data.description].filter((v) => typeof v === 'string' && v).join('; ') : ''
+      if (r.kind === 'storyboard') return `Image ${r.n} (in send order): storyboard sheet (${body.storyboardContext?.prompt ? 'panels provided below' : 'user-uploaded visual shot guide'})`
+      if (r.kind === 'prevframe') return `Image ${r.n} (in send order): the LAST FRAME of the previous scene "${r.name}" — this clip starts right where that one ended`
+      if (r.kind === 'landmark') return `Image ${r.n} (in send order): picture of the landmark "${r.name}"`
+      if (r.kind === 'location') return `Image ${r.n} (in send order): ${raw?.locationKind === 'photo' ? 'location PHOTO' : 'location SHEET (isometric cutaway layout)'} of ${r.name}${look ? ` — shows: ${look}` : ''}`
+      if (r.kind === 'custom') return `Image ${r.n} (in send order): user-provided custom reference image "${r.name}" — match its visual subject/framing/mood as appropriate`
+      return `Image ${r.n} (in send order): ${r.kind} main image of ${r.name}${look ? ` — shows: ${look}` : ''}`
+    }
+
+    if (r.kind === 'storyboard') {
+      return `${tag(r.n)} = storyboard sheet (${body.storyboardContext?.layout ? `${body.storyboardContext.layout}` : 'shot guidance'})${body.storyboardContext?.prompt ? ' — panels listed below' : ' (user-uploaded storyboard image; no text captions provided)'}`
+    }
+    if (r.kind === 'prevframe') return `${tag(r.n)} = the LAST FRAME of the previous scene "${r.name}" — start this clip continuing from it (same positions, facing, outfits and light)`
+    if (r.kind === 'character') {
+      return `${tag(r.n)} = character sheet of ${r.name}` +
+        (!r.outfit ? '' : r.outfitByText
+          ? ` (main-outfit picture: use it only for face, hair and body; in this scene they wear "${r.outfit}": ${r.outfitByText} — describe these clothes in the prompt)`
+          : ` in the outfit "${r.outfit}" (this sheet shows the clothes worn in this scene)`)
+    }
+    if (r.kind === 'landmark') return `${tag(r.n)} = picture of landmark "${r.name}"`
+    if (r.kind === 'location') {
+      return raw?.locationKind === 'photo'
+        ? `${tag(r.n)} = location PHOTO of ${r.name} (real place photo — use look, light, layout; may be background)`
+        : `${tag(r.n)} = location sheet of ${r.name} (isometric cutaway — layout reference only, not a background)`
+    }
+    if (r.kind === 'prop') return `${tag(r.n)} = prop sheet of ${r.name}`
+    return `${tag(r.n)} = user-provided custom reference image "${r.name}" (integrate this reference cleanly into the scene)`
+  })
+
+  const wiredCharIds = [...new Set((body.refs ?? []).filter((r) => r.kind === 'character' && r.id).map((r) => r.id!))]
+  const castIds = [...new Set([...wiredCharIds, ...sc.characterIds])]
+  const wiredLocIds = [...new Set((body.refs ?? []).filter((r) => r.kind === 'location' && r.id).map((r) => r.id!))]
+  const locIds = [...new Set([...wiredLocIds, ...(sc.locationId ? [sc.locationId] : [])])]
+  const wiredPropIds = [...new Set((body.refs ?? []).filter((r) => r.kind === 'prop' && r.id).map((r) => r.id!))]
+  const propIds = [...new Set([...wiredPropIds, ...sc.propIds])]
+
+  const kb =
+    body.target === 'storyboard'
+      ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md')
+      : gemini || wan || magi2
+        ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile)
+        : knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile, 'video_prompt_examples.md')
+
+  const system = [
+    body.target === 'storyboard'
+      ? 'You are a film director and storyboard prompt writer for a Thai creator working inside Canvas Mode. Reply in JSON.'
+      : `You are a film director and ${modelName} prompt writer for a Thai creator working inside Canvas Mode. Reply in JSON.`,
+    'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue.',
+    'Keep series/scene Mood & Tone and acting cues faithfully; do not invent fields outside the requested JSON keys.',
+    adapt
+      ? 'The user chose ADAPT mode: revise the existing prompt in this node so every image reference matches the wired references below in exact order, while preserving the user\'s beats, timing, and artistic choices.'
+      : 'Write a fresh, cohesive prompt matching the scene context and ONLY the exact wired references listed below.',
+    kb,
+  ].join('\n\n')
+
+  const sbSection =
+    body.target === 'video' && hasSbRef
+      ? body.storyboardContext?.prompt
+        ? [
+            `## Wired Storyboard Sheet${body.storyboardContext.layout ? ` (${body.storyboardContext.layout})` : ''}`,
+            'Use these storyboard panel beats cleanly and say in the video prompt which panels each video shot covers:',
+            body.storyboardContext.prompt,
+          ].join('\n')
+        : '## Wired Storyboard Sheet\nA storyboard image is wired without panel text captions; align shots smoothly over 0–' + sc.duration + 's without inventing panel caption text.'
+      : body.target === 'video'
+        ? '## No Storyboard Attached (Direct Image-to-Video)\nDo NOT mention a storyboard sheet in the video prompt. Drive all camera work, blocking, and action directly from the scene text and the wired reference images.'
+        : ''
+
+  const user = [
+    '## Series', seriesBrief(s, SCENE_MOOD_KEYS),
+    `## Episode ${ep.number}: ${ep.title}`, String(ep.data.synopsis ?? ''),
+    `## Scene: ${sc.title}`,
+    `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (do NOT write these in the video prompt).`,
+    `What happens:\n${sc.description || '(not written)'}`,
+    `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
+    sc.notes ? `Notes: ${sc.notes}` : '',
+    mood.tags.length || mood.note
+      ? [
+          `## Mood & Tone (${mood.inherited ? 'series default' : 'scene setting'})`,
+          mood.tags.length ? `Mood tags: ${mood.tags.join(', ')}` : '',
+          mood.note ? `Note: ${mood.note}` : '',
+        ].filter(Boolean).join('\n')
+      : '',
+    '## Cast Context',
+    castIds
+      .map((id) => {
+        const a = byId[id]
+        if (!a) return ''
+        const wire = refs.find((r) => r.kind === 'character' && r.id === id)
+        const act = mood.acting[id]
+        return (
+          assetBrief(a) +
+          (wire?.outfit ? `\n  WIRED OUTFIT IN THIS NODE: "${wire.outfit}"${wire.outfitByText ? ` (${wire.outfitByText})` : ''}` : '') +
+          (act ? `\n  ACTING / EMOTION IN THIS SCENE: ${act}` : '')
+        )
+      })
+      .filter(Boolean)
+      .join('\n\n') || '(none)',
+    '## Locations & Props Context',
+    [...locIds, ...propIds].map((id) => (byId[id] ? assetBrief(byId[id]) : '')).filter(Boolean).join('\n\n') || '(none)',
+    `## Wired Inputs for this ${body.target === 'storyboard' ? 'Storyboard' : 'Video'} Node (${refs.length} image(s) in exact order)`,
+    refLines.length ? refLines.join('\n') : '(no images wired — text-only prompt)',
+    sbSection,
+    takeLessons(sc),
+    adapt ? `## Existing Prompt in This Node (to adapt)\n${body.currentPrompt!.trim()}` : '',
+    body.userNote ? `## User's extra request\n${body.userNote}` : '',
+    '## Task',
+    body.target === 'storyboard'
+      ? `Write "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${grid}), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — spread evenly over ${sc.duration}s.${hasMood ? ' Reflect Mood & Tone and character acting.' : ''}${sheetStyle(model).caption ? ' Put captions ONLY in the strip under each picture.' : ' No text or labels anywhere in the image.'}\nReturn JSON: {"panels": ${layout.panels}, "storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
+      : wan
+        ? `Write "videoPrompt" following video_prompt_wan.md exactly for ONLY the wired inputs listed above (cite wired refs as "Image N" in exact order; omit any unwired refs). End timeline beats at ${sc.duration}s or "Generate single shot." Include dialogue verbatim or "No dialogue." and negative list ending with no subtitles.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+        : magi2
+          ? `Write "videoPrompt" following video_prompt_magi2.md exactly for ONLY the wired inputs listed above (cite wired refs as "@ImageN" in exact order; omit any unwired refs). End Event Script at ${sc.duration}s and Maintain Consistency with "No subtitles. No on-screen text.".\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+          : gemini
+            ? `Write "videoPrompt" following video_prompt_gemini_omni.md exactly in plain prose referencing ONLY the wired images in words (no @img, no 【】). Include timecodes ending at ${sc.duration}s if multi-shot, plus Audio and exclusions.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+            : `Write "videoPrompt" following video_prompt_rules.md exactly for ONLY the wired inputs listed above (cite wired refs as "@imgN" in exact order; omit any unwired refs). Headings on their own lines, one asset per line, Event Script whole-second ranges ending at ${sc.duration}s.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  return { system, user, sc, refs, model, layout }
+}
+
+export async function suggestSceneForCanvas(sceneId: string, body: CanvasSuggestRequest): Promise<CanvasSuggestResponse> {
+  const { system, user, sc, refs, model, layout } = buildCanvasScenePrompt(sceneId, body)
+  if (body.target === 'storyboard') {
+    const out = await completeJson<{ panels?: number; storyboardPrompt?: string; notes?: string }>(system, user)
+    if (!out.storyboardPrompt?.trim()) throw new Error('AI ไม่ได้เขียน prompt storyboard กลับมา')
+    return {
+      storyboardPrompt: out.storyboardPrompt.trim(),
+      panels: Number(out.panels) || layout.panels,
+      refs,
+      notes: typeof out.notes === 'string' ? out.notes : undefined,
+    }
+  }
+
+  let out = await completeJson<{ videoPrompt?: string; notes?: string }>(system, user)
+  let validation = validateForModel(model, out.videoPrompt ?? '', refs, sc.duration)
+  if (validation.errors.length) {
+    const fix = [
+      user,
+      '## Your previous videoPrompt',
+      out.videoPrompt ?? '',
+      '## The checker found these errors — fix them and return the full JSON again',
+      validation.errors.join('\n'),
+    ].join('\n\n')
+    out = await completeJson<{ videoPrompt?: string; notes?: string }>(system, fix)
+    validation = validateForModel(model, out.videoPrompt ?? '', refs, sc.duration)
+  }
+  if (!out.videoPrompt?.trim()) throw new Error('AI ไม่ได้เขียน prompt วิดีโอกลับมา')
+  return {
+    videoPrompt: out.videoPrompt.trim(),
+    refs,
+    validation,
+    notes: typeof out.notes === 'string' ? out.notes : undefined,
   }
 }

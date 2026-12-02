@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TakeCompare, TakeNoteEditor } from './TakeCompare.tsx'
 import { Link } from 'react-router-dom'
 import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
@@ -6,18 +6,22 @@ import { AlertIcon, CheckCircleFillIcon, ColumnsIcon, NoteIcon, PlayIcon, StarFi
 import { api4, fileUrl, thumbProps, type Generation, type TakeNote, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
 import { TakeReview, TakeReviewBar } from './TakeReview.tsx'
 import { refTag } from '../../../shared/validate.ts'
+import type { CanvasVideoOverride } from '../../../shared/canvas.ts'
 import { SceneBudgetNote } from './Budget.tsx'
 import { ValidationView } from './suggest.tsx'
 
 const usd = (n: number | null | undefined, d = 3) => (n == null ? '—' : `$${n.toFixed(d)}`)
-const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ' }
+const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ', custom: 'ภาพอ้างอิงเพิ่มเติม' }
 
 /** Confirm a paid video generation. Submits only on the confirm button; then the scene card tracks progress. */
-export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: string; onStarted: (g: Generation) => void; onClose: () => void }) {
+export function GenerateVideoDialog({ sceneId, canvasOverride, onStarted, onClose }: { sceneId: string; canvasOverride?: CanvasVideoOverride; onStarted: (g: Generation) => void; onClose: () => void }) {
   const [plan, setPlan] = useState<VideoPlan | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  useEffect(() => void api4.planVideo(sceneId).then(setPlan).catch((e: Error) => setErr(e.message)), [sceneId])
+  const overrideRef = useRef(canvasOverride)
+  overrideRef.current = canvasOverride
+  const overrideKey = canvasOverride ? JSON.stringify(canvasOverride) : ''
+  useEffect(() => void api4.planVideo(sceneId, overrideRef.current).then(setPlan).catch((e: Error) => setErr(e.message)), [sceneId, overrideKey])
 
   const blocked = !plan || plan.problems.length > 0 || !!plan.running
   const providerName = plan?.provider === 'wavespeed' ? 'WaveSpeed AI' : 'OpenRouter'
@@ -26,7 +30,7 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
     setBusy(true)
     setErr(null)
     try {
-      const g = await api4.startVideo(sceneId, plan.prompt, plan.estimate.usd)
+      const g = await api4.startVideo(sceneId, plan.prompt, plan.estimate.usd, overrideRef.current)
       onStarted(g)
       onClose()
     } catch (e) {

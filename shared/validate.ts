@@ -4,7 +4,7 @@ import { landmarkImage, sceneOutfit, outfitImage } from './mainImage.ts'
 
 export interface RefItem {
   n: number // @imgN
-  kind: 'storyboard' | 'prevframe' | 'character' | 'location' | 'landmark' | 'prop'
+  kind: 'storyboard' | 'prevframe' | 'character' | 'location' | 'landmark' | 'prop' | 'custom'
   id: string | null
   name: string
   /** character only: the outfit this scene puts them in (absent = main outfit) */

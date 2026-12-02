@@ -12,6 +12,7 @@ import { sceneMood } from '../shared/fields.ts'
 import { getSettings } from './settings.ts'
 import { thumb } from './thumbs.ts'
 import type { ImageRef } from '../shared/types.ts'
+import type { CanvasReviewSnapshot } from '../shared/canvas.ts'
 
 const run = promisify(execFile)
 
@@ -59,9 +60,11 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
     const ep = D.getEpisode(sc.episodeId)!
     const series = D.getSeries(ep.seriesId)!
 
+    const cr = (take as { params?: { canvasReview?: CanvasReviewSnapshot } }).params?.canvasReview
+
     // frames: one per storyboard panel (4–8), evenly through the clip
-    const sbPrompt = String(sc.data.storyboardPrompt ?? '')
-    const panels = panelCount(sbPrompt)
+    const sbPrompt = cr ? (cr.storyboardPrompt ?? '') : String(sc.data.storyboardPrompt ?? '')
+    const panels = cr ? (cr.storyboardPanels ?? panelCount(sbPrompt)) : panelCount(sbPrompt)
     const n = Math.min(8, Math.max(4, panels || 6))
     const dur = await duration(abs)
     if (!dur) throw new Error('อ่านความยาววิดีโอไม่ได้')
@@ -76,28 +79,64 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
       frames.push({ path: relative(D.DATA_DIR, out), time: Math.round(t * 10) / 10 })
     }
 
-    // references: storyboard + main images of the cast, location and props
+    // references: storyboard + main images (or the exact Canvas snapshot that generated this take)
     const parts: Part[] = []
     const legend: string[] = []
-    const sbs = (sc.data.storyboards as ImageRef[] | undefined) ?? []
-    const sbPath = (sc.data.activeStoryboard as string | undefined) ?? sbs.at(-1)?.path
-    if (sc.data.useStoryboard !== false && sbPath) {
-      const img = await image(sbPath, 1280)
-      if (img) {
-        parts.push({ type: 'text', text: `STORYBOARD${panels ? ` (${panels} panels, read left to right, top to bottom)` : ''}:` }, img)
-        legend.push('storyboard')
+    if (cr) {
+      if (cr.storyboardPath) {
+        const img = await image(cr.storyboardPath, 1280)
+        if (img) {
+          parts.push({ type: 'text', text: `STORYBOARD${panels ? ` (${panels} panels, read left to right, top to bottom)` : ''}:` }, img)
+          legend.push('storyboard')
+        }
       }
-    }
-    const assets = [...sc.characterIds, ...(sc.locationId ? [sc.locationId] : []), ...sc.propIds].map((id) => D.getAsset(id)).filter((a): a is NonNullable<typeof a> => !!a)
-    for (const a of assets) {
-      const m: { path: string; byText?: boolean } | null = a.kind === 'characters' ? castImage(sc, a) : mainImage(a) // the outfit worn in this scene
-      const img = m ? await image(m.path) : null
-      if (!img) continue
-      const kind = a.kind === 'characters' ? 'CHARACTER' : a.kind === 'locations' ? 'LOCATION' : 'PROP'
-      const o = a.kind === 'characters' ? sceneOutfit(sc, a) : null
-      const wear = o ? (m?.byText ? ` (in this scene they wear the outfit "${o.name}"${o.description ? `: ${o.description}` : ''} — judge the clothes by that, not by this image)` : ` (outfit "${o.name}")`) : ''
-      parts.push({ type: 'text', text: `${kind} main image — ${a.name}${wear}:` }, img)
-      legend.push(`${kind.toLowerCase()} ${a.name}`)
+      for (const r of cr.refs) {
+        const img = await image(r.path)
+        if (!img) continue
+        if (r.kind === 'character') {
+          const wear = r.outfit
+            ? (r.outfitByText ? ` (in this scene they wear the outfit "${r.outfit}": ${r.outfitByText} — judge the clothes by that, not by this image)` : ` (outfit "${r.outfit}")`)
+            : ''
+          parts.push({ type: 'text', text: `CHARACTER main image — ${r.name}${wear}:` }, img)
+          legend.push(`character ${r.name}`)
+        } else if (r.kind === 'location') {
+          parts.push({ type: 'text', text: `LOCATION main image — ${r.name}:` }, img)
+          legend.push(`location ${r.name}`)
+        } else if (r.kind === 'landmark') {
+          parts.push({ type: 'text', text: `LANDMARK reference — ${r.name}:` }, img)
+          legend.push(`landmark ${r.name}`)
+        } else if (r.kind === 'prop') {
+          parts.push({ type: 'text', text: `PROP main image — ${r.name}:` }, img)
+          legend.push(`prop ${r.name}`)
+        } else if (r.kind === 'prevframe') {
+          parts.push({ type: 'text', text: `PREVIOUS SCENE LAST FRAME — ${r.name}:` }, img)
+          legend.push(`previous scene ${r.name}`)
+        } else if (r.kind === 'custom') {
+          parts.push({ type: 'text', text: `CUSTOM REFERENCE — ${r.name}:` }, img)
+          legend.push(`custom image ${r.name}`)
+        }
+      }
+    } else {
+      const sbs = (sc.data.storyboards as ImageRef[] | undefined) ?? []
+      const sbPath = (sc.data.activeStoryboard as string | undefined) ?? sbs.at(-1)?.path
+      if (sc.data.useStoryboard !== false && sbPath) {
+        const img = await image(sbPath, 1280)
+        if (img) {
+          parts.push({ type: 'text', text: `STORYBOARD${panels ? ` (${panels} panels, read left to right, top to bottom)` : ''}:` }, img)
+          legend.push('storyboard')
+        }
+      }
+      const assets = [...sc.characterIds, ...(sc.locationId ? [sc.locationId] : []), ...sc.propIds].map((id) => D.getAsset(id)).filter((a): a is NonNullable<typeof a> => !!a)
+      for (const a of assets) {
+        const m: { path: string; byText?: boolean } | null = a.kind === 'characters' ? castImage(sc, a) : mainImage(a) // the outfit worn in this scene
+        const img = m ? await image(m.path) : null
+        if (!img) continue
+        const kind = a.kind === 'characters' ? 'CHARACTER' : a.kind === 'locations' ? 'LOCATION' : 'PROP'
+        const o = a.kind === 'characters' ? sceneOutfit(sc, a) : null
+        const wear = o ? (m?.byText ? ` (in this scene they wear the outfit "${o.name}"${o.description ? `: ${o.description}` : ''} — judge the clothes by that, not by this image)` : ` (outfit "${o.name}")`) : ''
+        parts.push({ type: 'text', text: `${kind} main image — ${a.name}${wear}:` }, img)
+        legend.push(`${kind.toLowerCase()} ${a.name}`)
+      }
     }
     for (const [i, f] of frames.entries()) {
       const img = await image(f.path)
@@ -109,7 +148,7 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
       .map((id) => {
         const cue = mood.acting[id]
         if (!cue) return ''
-        const a = assets.find((x) => x.id === id) ?? D.getAsset(id)
+        const a = D.getAsset(id)
         return a ? `- ${a.name}: ${cue}` : ''
       })
       .filter(Boolean)
@@ -131,13 +170,14 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
       ' "panels": [{"panel": <storyboard panel number>, "frame": <best matching frame number>, "match": "yes"|"partly"|"no", "note": "Thai"}] (empty if there is no storyboard),',
       ' "promptFixes": ["what to change in the video prompt next time: a Thai reason + the English phrase to add or change", …] (empty if nothing to fix)}',
     ].join('\n')
+    const usedVideoPrompt = cr ? cr.prompt : String(sc.data.videoPrompt ?? '')
     const brief = [
       `Series: ${series.title} · EP${String(ep.number).padStart(2, '0')} · Scene: ${sc.title}`,
       `What happens: ${sc.description || '(not written)'}`,
       sc.dialogue ? `Dialogue: ${sc.dialogue}` : '',
       moodBrief ? `Mood & Tone:\n${moodBrief}` : '',
       `Clip length: ${dur.toFixed(1)} s. Frames taken evenly through the clip.`,
-      `Video prompt that was used:\n${String(sc.data.videoPrompt ?? '(none)')}`,
+      `Video prompt that was used:\n${usedVideoPrompt || '(none)'}`,
       `Attached references: ${legend.join(', ') || 'none'}`,
     ].filter(Boolean).join('\n\n')
 

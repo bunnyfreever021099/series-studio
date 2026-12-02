@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { Heading, IconButton, Label, Spinner, Text } from '@primer/react'
-import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon } from '@primer/octicons-react'
+import { Button, Heading, IconButton, Label, Spinner, Text } from '@primer/react'
+import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, WorkflowIcon } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { SceneCard, type Pools } from './EpisodePage.tsx'
 import { LoadError } from '../components/dialogs.tsx'
@@ -69,6 +69,9 @@ export default function ScenePage() {
           <Text className="muted">· {scene.duration} วิ</Text>
         </div>
         <nav className="row-gap" aria-label="ซีนอื่นในตอนนี้">
+          <Button size="small" leadingVisual={WorkflowIcon} onClick={() => nav(`${back}/scenes/${scene.id}/canvas`)}>
+            Canvas Mode
+          </Button>
           <IconButton
             icon={ChevronLeftIcon}
             aria-label={prev ? `ซีนก่อนหน้า: ${prev.title}` : 'ไม่มีซีนก่อนหน้า'}

@@ -339,7 +339,7 @@ export function SuggestSceneDialog({
 
 /** model: the video model in Settings — decides how the prompt names each image (@img3 / Image 3 / in words) */
 export function RefList({ refs, model = '' }: { refs: { n: number; kind: string; name: string }[]; model?: string }) {
-  const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ' }
+  const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ', custom: 'ภาพอ้างอิงเพิ่มเติม' }
   return (
     <div className="ref-list">
       <Text size="small" weight="semibold">ไฟล์ที่จะแนบตอนเจน (ตามลำดับ):</Text>

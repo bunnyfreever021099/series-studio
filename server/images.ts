@@ -1,7 +1,7 @@
 // Image generation through OpenRouter's Image API (POST /api/v1/images).
 // Every call is a "generation" row: estimate first, the user confirms in the web app, then it runs.
-import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
-import { join, relative, extname, resolve } from 'node:path'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { join, relative, extname, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import * as D from './db.ts'
@@ -11,6 +11,7 @@ import { getSettings, imageProviderOf, type ImageProviderId } from './settings.t
 import { placeholderPng } from './png.ts'
 import type { ImageRef } from '../shared/types.ts'
 import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, castImage, sceneOutfit, defaultOutfitPrompt } from '../shared/mainImage.ts'
+import { parseSceneCanvas, type CanvasImageOverride, type CanvasRefInput, type SceneCanvas } from '../shared/canvas.ts'
 import { viz3dAlbum } from '../shared/viz3d.ts'
 import * as OF from './outfits.ts'
 import { sceneLayout, sheetStyle } from '../shared/storyboardLayout.ts'
@@ -140,7 +141,80 @@ export interface ImagePlan {
   problems: string[]
 }
 
-export function planImage(targetKind: Target, targetId: string): ImagePlan {
+export function assertSeriesMediaPath(seriesId: string, relPath: string): string {
+  const clean = String(relPath ?? '').trim()
+  if (!clean) throw new Error('พาธไฟล์อ้างอิงว่าง')
+  const seriesRoot = resolve(D.DATA_DIR, 'series', seriesId)
+  const abs = resolve(D.DATA_DIR, clean)
+  if (!abs.startsWith(seriesRoot + sep) || !existsSync(abs)) {
+    throw new Error(`ไม่พบไฟล์อ้างอิงในเรื่องนี้: ${clean}`)
+  }
+  const realRoot = realpathSync(seriesRoot)
+  const realAbs = realpathSync(abs)
+  if (!realAbs.startsWith(realRoot + sep)) {
+    throw new Error(`ไฟล์อ้างอิงอยู่นอกโฟลเดอร์ของเรื่อง: ${clean}`)
+  }
+  return relative(D.DATA_DIR, abs).split(sep).join('/')
+}
+
+export function patchCanvasNodeOutput(rawCanvas: unknown, nodeId: string, outputPath: string, genId: string): SceneCanvas | undefined {
+  const canvas = parseSceneCanvas(rawCanvas)
+  if (!canvas || !canvas.nodes.some((n) => n.id === nodeId && (n.type === 'storyboard' || n.type === 'video'))) return undefined
+  return {
+    ...canvas,
+    nodes: canvas.nodes.map((n) =>
+      n.id === nodeId && (n.type === 'storyboard' || n.type === 'video')
+        ? ({ ...n, data: { ...n.data, outputPath, lastGenId: genId } } as typeof n)
+        : n,
+    ),
+  }
+}
+
+function buildCanvasStoryboardRefs(
+  seriesId: string,
+  items: CanvasRefInput[],
+  maxRefs: number,
+  warnings: string[],
+): { refs: { path: string; name: string }[]; legend: string[] } {
+  const refs: { path: string; name: string }[] = []
+  const legend: string[] = []
+  for (const r of items) {
+    if (!r.path) {
+      warnings.push(`${r.name || 'ภาพอ้างอิง'} ยังไม่มีภาพ — ข้ามจากไฟล์แนบ`)
+      continue
+    }
+    const safePath = assertSeriesMediaPath(seriesId, r.path)
+    refs.push({ path: safePath, name: r.name })
+    if (refs.length > maxRefs) continue
+    const n = refs.length
+    if (r.kind === 'character') {
+      const wear = r.outfit ? `the outfit "${r.outfit}"${r.outfitByText ? ` (${r.outfitByText})` : ''}` : ''
+      legend.push(
+        `Image ${n}: character "${r.name}"` +
+          (!wear ? '' : r.outfitByText ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image` : ` in ${wear}`),
+      )
+    } else if (r.kind === 'location') {
+      legend.push(
+        r.locationKind === 'layout'
+          ? `Image ${n}: location "${r.name}" (isometric layout map — layout/materials only, not the camera view)`
+          : `Image ${n}: location "${r.name}"`,
+      )
+    } else if (r.kind === 'landmark') {
+      legend.push(`Image ${n}: landmark "${r.name}"`)
+    } else if (r.kind === 'prop') {
+      legend.push(`Image ${n}: prop "${r.name}"`)
+    } else if (r.kind === 'prevframe') {
+      legend.push(`Image ${n}: the LAST FRAME of the previous scene "${r.name}" — panel 1 continues from this moment (same positions, facing and light)`)
+    } else if (r.kind === 'storyboard') {
+      legend.push(`Image ${n}: reference storyboard sheet`)
+    } else {
+      legend.push(`Image ${n}: custom reference image "${r.name}"`)
+    }
+  }
+  return { refs, legend }
+}
+
+export function planImage(targetKind: Target, targetId: string, canvas?: CanvasImageOverride): ImagePlan {
   const s = getSettings()
   const caps = IMAGE_CAPS[s.imageModel]
   if (!caps) throw new Error('โมเดลภาพไม่รองรับ')
@@ -214,52 +288,60 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
     const ep = D.getEpisode(sc.episodeId)!
     seriesId = ep.seriesId
     purpose = 'storyboard'
-    title = `storyboard · ${sc.title}`
-    prompt = String(sc.data.storyboardPrompt ?? '').trim()
+    title = canvas ? `storyboard (Canvas) · ${sc.title}` : `storyboard · ${sc.title}`
+    prompt = (canvas ? canvas.prompt : String(sc.data.storyboardPrompt ?? '')).trim()
     aspect = String(D.getSeries(seriesId)?.data.aspect ?? '16:9')
     // the grid this scene's storyboard should have; a prompt with another number of panels gets a warning (not blocked)
-    const { layout, note } = sceneLayout(sc, s.videoModel)
+    const layoutScene = canvas ? { duration: sc.duration, data: { storyboardLayout: canvas.layout || undefined } } : sc
+    const { layout, note } = sceneLayout(layoutScene, s.videoModel)
     if (note) warnings.push(note)
     const written = Math.max(0, ...[...prompt.matchAll(/^\s*panel\s+(\d+)\s*[:.]/gim)].map((m) => Number(m[1])))
     if (written && written !== layout.panels)
-      warnings.push(`prompt มี ${written} ช่อง แต่ตาราง storyboard ของซีนนี้คือ ${layout.cols}×${layout.rows} (${layout.panels} ช่อง) — ให้ AI เขียนใหม่ หรือเปลี่ยนตารางในซีน`)
-    // attach each scene asset's main image (uploaded or generated) so the line art matches the real look
-    const scAssets = [
-      ...sc.characterIds.map((id) => D.getAsset(id)),
-      ...(sc.locationId ? [D.getAsset(sc.locationId)] : []),
-      ...sc.propIds.map((id) => D.getAsset(id)),
-    ].filter((a): a is NonNullable<typeof a> => !!a)
-    refs = []
-    const legend: string[] = []
-    const KIND = { characters: 'character', locations: 'location', props: 'prop' } as const
-    for (const a of scAssets) {
-      // a character in a scene outfit: that outfit's picture, or the main image with the outfit given in words
-      const outfit = a.kind === 'characters' ? sceneOutfit(sc, a) : null
-      const m: { path: string; byText?: boolean } | null = a.kind === 'characters' ? castImage(sc, a) : mainImage(a)
-      if (!m) {
-        warnings.push(`${a.name} ยังไม่มีภาพหลัก — จะวาดจากคำบรรยายอย่างเดียว`)
-      } else {
-        const wear = outfit ? `the outfit "${outfit.name}"${outfit.description ? ` (${outfit.description})` : ''}` : ''
-        refs.push({ path: m.path, name: outfit && !m.byText ? `${a.name} · ${outfit.name}` : a.name })
-        legend.push(
-          `Image ${refs.length}: ${KIND[a.kind]} "${a.name}"` +
-            (!outfit ? '' : m.byText ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image` : ` in ${wear}`),
-        )
-      }
-      // the landmarks picked for this scene that have their own picture: an exact look of each spot
-      if (a.kind === 'locations')
-        for (const lm of sc.landmarks) {
-          const p = landmarkImage(a, lm)
-          if (!p) continue
-          refs.push({ path: p.path, name: `${a.name} · ${lm}` })
-          legend.push(`Image ${refs.length}: landmark "${lm}" (one spot inside location "${a.name}")`)
+      warnings.push(`prompt มี ${written} ช่อง แต่ตาราง storyboard ของซีนนี้คือ ${layout.cols}×${layout.rows} (${layout.panels} ช่อง) — ให้ AI เขียนใหม่ หรือเปลี่ยนตาราง`)
+    let legend: string[]
+    if (canvas) {
+      const built = buildCanvasStoryboardRefs(seriesId, canvas.refs, caps.maxRefs, warnings)
+      refs = built.refs
+      legend = built.legend
+    } else {
+      // attach each scene asset's main image (uploaded or generated) so the line art matches the real look
+      const scAssets = [
+        ...sc.characterIds.map((id) => D.getAsset(id)),
+        ...(sc.locationId ? [D.getAsset(sc.locationId)] : []),
+        ...sc.propIds.map((id) => D.getAsset(id)),
+      ].filter((a): a is NonNullable<typeof a> => !!a)
+      refs = []
+      legend = []
+      const KIND = { characters: 'character', locations: 'location', props: 'prop' } as const
+      for (const a of scAssets) {
+        // a character in a scene outfit: that outfit's picture, or the main image with the outfit given in words
+        const outfit = a.kind === 'characters' ? sceneOutfit(sc, a) : null
+        const m: { path: string; byText?: boolean } | null = a.kind === 'characters' ? castImage(sc, a) : mainImage(a)
+        if (!m) {
+          warnings.push(`${a.name} ยังไม่มีภาพหลัก — จะวาดจากคำบรรยายอย่างเดียว`)
+        } else {
+          const wear = outfit ? `the outfit "${outfit.name}"${outfit.description ? ` (${outfit.description})` : ''}` : ''
+          refs.push({ path: m.path, name: outfit && !m.byText ? `${a.name} · ${outfit.name}` : a.name })
+          legend.push(
+            `Image ${refs.length}: ${KIND[a.kind]} "${a.name}"` +
+              (!outfit ? '' : m.byText ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image` : ` in ${wear}`),
+          )
         }
-    }
-    // continue from the previous scene: its last frame sets where everyone starts in panel 1
-    const pf = sc.data.prevFrame as { path?: string; fromTitle?: string } | null | undefined
-    if (pf?.path) {
-      refs.push({ path: pf.path, name: `เฟรมสุดท้ายของ ${pf.fromTitle ?? 'ซีนก่อนหน้า'}` })
-      legend.push(`Image ${refs.length}: the LAST FRAME of the previous scene "${pf.fromTitle ?? ''}" — panel 1 continues from this moment (same positions, facing and light)`)
+        // the landmarks picked for this scene that have their own picture: an exact look of each spot
+        if (a.kind === 'locations')
+          for (const lm of sc.landmarks) {
+            const p = landmarkImage(a, lm)
+            if (!p) continue
+            refs.push({ path: p.path, name: `${a.name} · ${lm}` })
+            legend.push(`Image ${refs.length}: landmark "${lm}" (one spot inside location "${a.name}")`)
+          }
+      }
+      // continue from the previous scene: its last frame sets where everyone starts in panel 1
+      const pf = sc.data.prevFrame as { path?: string; fromTitle?: string } | null | undefined
+      if (pf?.path) {
+        refs.push({ path: pf.path, name: `เฟรมสุดท้ายของ ${pf.fromTitle ?? 'ซีนก่อนหน้า'}` })
+        legend.push(`Image ${refs.length}: the LAST FRAME of the previous scene "${pf.fromTitle ?? ''}" — panel 1 continues from this moment (same positions, facing and light)`)
+      }
     }
     legend.length = Math.min(legend.length, caps.maxRefs) // the rest is dropped below and reported as droppedRefs
     if (prompt && legend.length)
@@ -300,8 +382,8 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
 // ---------- run ----------
 const DIMS: Record<string, [number, number]> = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [1024, 1024] }
 
-export function startImage(targetKind: Target, targetId: string, confirmedPrompt: string): Generation {
-  const plan = planImage(targetKind, targetId)
+export function startImage(targetKind: Target, targetId: string, confirmedPrompt: string, canvas?: CanvasImageOverride): Generation {
+  const plan = planImage(targetKind, targetId, canvas)
   if (plan.problems.length) throw new Error(plan.problems.join(' · '))
   if (confirmedPrompt.trim() !== plan.prompt) throw new Error('prompt เปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
   const id = randomUUID()
@@ -309,11 +391,13 @@ export function startImage(targetKind: Target, targetId: string, confirmedPrompt
   if (plan.quality) params.quality = plan.quality
   if (plan.resolution) params.resolution = plan.resolution
   if (targetKind === 'scene') {
-    params.promptVersion = H.versionForGeneration(targetId, 'storyboardPrompt')
+    if (!canvas) params.promptVersion = H.versionForGeneration(targetId, 'storyboardPrompt')
+    else params.canvasNodeId = canvas.nodeId
     // the sheet's style (from the video model) and grid: captioned sheets get a no-text copy for the video model
     const sc = D.getScene(targetId)!
+    const layoutScene = canvas ? { duration: sc.duration, data: { storyboardLayout: canvas.layout || undefined } } : sc
     params.caption = sheetStyle(getSettings().videoModel).caption
-    params.gridRows = sceneLayout(sc, getSettings().videoModel).layout.rows
+    params.gridRows = sceneLayout(layoutScene, getSettings().videoModel).layout.rows
   }
   D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
@@ -425,7 +509,9 @@ async function run(id: string, plan: ImagePlan) {
   const versions = ((target.data[listKey] as ImageRef[] | undefined) ?? []).slice()
   const file = join(dir, `${plan.purpose}_v${versions.length + 1}${plan.mock ? '_mock' : ''}.${ext}`)
   writeFileSync(file, bytes)
-  const ref: ImageRef & { genId: string; model: string; cost: number | null; mock: boolean } = {
+  const gp = getGeneration(id)?.params ?? {}
+  const canvasNodeId = typeof gp.canvasNodeId === 'string' && gp.canvasNodeId ? gp.canvasNodeId : undefined
+  const ref: ImageRef & { genId: string; model: string; cost: number | null; mock: boolean; canvasNodeId?: string } = {
     path: relative(D.DATA_DIR, file),
     name: `v${versions.length + 1}`,
     addedAt: new Date().toISOString(),
@@ -433,17 +519,25 @@ async function run(id: string, plan: ImagePlan) {
     model: plan.model,
     cost,
     mock: plan.mock,
-    ...(plan.targetKind === 'scene' ? { promptVersion: (getGeneration(id)?.params.promptVersion as number | null | undefined) ?? null } : {}),
+    ...(canvasNodeId ? { canvasNodeId } : {}),
+    ...(plan.targetKind === 'scene' ? { promptVersion: (gp.promptVersion as number | null | undefined) ?? null } : {}),
   }
   // a storyboard with caption strips: also save a copy without them; the video model gets that one
-  const gp = getGeneration(id)?.params ?? {}
   if (plan.targetKind === 'scene' && gp.caption && !plan.mock) {
     const clean = file.replace(/(\.\w+)$/, '_clean.png')
     const removed = await stripCaptions(file, clean, Number(gp.gridRows) || undefined).catch(() => null)
     Object.assign(ref, removed ? { captions: gp.caption, clean: relative(D.DATA_DIR, clean) } : { captions: gp.caption, cleanFailed: true })
   }
-  versions.push(ref)
-  const data = { [listKey]: versions, [activeKey]: ref.path }
+  const fresh = plan.targetKind === 'asset' ? D.getAsset(plan.targetId) : D.getScene(plan.targetId)
+  if (!fresh) throw new Error('ข้อมูลถูกลบระหว่างเจน')
+  const freshVersions = ((fresh.data[listKey] as ImageRef[] | undefined) ?? []).slice()
+  freshVersions.push(ref)
+  const patchedCanvas = plan.targetKind === 'scene' && canvasNodeId ? patchCanvasNodeOutput(fresh.data.canvas, canvasNodeId, ref.path, id) : undefined
+  const data: Record<string, unknown> = {
+    [listKey]: freshVersions,
+    [activeKey]: ref.path,
+    ...(patchedCanvas ? { canvas: patchedCanvas } : {}),
+  }
   if (plan.targetKind === 'asset') D.updateAsset(plan.targetId, { data })
   else D.updateScene(plan.targetId, { data })
   finish(id, { status: 'done', cost, output: ref.path })

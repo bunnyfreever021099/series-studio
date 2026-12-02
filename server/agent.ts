@@ -264,7 +264,7 @@ function takeSummary(sc: Scene) {
 export function overview(seriesId: string) {
   const s = D.getSeries(seriesId)!
   const pick = (d: Data) =>
-    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|outfits|mainImageKind|useStoryboard|scene3d|viz3dAlbum)$/.test(k) && v !== '' && v != null))
+    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|outfits|mainImageKind|useStoryboard|scene3d|viz3dAlbum|canvas)$/.test(k) && v !== '' && v != null))
   const assets = (k: AssetKind) =>
     D.listAssets(seriesId, k).map((a) => {
       const m = mainImage(a)

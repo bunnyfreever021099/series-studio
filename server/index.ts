@@ -18,6 +18,7 @@ import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
 import * as VIZ from './viz3d.ts'
 import type { Viz3dShot } from '../shared/viz3d.ts'
+import { parseSceneCanvas, type CanvasImageOverride, type CanvasVideoOverride } from '../shared/canvas.ts'
 import * as OF from './outfits.ts'
 import * as BK from './backup.ts'
 import { createReadStream, createWriteStream, statSync } from 'node:fs'
@@ -489,6 +490,40 @@ app.delete('/api/scenes/:id/storyboards/clean', async (c) => {
     return c.json({ error: (e as Error).message }, 400)
   }
 })
+app.put('/api/scenes/:id/canvas', async (c) => {
+  const sc = D.getScene(c.req.param('id'))
+  if (!sc) return c.json(notFound, 404)
+  const body = await c.req.json<{ canvas?: unknown }>().catch(() => ({ canvas: undefined }))
+  const canvas = parseSceneCanvas(body.canvas)
+  if (!canvas) return c.json({ error: 'รูปแบบข้อมูล Canvas ไม่ถูกต้อง' }, 400)
+  return c.json(D.updateScene(sc.id, { data: { canvas } }))
+})
+app.post('/api/scenes/:id/canvas/images', async (c) => {
+  const sc = D.getScene(c.req.param('id'))
+  if (!sc) return c.json(notFound, 404)
+  const ep = D.getEpisode(sc.episodeId)
+  if (!ep) return c.json(notFound, 404)
+  const form = await c.req.formData()
+  const raw = form.get('file') ?? form.getAll('files')[0]
+  if (!(raw instanceof File)) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const ext = extname(raw.name).toLowerCase() || IMG_MIME[raw.type] || ''
+  if (!IMG_EXT.has(ext)) return c.json({ error: `ไฟล์ ${raw.name || '(ไม่มีชื่อ)'} ไม่ใช่รูปภาพ` }, 400)
+  if (raw.size > 25 * 1024 * 1024) return c.json({ error: `ไฟล์ ${raw.name || 'ภาพอ้างอิง'} ใหญ่เกิน 25 MB` }, 400)
+  const dir = join(D.DATA_DIR, 'series', ep.seriesId, 'scenes', sc.id, 'canvas')
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, `img_${Date.now()}_${randomUUID().slice(0, 8)}${ext}`)
+  writeFileSync(file, Buffer.from(await raw.arrayBuffer()))
+  const rel = relative(D.DATA_DIR, file).split(sep).join('/')
+  return c.json({ path: rel, name: raw.name || `canvas${ext}` }, 201)
+})
+app.post('/api/scenes/:id/canvas/suggest', async (c) => {
+  try {
+    const body = await c.req.json<P.CanvasSuggestRequest>()
+    return c.json(await P.suggestSceneForCanvas(c.req.param('id'), body))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 
 // ---------- settings ----------
 app.get('/api/settings', async (c) =>
@@ -650,14 +685,24 @@ app.get('/api/generate/image/:kind/:id/plan', (c) => {
     return c.json({ error: (e as Error).message }, 400)
   }
 })
+app.post('/api/generate/image/:kind/:id/plan', async (c) => {
+  const k = c.req.param('kind')
+  if (!isTarget(k)) return c.json(notFound, 404)
+  try {
+    const { canvas } = await c.req.json<{ canvas?: CanvasImageOverride }>().catch(() => ({ canvas: undefined }))
+    return c.json(IMG.planImage(k, c.req.param('id'), canvas))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 // Spends money unless mock mode is on. The web app only calls this from the confirm dialog.
 app.post('/api/generate/image/:kind/:id', async (c) => {
   const k = c.req.param('kind')
   if (!isTarget(k)) return c.json(notFound, 404)
   try {
-    const { prompt, confirm } = await c.req.json<{ prompt: string; confirm: boolean }>()
+    const { prompt, confirm, canvas } = await c.req.json<{ prompt: string; confirm: boolean; canvas?: CanvasImageOverride }>()
     if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
-    return c.json(IMG.startImage(k, c.req.param('id'), prompt), 202)
+    return c.json(IMG.startImage(k, c.req.param('id'), prompt, canvas), 202)
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }
@@ -696,12 +741,20 @@ app.get('/api/generate/video/:sceneId/plan', (c) => {
     return c.json({ error: (e as Error).message }, 400)
   }
 })
+app.post('/api/generate/video/:sceneId/plan', async (c) => {
+  try {
+    const { canvas } = await c.req.json<{ canvas?: CanvasVideoOverride }>().catch(() => ({ canvas: undefined }))
+    return c.json(VID.planVideo(c.req.param('sceneId'), canvas))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
 // Spends money unless mock mode is on. Requires the exact prompt and price the user saw.
 app.post('/api/generate/video/:sceneId', async (c) => {
   try {
-    const { prompt, usd, confirm } = await c.req.json<{ prompt: string; usd: number; confirm: boolean }>()
+    const { prompt, usd, confirm, canvas } = await c.req.json<{ prompt: string; usd: number; confirm: boolean; canvas?: CanvasVideoOverride }>()
     if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
-    return c.json(VID.startVideo(c.req.param('sceneId'), prompt, usd), 202)
+    return c.json(VID.startVideo(c.req.param('sceneId'), prompt, usd, canvas), 202)
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }

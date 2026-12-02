@@ -12,6 +12,7 @@ const AssetEditor = lazy(() => import('./pages/AssetEditor.tsx'))
 const Location3DPage = lazy(() => import('./pages/Location3DPage.tsx'))
 const EpisodePage = lazy(() => import('./pages/EpisodePage.tsx'))
 const ScenePage = lazy(() => import('./pages/ScenePage.tsx'))
+const SceneCanvasPage = lazy(() => import('./pages/SceneCanvasPage.tsx'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage.tsx'))
 
 const page = (el: React.ReactNode) => <Suspense fallback={<Spinner />}>{el}</Suspense>
@@ -31,6 +32,7 @@ export default function App() {
         <Route path="locations/:aid/3d" element={page(<Location3DPage />)} />
         <Route path="episodes/:eid" element={page(<EpisodePage />)} />
         <Route path="episodes/:eid/scenes/:scid" element={page(<ScenePage />)} />
+        <Route path="episodes/:eid/scenes/:scid/canvas" element={page(<SceneCanvasPage />)} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -4,6 +4,7 @@ import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, ImageIcon, StarFillIcon, StarIcon, TrashIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { SceneBudgetNote } from './Budget.tsx'
 import { api3, fileUrl, thumbProps, thumbUrl, type Generation, type ImagePlan, type VersionRef, type ImageTarget } from '../api.ts'
+import type { CanvasImageOverride } from '../../../shared/canvas.ts'
 
 const usd = (n: number | null | undefined, digits = 3) => (n == null ? '—' : `$${n.toFixed(digits)}`)
 
@@ -12,10 +13,11 @@ const usd = (n: number | null | undefined, digits = 3) => (n == null ? '—' : `
  * Nothing is sent to OpenRouter until the user presses the confirm button.
  */
 export function GenerateImageDialog({
-  kind, id, onDone, onStarted, onClose,
+  kind, id, canvasOverride, onDone, onStarted, onClose,
 }: {
   kind: ImageTarget
   id: string
+  canvasOverride?: CanvasImageOverride
   onDone: () => void
   /** called once the user confirmed and the generation started */
   onStarted?: (g: Generation) => void
@@ -26,17 +28,20 @@ export function GenerateImageDialog({
   const [gen, setGen] = useState<Generation | null>(null)
   const [elapsed, setElapsed] = useState(0)
   const timer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const overrideRef = useRef(canvasOverride)
+  overrideRef.current = canvasOverride
+  const overrideKey = canvasOverride ? JSON.stringify(canvasOverride) : ''
 
   useEffect(() => {
-    api3.planImage(kind, id).then(setPlan).catch((e: Error) => setErr(e.message))
+    api3.planImage(kind, id, overrideRef.current).then(setPlan).catch((e: Error) => setErr(e.message))
     return () => { if (timer.current) clearInterval(timer.current) }
-  }, [kind, id])
+  }, [kind, id, overrideKey])
 
   const start = async () => {
     if (!plan) return
     setErr(null)
     try {
-      const g = await api3.startImage(kind, id, plan.prompt)
+      const g = await api3.startImage(kind, id, plan.prompt, overrideRef.current)
       setGen(g)
       onStarted?.(g)
       const t0 = Date.now()

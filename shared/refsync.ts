@@ -35,6 +35,8 @@ function roleLine(r: RefItem, mode: 'seedance' | 'wan' | 'magi2' = 'seedance'): 
       return `${t} is the location reference for ${r.name}: use its architecture, materials, colours and lighting.`
     case 'prop':
       return `${t} is the ${r.name} prop: use only its shape, material and colour.`
+    case 'custom':
+      return `${t} is a custom reference image "${r.name}": use it as visual reference for the scene.`
   }
 }
 /** Sentence for Gemini prompts (images named in words, never numbered). */

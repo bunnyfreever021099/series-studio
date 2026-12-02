@@ -12,8 +12,10 @@ import { secrets } from './secrets.ts'
 import { getSettings, videoProviderOf, type VideoProviderId } from './settings.ts'
 import * as WS from './wavespeed.ts'
 import { mainImage, landmarkImage, castImage } from '../shared/mainImage.ts'
-import { dataUrl, finish, getGeneration, type Generation } from './images.ts'
+import { assertSeriesMediaPath, dataUrl, finish, getGeneration, patchCanvasNodeOutput, type Generation } from './images.ts'
 import { maybeAutoReview } from './review.ts'
+import { layoutById } from '../shared/storyboardLayout.ts'
+import type { CanvasReviewSnapshot, CanvasVideoOverride } from '../shared/canvas.ts'
 import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30, MAGI_2, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
@@ -118,7 +120,21 @@ export function activeStoryboard(data: Record<string, unknown>): {
   return { path: v.path, original: v.path, cleaned: false, cleanFailed: !!v.cleanFailed }
 }
 
-export function planVideo(sceneId: string): VideoPlan {
+function resolveCanvasStoryboardRef(data: Record<string, unknown>, safePath: string) {
+  const versions = (data.storyboards as StoryboardVersion[] | undefined) ?? []
+  const v = versions.find((x) => x.path === safePath || x.clean === safePath)
+  if (!v) return { path: safePath, note: undefined as string | undefined, cleanFailed: false }
+  if (v.clean) {
+    const abs = resolve(D.DATA_DIR, v.clean)
+    if (abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) {
+      return { path: v.clean, note: 'ตัดแถบข้อความแล้ว', cleanFailed: false }
+    }
+    return { path: v.path, note: undefined, cleanFailed: !!v.captions }
+  }
+  return { path: v.path, note: undefined, cleanFailed: !!v.cleanFailed }
+}
+
+export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoPlan {
   const s = getSettings()
   const caps = VIDEO_CAPS[s.videoModel]
   if (!caps) throw new Error('โมเดลวิดีโอไม่รองรับ')
@@ -126,23 +142,47 @@ export function planVideo(sceneId: string): VideoPlan {
   if (!sc) throw new Error('ไม่พบซีน')
   const ep = D.getEpisode(sc.episodeId)!
   const series = D.getSeries(ep.seriesId)!
-  const all = [...D.listAssets(series.id, 'characters'), ...D.listAssets(series.id, 'locations'), ...D.listAssets(series.id, 'props')]
-  const byId = Object.fromEntries(all.map((a) => [a.id, a]))
-  const sb = activeStoryboard(sc.data)
-  const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId).map((r) => ({
-    ...r,
-    ...(r.kind === 'storyboard' && sb.cleaned ? { note: 'ตัดแถบข้อความแล้ว' } : {}),
-    path:
-      r.kind === 'storyboard'
-        ? sb.path
-        : r.kind === 'prevframe'
-          ? ((sc.data.prevFrame as { path?: string } | null | undefined)?.path ?? null)
-        : r.kind === 'landmark'
-          ? (r.id && byId[r.id] ? (landmarkImage(byId[r.id], r.name)?.path ?? null) : null)
-          : r.kind === 'character' && r.id && byId[r.id] ? (castImage(sc, byId[r.id])?.path ?? null) // the scene's outfit
-          : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
-  }))
-  const prompt = String(sc.data.videoPrompt ?? '').trim()
+  let refs: (RefItem & { path: string | null; note?: string })[]
+  let hasCleanFailedSb = false
+  if (canvas) {
+    refs = canvas.refs.map((r, i) => {
+      const base: RefItem = {
+        n: i + 1,
+        kind: r.kind,
+        id: r.id,
+        name: r.name,
+        ...(r.outfit ? { outfit: r.outfit } : {}),
+        ...(r.outfitByText ? { outfitByText: r.outfitByText } : {}),
+      }
+      if (!r.path) return { ...base, path: null }
+      const safePath = assertSeriesMediaPath(series.id, r.path)
+      if (r.kind === 'storyboard') {
+        const sb = resolveCanvasStoryboardRef(sc.data, safePath)
+        if (sb.cleanFailed) hasCleanFailedSb = true
+        return { ...base, path: sb.path, ...(sb.note ? { note: sb.note } : {}) }
+      }
+      return { ...base, path: safePath }
+    })
+  } else {
+    const all = [...D.listAssets(series.id, 'characters'), ...D.listAssets(series.id, 'locations'), ...D.listAssets(series.id, 'props')]
+    const byId = Object.fromEntries(all.map((a) => [a.id, a]))
+    const sb = activeStoryboard(sc.data)
+    hasCleanFailedSb = sc.data.useStoryboard !== false && sb.cleanFailed
+    refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId).map((r) => ({
+      ...r,
+      ...(r.kind === 'storyboard' && sb.cleaned ? { note: 'ตัดแถบข้อความแล้ว' } : {}),
+      path:
+        r.kind === 'storyboard'
+          ? sb.path
+          : r.kind === 'prevframe'
+            ? ((sc.data.prevFrame as { path?: string } | null | undefined)?.path ?? null)
+          : r.kind === 'landmark'
+            ? (r.id && byId[r.id] ? (landmarkImage(byId[r.id], r.name)?.path ?? null) : null)
+            : r.kind === 'character' && r.id && byId[r.id] ? (castImage(sc, byId[r.id])?.path ?? null) // the scene's outfit
+            : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
+    }))
+  }
+  const prompt = (canvas ? canvas.prompt : String(sc.data.videoPrompt ?? '')).trim()
   const aspect = String(series.data.aspect ?? '16:9')
   const resolution = caps.resolutions.includes(s.videoResolution) ? s.videoResolution : caps.resolutions[0]
   const duration = sc.duration
@@ -153,9 +193,9 @@ export function planVideo(sceneId: string): VideoPlan {
 
   if (!prompt) problems.push('ยังไม่มี prompt วิดีโอ')
   if (validation.errors.length) problems.push(`prompt ไม่ผ่านตัวตรวจ ${validation.errors.length} ข้อ — แก้ก่อน`)
-  if (sc.data.useStoryboard !== false && sb.cleanFailed)
+  if (hasCleanFailedSb)
     warnings.push('ตัดแถบข้อความใต้ช่องของ storyboard นี้อัตโนมัติไม่สำเร็จ — จะส่งภาพต้นฉบับที่มีข้อความไปให้โมเดลวิดีโอ (โมเดลอาจคัดลอกข้อความเข้าวิดีโอ แนะนำให้สร้าง storyboard ใหม่)')
-  for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
+  for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : r.kind === 'custom' ? `ภาพอัปโหลด ${r.name}` : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
   if (duration < caps.durations[0] || duration > caps.durations[1]) problems.push(`โมเดลนี้ทำได้ ${caps.durations[0]}–${caps.durations[1]} วิ แต่ซีนยาว ${duration} วิ`)
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   // Gemini Omni with reference images: 3–10 s and at most 10 images (Runware docs, reference-driven video)
@@ -183,21 +223,47 @@ export function planVideo(sceneId: string): VideoPlan {
     )
   }
   return {
-    sceneId, seriesId: series.id, title: `${sc.title} · EP${String(ep.number).padStart(2, '0')}`, provider, model: s.videoModel,
+    sceneId, seriesId: series.id, title: `${canvas ? '(Canvas) ' : ''}${sc.title} · EP${String(ep.number).padStart(2, '0')}`, provider, model: s.videoModel,
     resolution, aspect, duration, audio, prompt, refs, validation,
     estimate: { usd, basis: `${caps.priceNote} · ${duration} วิ × $${caps.perSecond(resolution, w, h).toFixed(4)}` },
     mock: s.mockGeneration, hasKey, problems, warnings, running: runningRow?.id ?? null,
   }
 }
 
-export function startVideo(sceneId: string, confirmedPrompt: string, confirmedUsd: number): Generation {
-  const plan = planVideo(sceneId)
+export function startVideo(sceneId: string, confirmedPrompt: string, confirmedUsd: number, canvas?: CanvasVideoOverride): Generation {
+  const plan = planVideo(sceneId, canvas)
   if (plan.running) throw new Error('มีวิดีโอกำลังสร้างอยู่ — สร้างได้ทีละคลิป')
   if (plan.problems.length) throw new Error(plan.problems.join(' · '))
   if (confirmedPrompt.trim() !== plan.prompt) throw new Error('prompt เปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
   if (Math.abs(confirmedUsd - plan.estimate.usd) > 0.0005) throw new Error('ราคาเปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
   const id = randomUUID()
-  const params = { provider: plan.provider, resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio, promptVersion: H.versionForGeneration(sceneId, 'videoPrompt') }
+  let canvasExtra: Record<string, unknown> = {}
+  if (canvas) {
+    const origSb = canvas.refs.find((r) => r.kind === 'storyboard' && r.path)
+    const sbp = canvas.storyboardContext?.prompt?.trim() ?? ''
+    const panelNums = [...sbp.matchAll(/^\s*panel\s+(\d+)\s*[:.]/gim)].map((m) => Number(m[1]))
+    const sbPanels = panelNums.length ? Math.max(...panelNums) : canvas.storyboardContext?.layout ? layoutById(canvas.storyboardContext.layout)?.panels : undefined
+    const canvasReview: CanvasReviewSnapshot = {
+      prompt: plan.prompt,
+      storyboardPath: origSb?.path ? assertSeriesMediaPath(plan.seriesId, origSb.path) : null,
+      ...(sbp ? { storyboardPrompt: sbp } : {}),
+      ...(sbPanels ? { storyboardPanels: sbPanels } : {}),
+      refs: canvas.refs
+        .filter((r): r is typeof r & { path: string } => r.kind !== 'storyboard' && !!r.path)
+        .map((r) => ({
+          kind: r.kind,
+          name: r.name,
+          path: assertSeriesMediaPath(plan.seriesId, r.path),
+          ...(r.outfit ? { outfit: r.outfit } : {}),
+          ...(r.outfitByText ? { outfitByText: r.outfitByText } : {}),
+        })),
+    }
+    canvasExtra = { canvasNodeId: canvas.nodeId, canvasReview }
+  }
+  const params = {
+    provider: plan.provider, resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio,
+    ...(canvas ? canvasExtra : { promptVersion: H.versionForGeneration(sceneId, 'videoPrompt') }),
+  }
   D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, plan.seriesId, 'scene', sceneId, 'video', 'video', plan.model, JSON.stringify(params), plan.prompt,
@@ -314,12 +380,15 @@ async function saveTake(id: string, bytes: Buffer, cost: number | null) {
   const takes = ((sc.data.takes as ImageRef[] | undefined) ?? []).slice()
   const file = join(dir, `take${takes.length + 1}${g.mock ? '_mock' : ''}.mp4`)
   writeFileSync(file, bytes)
+  const canvasNodeId = typeof g.params.canvasNodeId === 'string' && g.params.canvasNodeId ? g.params.canvasNodeId : undefined
   const ref = {
     path: relative(D.DATA_DIR, file), name: `take ${takes.length + 1}`, addedAt: new Date().toISOString(),
     genId: id, model: g.model, cost, mock: g.mock, params: g.params, promptVersion: (g.params.promptVersion as number | null | undefined) ?? null,
+    ...(canvasNodeId ? { canvasNodeId } : {}),
   }
   takes.push(ref)
-  D.updateScene(sc.id, { data: { takes, activeTake: ref.path } })
+  const patchedCanvas = canvasNodeId ? patchCanvasNodeOutput(sc.data.canvas, canvasNodeId, ref.path, id) : undefined
+  D.updateScene(sc.id, { data: { takes, activeTake: ref.path, ...(patchedCanvas ? { canvas: patchedCanvas } : {}) } })
   maybeAutoReview(sc.id, ref.path)
   finish(id, { status: 'done', cost, output: ref.path })
 }
