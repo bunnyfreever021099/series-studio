@@ -9,11 +9,12 @@ import { promisify } from 'node:util'
 import * as D from './db.ts'
 import * as H from './history.ts'
 import { secrets } from './secrets.ts'
-import { getSettings } from './settings.ts'
+import { getSettings, videoProviderOf, type VideoProviderId } from './settings.ts'
+import * as WS from './wavespeed.ts'
 import { mainImage, landmarkImage, castImage } from '../shared/mainImage.ts'
 import { dataUrl, finish, getGeneration, type Generation } from './images.ts'
 import { maybeAutoReview } from './review.ts'
-import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30, type RefItem, type ValidationResult } from '../shared/validate.ts'
+import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30, MAGI_2, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 const run = promisify(execFile)
@@ -60,12 +61,21 @@ export const VIDEO_CAPS: Record<string, {
     perSecond: (res) => ({ '480p': 0.05, '720p': 0.1, '1080p': 0.2 })[res] ?? 0.2,
     priceNote: 'ราคาต่อวินาทีตามความละเอียด (OpenRouter: 480p $0.05 · 720p $0.10 · 1080p $0.20)',
   },
+  [MAGI_2]: {
+    durations: [4, 30],
+    resolutions: ['1080p'],
+    aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+    audioOptional: true,
+    perSecond: () => 0.08,
+    priceNote: 'WaveSpeed AI · 1080p คงที่ $0.08/วินาที (ไม่คิดค่าเสียงและภาพอ้างอิงเพิ่ม)',
+  },
 }
 
 export interface VideoPlan {
   sceneId: string
   seriesId: string
   title: string
+  provider: VideoProviderId
   model: string
   resolution: string
   aspect: string
@@ -149,18 +159,22 @@ export function planVideo(sceneId: string): VideoPlan {
   if (duration < caps.durations[0] || duration > caps.durations[1]) problems.push(`โมเดลนี้ทำได้ ${caps.durations[0]}–${caps.durations[1]} วิ แต่ซีนยาว ${duration} วิ`)
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   // Gemini Omni with reference images: 3–10 s and at most 10 images (Runware docs, reference-driven video)
+  const provider = videoProviderOf(s.videoModel)
   if (s.videoModel === GEMINI_OMNI && refs.length && duration > 10) problems.push(`Gemini Omni ที่แนบภาพอ้างอิงทำได้ไม่เกิน 10 วิ แต่ซีนยาว ${duration} วิ`)
   if (s.videoModel === GEMINI_OMNI && refs.length > 10) problems.push(`Gemini Omni รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
   if (s.videoModel === WAN_30 && refs.length > 10) problems.push(`Wan 3.0 รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
-  if (s.videoResolution !== resolution) problems.push(`โมเดลนี้ไม่มี ${s.videoResolution} — เปลี่ยนที่หน้าตั้งค่า`)
-  const hasKey = !!secrets.getOpenRouterKey()
-  if (!hasKey && !s.mockGeneration) problems.push('ยังไม่ได้ใส่ OpenRouter API key')
+  if (s.videoModel === MAGI_2 && refs.length > 10) problems.push(`MAGI-2 รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
+  if (caps.resolutions.length > 1 && s.videoResolution !== resolution) problems.push(`โมเดลนี้ไม่มี ${s.videoResolution} — เปลี่ยนที่หน้าตั้งค่า`)
+  const hasKey = provider === 'wavespeed' ? !!secrets.getWavespeedKey() : !!secrets.getOpenRouterKey()
+  if (!hasKey && !s.mockGeneration) {
+    problems.push(provider === 'wavespeed' ? 'ยังไม่ได้ใส่ WaveSpeed API key (หน้าตั้งค่า)' : 'ยังไม่ได้ใส่ OpenRouter API key')
+  }
   const runningRow = D.db.prepare(`SELECT id FROM generations WHERE media='video' AND status='running' LIMIT 1`).get() as { id: string } | undefined
 
   const [w, h] = SIZE[aspect]?.[resolution] ?? [854, 480]
   const usd = caps.perSecond(resolution, w, h) * duration
   return {
-    sceneId, seriesId: series.id, title: `${sc.title} · EP${String(ep.number).padStart(2, '0')}`, model: s.videoModel,
+    sceneId, seriesId: series.id, title: `${sc.title} · EP${String(ep.number).padStart(2, '0')}`, provider, model: s.videoModel,
     resolution, aspect, duration, audio, prompt, refs, validation,
     estimate: { usd, basis: `${caps.priceNote} · ${duration} วิ × $${caps.perSecond(resolution, w, h).toFixed(4)}` },
     mock: s.mockGeneration, hasKey, problems, warnings, running: runningRow?.id ?? null,
@@ -174,7 +188,7 @@ export function startVideo(sceneId: string, confirmedPrompt: string, confirmedUs
   if (confirmedPrompt.trim() !== plan.prompt) throw new Error('prompt เปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
   if (Math.abs(confirmedUsd - plan.estimate.usd) > 0.0005) throw new Error('ราคาเปลี่ยนไประหว่างยืนยัน — เปิดหน้ายืนยันใหม่')
   const id = randomUUID()
-  const params = { resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio, promptVersion: H.versionForGeneration(sceneId, 'videoPrompt') }
+  const params = { provider: plan.provider, resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio, promptVersion: H.versionForGeneration(sceneId, 'videoPrompt') }
   D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     id, plan.seriesId, 'scene', sceneId, 'video', 'video', plan.model, JSON.stringify(params), plan.prompt,
@@ -203,6 +217,19 @@ export async function opaqueRef(path: string, model: string) {
 }
 
 async function submit(id: string, plan: VideoPlan) {
+  if (plan.provider === 'wavespeed') {
+    const imageAbsPaths = plan.refs.map((r) => resolve(D.DATA_DIR, r.path!))
+    const { jobId } = await WS.submitMagi2({
+      prompt: plan.prompt,
+      imageAbsPaths,
+      duration: plan.duration,
+      aspect: plan.aspect,
+      audio: plan.audio,
+    })
+    setParams(id, { jobId }) // stored so polling can resume after a server restart
+    await pollWavespeed(id, jobId, plan.estimate.usd)
+    return
+  }
   const refPaths = await Promise.all(plan.refs.map((r) => opaqueRef(r.path!, plan.model)))
   const body: Record<string, unknown> = {
     model: plan.model,
@@ -223,6 +250,11 @@ async function submit(id: string, plan: VideoPlan) {
   if (!r.ok || !json.id) throw new Error(`OpenRouter ${r.status}: ${json.error?.message ?? 'ส่งงานไม่สำเร็จ'}`)
   setParams(id, { jobId: json.id }) // stored so polling can resume after a server restart
   await poll(id, json.id)
+}
+
+async function pollWavespeed(id: string, jobId: string, fallbackCost: number | null) {
+  const { bytes, cost } = await WS.pollPrediction(jobId, (status) => setParams(id, { remoteStatus: status }))
+  await saveTake(id, bytes, cost ?? fallbackCost)
 }
 
 async function poll(id: string, jobId: string) {
@@ -289,11 +321,13 @@ export function resumeVideoJobs() {
   for (const { id } of rows) {
     const g = getGeneration(id)!
     const jobId = g.params.jobId as string | undefined
+    const provider = (g.params.provider as VideoProviderId | undefined) ?? 'openrouter'
     if (g.mock || !jobId) {
-      finish(id, { status: 'error', error: 'server เริ่มใหม่ระหว่างส่งงาน — ถ้าไม่ใช่โหมดทดสอบ ตรวจที่ OpenRouter ว่ามีงานค้างไหม' })
+      finish(id, { status: 'error', error: 'server เริ่มใหม่ระหว่างส่งงาน — ถ้าไม่ใช่โหมดทดสอบ ตรวจที่ผู้ให้บริการว่ามีงานค้างไหม' })
       continue
     }
-    void poll(id, jobId).catch((e: Error) => finish(id, { status: 'error', error: e.message }))
+    const p = provider === 'wavespeed' ? pollWavespeed(id, jobId, g.estimate) : poll(id, jobId)
+    void p.catch((e: Error) => finish(id, { status: 'error', error: e.message }))
   }
 }
 

@@ -12,6 +12,7 @@ const FILE = join(DIR, 'credentials.json')
 interface SecretFile {
   deviceId?: string
   openrouterKey?: string
+  wavespeedKey?: string
   pi?: Record<string, Credential>
 }
 
@@ -45,6 +46,14 @@ export const secrets = {
       const s = load()
       if (key) s.openrouterKey = key
       else delete s.openrouterKey
+      save(s)
+    }),
+  getWavespeedKey: () => load().wavespeedKey ?? process.env.WAVESPEED_API_KEY,
+  setWavespeedKey: (key: string | null) =>
+    locked(() => {
+      const s = load()
+      if (key) s.wavespeedKey = key
+      else delete s.wavespeedKey
       save(s)
     }),
   /** Is a pi-ai credential stored for this provider id (sync, for plan checks)? */

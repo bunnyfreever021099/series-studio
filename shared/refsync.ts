@@ -15,16 +15,16 @@ export const snapshot = (refs: RefItem[]): RefSnap[] => refs.map((r) => ({ key: 
 
 export const sameRefs = (a: RefSnap[], b: RefSnap[]) => a.length === b.length && a.every((x, i) => x.key === b[i].key && x.n === b[i].n)
 
-/** Role line for an image added after the prompt was written (one line per image: "@img3 is …" / "Image 3 is …"). */
-function roleLine(r: RefItem, wan = false): string {
-  const t = wan ? `Image ${r.n}` : `@img${r.n}`
+/** Role line for an image added after the prompt was written (one line per image: "@img3 is …" / "@Image3 is …" / "Image 3 is …"). */
+function roleLine(r: RefItem, mode: 'seedance' | 'wan' | 'magi2' = 'seedance'): string {
+  const t = mode === 'wan' ? `Image ${r.n}` : mode === 'magi2' ? `@Image${r.n}` : `@img${r.n}`
   switch (r.kind) {
     case 'prevframe':
       return `${t} is the last frame of the previous scene "${r.name}": this clip starts exactly from that moment — same positions, facing, outfits and light. It is not a separate shot.`
     case 'landmark':
       return `${t} is a picture of one spot of the location, "${r.name}": use it for exactly how that spot looks whenever the action is there.`
     case 'storyboard':
-      return wan
+      return mode !== 'seedance'
         ? `${t} is the soft pencil storyboard sheet: use ${t} only as shot guidance; do not generate video from it as a single image, and do not adopt its pencil-sketch style, borders or panel layout.`
         : `${t} is the black-and-white line-art storyboard sheet: use it only for shot order and approximate composition; do not adopt its line-art style, borders or panel layout.`
     case 'character':
@@ -46,14 +46,15 @@ function geminiLine(r: RefItem): string | null {
 const inWords = (s: RefSnap) =>
   s.kind === 'prevframe' ? `the previous scene's last frame` : s.kind === 'storyboard' ? 'the storyboard' : s.kind === 'landmark' ? `the spot "${s.name}"` : s.name
 
-/** style: 'seedance' = @imgN tags, 'wan' = "Image N" citations, 'gemini' = images named in words. */
-export function syncPrompt(prompt: string, old: RefSnap[], now: RefItem[], style: 'seedance' | 'wan' | 'gemini'): string {
+/** style: 'seedance' = @imgN tags, 'magi2' = @ImageN tags, 'wan' = "Image N" citations, 'gemini' = images named in words. */
+export function syncPrompt(prompt: string, old: RefSnap[], now: RefItem[], style: 'seedance' | 'wan' | 'gemini' | 'magi2'): string {
   const gemini = style === 'gemini'
   const wan = style === 'wan'
-  const TAG = wan ? /\bImage (\d+)\b/g : /@img(\d+)\b/gi
-  const AT_START = wan ? /^Image (\d+)\b/ : /^@img(\d+)\b/i
-  const BRACKET = wan ? /\s*\(Image (\d+)\)/g : /\s*\(@img(\d+)\)/gi
-  const tagOf = (n: number) => (wan ? `Image ${n}` : `@img${n}`)
+  const magi2 = style === 'magi2'
+  const TAG = wan ? /\bImage (\d+)\b/g : magi2 ? /@Image(\d+)\b/gi : /@img(\d+)\b/gi
+  const AT_START = wan ? /^Image (\d+)\b/ : magi2 ? /^@Image(\d+)\b/i : /^@img(\d+)\b/i
+  const BRACKET = wan ? /\s*\(Image (\d+)\)/g : magi2 ? /\s*\(@Image(\d+)\)/gi : /\s*\(@img(\d+)\)/gi
+  const tagOf = (n: number) => (wan ? `Image ${n}` : magi2 ? `@Image${n}` : `@img${n}`)
   const nowKeys = new Map(now.map((r) => [refKey(r), r]))
   const oldKeys = new Set(old.map((o) => o.key))
   const added = now.filter((r) => !oldKeys.has(refKey(r)))
@@ -96,8 +97,8 @@ export function syncPrompt(prompt: string, old: RefSnap[], now: RefItem[], style
     // Wan prose has no role block: after the first paragraph (the overall description)
     const firstBreak = wan ? Math.max(1, lines.findIndex((l) => !l.trim())) : -1
     const at = after ? after.i + 1 : before ? before.i : head >= 0 ? head + 1 : wan ? firstBreak : -1
-    if (at >= 0) lines.splice(at, 0, roleLine(r, wan))
-    else lines.push('', roleLine(r, wan))
+    if (at >= 0) lines.splice(at, 0, roleLine(r, magi2 ? 'magi2' : wan ? 'wan' : 'seedance'))
+    else lines.push('', roleLine(r, magi2 ? 'magi2' : wan ? 'wan' : 'seedance'))
   }
   return lines.join('\n')
 }

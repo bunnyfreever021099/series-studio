@@ -35,7 +35,7 @@ export function afterSceneUpdate(id: string, patch: Partial<Scene>) {
     }
     if (sameRefs(old, now)) return
     // the prompt's own form decides (it may have been written for another model than the one in Settings now)
-    const style = /@img\d+/i.test(prompt) ? 'seedance' : /\bImage \d+\b/.test(prompt) ? 'wan' : promptStyle(getSettings().videoModel)
+    const style = /@Image\d+/i.test(prompt) ? 'magi2' : /@img\d+/i.test(prompt) ? 'seedance' : /\bImage \d+\b/i.test(prompt) ? 'wan' : promptStyle(getSettings().videoModel)
     const next = syncPrompt(prompt, old, refs, style)
     H.withSource('auto', () => D.updateScene(id, { data: { videoPrompt: next, videoRefs: now } }))
   } finally {

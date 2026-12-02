@@ -27,6 +27,14 @@
       "sources": []
     },
     {
+      "name": "video_prompt_magi2.md",
+      "title": "กฎ prompt วิดีโอ (MAGI-2 Reference-to-Video)",
+      "usedBy": [
+        "prompt วิดีโอ (เมื่อเลือก MAGI-2)"
+      ],
+      "sources": []
+    },
+    {
       "name": "video_prompt_examples.md",
       "title": "ตัวอย่าง prompt วิดีโอ",
       "usedBy": [

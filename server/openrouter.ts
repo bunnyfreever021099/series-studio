@@ -41,7 +41,7 @@ export async function modelCatalog() {
   const vlist = ((videos.data ?? videos) as Record<string, unknown>[]) ?? []
   const ilist = (images.data as Record<string, unknown>[]) ?? []
   const data = {
-    video: VIDEO_MODELS.map((m) => {
+    video: VIDEO_MODELS.filter((m) => m.provider === 'openrouter').map((m) => {
       const v = vlist.find((x) => x.id === m.id)
       return {
         ...m,
@@ -53,7 +53,7 @@ export async function modelCatalog() {
         pricing: (v?.pricing_skus as Record<string, string>) ?? {},
       }
     }),
-    image: IMAGE_MODELS.filter((m) => !m.id.startsWith('chatgpt/')).map((m) => {
+    image: IMAGE_MODELS.filter((m) => m.provider === 'openrouter').map((m) => {
       const i = ilist.find((x) => x.id === m.id)
       return { ...m, found: !!i, pricing: (i?.pricing as Record<string, string>) ?? {} }
     }),

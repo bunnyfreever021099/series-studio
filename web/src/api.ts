@@ -69,7 +69,8 @@ import type { RefItem, ValidationResult } from '../../shared/validate.ts'
 export interface SettingsResponse {
   mcp?: { url: string; appDir: string }
   settings: {
-    provider: 'openrouter'
+    imageProvider: 'openrouter' | 'chatgpt'
+    videoProvider: 'openrouter' | 'wavespeed'
     imageModel: string
     videoModel: string
     videoResolution: string
@@ -83,10 +84,13 @@ export interface SettingsResponse {
     chatAgent: string
     chatAgentCommand: string
   }
-  imageModels: { id: string; label: string }[]
-  videoModels: { id: string; label: string }[]
+  imageProviders: { id: 'openrouter' | 'chatgpt'; label: string }[]
+  videoProviders: { id: 'openrouter' | 'wavespeed'; label: string }[]
+  imageModels: { id: string; label: string; provider: 'openrouter' | 'chatgpt' }[]
+  videoModels: { id: string; label: string; provider: 'openrouter' | 'wavespeed' }[]
   chatProviders: { id: 'openai' | 'openai-codex'; label: string; hint: string }[]
   openrouterKey: string | null
+  wavespeedKey: string | null
   chat: Record<string, { signedIn: boolean; expires?: number }>
 }
 export interface Catalog {
@@ -106,6 +110,9 @@ export const api2 = {
   setOpenRouterKey: (key: string | null) => req<{ openrouterKey: string | null }>('PUT', '/api/settings/openrouter-key', { key }),
   testOpenRouterKey: () =>
     req<{ ok: boolean; error?: string; label?: string; usage?: number; limit?: number | null; limitRemaining?: number | null }>('POST', '/api/settings/openrouter-key/test'),
+  setWavespeedKey: (key: string | null) => req<{ wavespeedKey: string | null }>('PUT', '/api/settings/wavespeed-key', { key }),
+  testWavespeedKey: () =>
+    req<{ ok: boolean; error?: string; balance?: number | null }>('POST', '/api/settings/wavespeed-key/test'),
   catalog: () => req<Catalog>('GET', '/api/catalog'),
 
   startLogin: (provider: string) => req<LoginStatus>('POST', `/api/chat-auth/${provider}/login`),
@@ -134,6 +141,7 @@ export interface ImagePlan {
   seriesId: string
   purpose: 'sheet' | 'storyboard' | 'landmark'
   title: string
+  provider: 'openrouter' | 'chatgpt'
   model: string
   modelLabel: string
   prompt: string
@@ -216,6 +224,7 @@ export interface VideoPlan {
   sceneId: string
   seriesId: string
   title: string
+  provider: 'openrouter' | 'wavespeed'
   model: string
   resolution: string
   aspect: string

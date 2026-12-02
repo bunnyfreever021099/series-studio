@@ -178,9 +178,17 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
       ? 'Gemini Omni: name each image in words, never @img or numbers. Lines go with the dialogue the user wrote, word for word.'
       : style === 'wan'
         ? 'Wan 3.0: cite each image as "Image N" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word; write "No dialogue." when nobody speaks.'
-        : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.',
+        : style === 'magi2'
+          ? 'MAGI-2: cite each image as "@ImageN" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word.'
+          : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.',
     currentPrompt: String(sc.data.videoPrompt ?? ''),
-    rules: gemini ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md') : style === 'wan' ? knowledgeFor('shot_direction.md', 'video_prompt_wan.md') : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
+    rules: gemini
+      ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md')
+      : style === 'wan'
+        ? knowledgeFor('shot_direction.md', 'video_prompt_wan.md')
+        : style === 'magi2'
+          ? knowledgeFor('shot_direction.md', 'video_prompt_magi2.md')
+          : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
   }
 }
 

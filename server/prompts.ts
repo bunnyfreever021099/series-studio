@@ -169,9 +169,10 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
   const style = promptStyle(model)
   const gemini = style === 'gemini'
   const wan = style === 'wan'
-  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : 'Seedance 2.5'
-  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : 'video_prompt_rules.md'
-  // how the numbered reference list names image n: "@img3" (Seedance) or "Image 3" (Wan)
+  const magi2 = style === 'magi2'
+  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'
+  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : magi2 ? 'video_prompt_magi2.md' : 'video_prompt_rules.md'
+  // how the numbered reference list names image n: "@img3" (Seedance) or "Image 3" (Wan / MAGI-2)
   const tag = (n: number) => refTag(model, n) ?? `Image ${n}`
   // storyboard grid: picked in the scene, or automatic by clip length within what the video model follows
   const { layout } = sceneLayout(sc, model)
@@ -182,7 +183,7 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     `You write two things for ONE scene (= one video clip): a storyboard sheet image prompt and the ${modelName} video prompt.`,
     'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue. If there is no dialogue, the characters do not speak.',
     'Story facts come only from the series, episode and scene text. Do not add characters that are not in the scene.',
-    gemini || wan
+    gemini || wan || magi2
       ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile)
       : knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile, 'video_prompt_examples.md'),
   ].join('\n\n')
@@ -200,7 +201,7 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
         return `Image ${r.n} (in send order): ${locKind === 'photo' ? 'location PHOTO' : 'location SHEET (isometric cutaway layout)'} of ${r.name}${look ? ` — shows: ${look}` : ''}`
       return `Image ${r.n} (in send order): ${r.kind} main image of ${r.name}${look ? ` — shows: ${look}` : ''}`
     }
-    if (r.kind === 'storyboard') return `${tag(r.n)} = the ${wan ? 'soft pencil' : 'line-art'} storyboard sheet you are designing now (${grid}, read left to right, top to bottom; one panel per key moment)`
+    if (r.kind === 'storyboard') return `${tag(r.n)} = the ${wan || magi2 ? 'soft pencil' : 'line-art'} storyboard sheet you are designing now (${grid}, read left to right, top to bottom; one panel per key moment)`
     if (r.kind === 'prevframe') return `${tag(r.n)} = the LAST FRAME of the previous scene "${r.name}" — start this clip continuing from it (same positions, facing, outfits and light)`
     if (r.kind === 'character')
       return `${tag(r.n)} = character sheet of ${r.name}` +
@@ -247,7 +248,9 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
       ? '## Images attached to the video (name each one in plain words in the prompt — never write @img or a number)'
       : wan
         ? '## Images attached to the video, in send order (cite each as "Image N" exactly as numbered here — never @img)'
-        : '## Attached references for the video (fixed numbering — use exactly these, no others)',
+        : magi2
+          ? '## Images attached to the video, in send order (cite each as "@ImageN" exactly as numbered here — never @img)'
+          : '## Attached references for the video (fixed numbering — use exactly these, no others)',
     refLines.join('\n'),
     takeLessons(sc),
     userNote ? `## User's extra request\n${userNote}` : '',
@@ -256,15 +259,19 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
       ? `1. Decide the shots: either one continuous shot, or up to 4 shots with whole-second timecodes covering 0-${sc.duration}s.`
       : wan
         ? `1. Decide the shots: "Generate single shot." or shots of 2-5 s each with whole-second ranges covering 0-${sc.duration}s.`
-        : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
+        : magi2
+          ? `1. Decide the shots: either a single continuous shot or whole-second timeline beats (e.g. 0-3s, 3-${sc.duration}s) covering 0-${sc.duration}s.`
+          : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
     sc.data.useStoryboard === false
       ? '2. This scene uses NO storyboard image (single continuous shot is fine). Return "storyboardPrompt": "" and do not mention a storyboard in the video prompt.'
       : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — one key moment each, spread evenly over the ${sc.duration} seconds.${sheetStyle(model).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.`,
     wan
       ? `3. "videoPrompt": the Wan 3.0 prompt following video_prompt_wan.md exactly (overall description; what each "Image N" is for; "Shot N [a-bs]" lines ending at ${sc.duration}s or "Generate single shot."; dialogue lines or "No dialogue."; sound; style and mood from the series Visual Style; negative list ending with no subtitles).`
-      : gemini
-      ? `3. "videoPrompt": the Gemini Omni prompt following video_prompt_gemini_omni.md exactly (plain prose: one reference sentence per attached image, then subject, action, setting, camera, lighting, audio, exclusions; timecode lines [a-bs] ending at ${sc.duration}s if there are several shots). The look must follow the series Visual Style, written in words without brand names.`
-      : `3. "videoPrompt": the Seedance prompt following video_prompt_rules.md exactly (headings each on their own line, one asset per line, one time range per line, Event Script ends at ${sc.duration}s). Visual Style must use the series Visual Style line when given.`,
+      : magi2
+        ? `3. "videoPrompt": the MAGI-2 Reference-to-Video prompt following video_prompt_magi2.md exactly (Seedance-style 【heading】 sections in order: 【Generation Goal】, 【Visual Style】, 【Reference Asset Roles】 with one "@ImageN" per line, 【Subjects and Relationships】, 【Event Script】 ending at ${sc.duration}s, 【Emotion】, 【Sound】, 【Maintain Consistency】 ending with "No subtitles. No on-screen text.", 【Final Tone】; no camera brand names).`
+        : gemini
+          ? `3. "videoPrompt": the Gemini Omni prompt following video_prompt_gemini_omni.md exactly (plain prose: one reference sentence per attached image, then subject, action, setting, camera, lighting, audio, exclusions; timecode lines [a-bs] ending at ${sc.duration}s if there are several shots). The look must follow the series Visual Style, written in words without brand names.`
+          : `3. "videoPrompt": the Seedance prompt following video_prompt_rules.md exactly (headings each on their own line, one asset per line, one time range per line, Event Script ends at ${sc.duration}s). Visual Style must use the series Visual Style line when given.`,
     '4. "notes": one short Thai sentence.',
     `Return: {"panels": ${sc.data.useStoryboard === false ? 0 : layout.panels}, "storyboardPrompt": "...", "videoPrompt": "...", "notes": "..."}`,
   ]

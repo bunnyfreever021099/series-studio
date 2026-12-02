@@ -56,7 +56,7 @@ export function GenerateImageDialog({
 
   const running = gen?.status === 'running'
   const blocked = !plan || plan.problems.length > 0
-  const viaChatGPT = plan?.model.startsWith('chatgpt/')
+  const viaChatGPT = plan?.provider === 'chatgpt'
   const costLabel = plan?.mock ? 'ไม่เสียเงิน (โหมดทดสอบ)' : viaChatGPT ? 'ใช้โควตา ChatGPT' : plan?.estimate.usd != null ? `ประมาณ ${usd(plan.estimate.usd)}` : 'ยังไม่ทราบราคาแน่นอน'
 
   return (
@@ -98,6 +98,7 @@ export function GenerateImageDialog({
           ))}
           <table className="plan-table">
             <tbody>
+              <tr><th>Provider</th><td>{viaChatGPT ? 'ChatGPT (โควตาแพ็กเกจ)' : 'OpenRouter'}</td></tr>
               <tr><th>โมเดล</th><td className="mono">{plan.model}</td></tr>
               <tr><th>สัดส่วน</th><td>{plan.aspect}</td></tr>
               {plan.quality && <tr><th>คุณภาพ</th><td>{plan.quality}</td></tr>}

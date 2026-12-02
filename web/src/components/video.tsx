@@ -20,6 +20,7 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
   useEffect(() => void api4.planVideo(sceneId).then(setPlan).catch((e: Error) => setErr(e.message)), [sceneId])
 
   const blocked = !plan || plan.problems.length > 0 || !!plan.running
+  const providerName = plan?.provider === 'wavespeed' ? 'WaveSpeed AI' : 'OpenRouter'
   const start = async () => {
     if (!plan) return
     setBusy(true)
@@ -55,11 +56,11 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
         <div className="dialog-stack">
           {plan.mock ? (
             <Flash variant="success">
-              <CheckCircleFillIcon /> โหมดทดสอบ — สร้างวิดีโอแถบสีทดสอบในเครื่อง ไม่เรียก OpenRouter ไม่เสียเงิน (<Link to="/settings#models">ตั้งค่า</Link>)
+              <CheckCircleFillIcon /> โหมดทดสอบ — สร้างวิดีโอแถบสีทดสอบในเครื่อง ไม่เรียก {providerName} ไม่เสียเงิน (<Link to="/settings#models">ตั้งค่า</Link>)
             </Flash>
           ) : (
             <Flash variant="warning">
-              <AlertIcon /> กดยืนยันแล้วจะส่งงานให้ OpenRouter และ<b>เสียเงินจริง</b> ประมาณ {usd(plan.estimate.usd)} · สร้างได้ทีละคลิป · งานที่ล้มเหลวไม่ถูกคิดเงิน
+              <AlertIcon /> กดยืนยันแล้วจะส่งงานให้ {providerName} และ<b>เสียเงินจริง</b> ประมาณ {usd(plan.estimate.usd)} · สร้างได้ทีละคลิป · งานที่ล้มเหลวไม่ถูกคิดเงิน
             </Flash>
           )}
           {!plan.mock && <SceneBudgetNote sceneId={sceneId} usd={plan.estimate.usd} />}
@@ -72,6 +73,7 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
           ))}
           <table className="plan-table">
             <tbody>
+              <tr><th>Provider</th><td>{providerName}</td></tr>
               <tr><th>โมเดล</th><td className="mono">{plan.model}</td></tr>
               <tr><th>ความยาว</th><td>{plan.duration} วินาที</td></tr>
               <tr><th>ความละเอียด</th><td>{plan.resolution}{plan.resolution === '480p' ? ' (draft)' : ''}</td></tr>

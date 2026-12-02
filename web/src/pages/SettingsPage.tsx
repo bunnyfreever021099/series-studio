@@ -68,6 +68,9 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [test, setTest] = useState<Awaited<ReturnType<typeof api2.testOpenRouterKey>> | null>(null)
+  const [wsKey, setWsKey] = useState('')
+  const [wsBusy, setWsBusy] = useState(false)
+  const [wsTest, setWsTest] = useState<Awaited<ReturnType<typeof api2.testWavespeedKey>> | null>(null)
   const [cat, setCat] = useState<Catalog | null>(null)
   const [catErr, setCatErr] = useState<string | null>(null)
   useEffect(() => void api2.catalog().then(setCat).catch((e: Error) => setCatErr(e.message)), [])
@@ -76,21 +79,17 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
     await api2.updateSettings(p)
     onChange()
   }
+  const imageModelsForProvider = data.imageModels.filter((m) => m.provider === s.imageProvider)
+  const videoModelsForProvider = data.videoModels.filter((m) => m.provider === s.videoProvider)
   const video = cat?.video.find((v) => v.id === s.videoModel)
   const image = cat?.image.find((v) => v.id === s.imageModel)
+  const isMagi2 = s.videoModel === 'sand-ai/magi-2/reference-to-video'
 
   return (
     <>
       <section className="box">
-        <div className="box-header">Provider</div>
-        <div className="box-body">
-          <FormControl>
-            <FormControl.Label>ผู้ให้บริการสร้างภาพและวิดีโอ</FormControl.Label>
-            <Select value="openrouter" disabled>
-              <Select.Option value="openrouter">OpenRouter</Select.Option>
-            </Select>
-            <FormControl.Caption>ตอนนี้รองรับ OpenRouter อย่างเดียว</FormControl.Caption>
-          </FormControl>
+        <div className="box-header">API Keys</div>
+        <div className="box-body dialog-stack">
           <FormControl>
             <FormControl.Label>OpenRouter API key</FormControl.Label>
             <div className="row-gap wrap">
@@ -134,18 +133,76 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
               )}
             </div>
             <FormControl.Caption>
-              เก็บที่ ~/.series-studio/credentials.json (เฉพาะเจ้าของเครื่องเปิดได้) ไม่ส่งเข้า browser · การทดสอบแค่อ่านข้อมูล key ไม่เสียเงิน
+              ใช้กับโมเดลภาพและวิดีโอบน OpenRouter · เก็บที่ ~/.series-studio/credentials.json ไม่ส่งเข้า browser
             </FormControl.Caption>
           </FormControl>
           {test &&
             (test.ok ? (
               <Flash variant="success">
-                <CheckCircleFillIcon /> key ใช้ได้ · ใช้ไปแล้ว ${Number(test.usage ?? 0).toFixed(2)}
+                <CheckCircleFillIcon /> OpenRouter key ใช้ได้ · ใช้ไปแล้ว ${Number(test.usage ?? 0).toFixed(2)}
                 {test.limit != null ? ` · วงเงิน $${test.limit} · เหลือ $${Number(test.limitRemaining ?? 0).toFixed(2)}` : ' · ไม่จำกัดวงเงิน'}
               </Flash>
             ) : (
               <Flash variant="danger">
                 <XCircleFillIcon /> {test.error}
+              </Flash>
+            ))}
+
+          <FormControl>
+            <FormControl.Label>WaveSpeed API key</FormControl.Label>
+            <div className="row-gap wrap">
+              <TextInput
+                type="password"
+                leadingVisual={KeyIcon}
+                placeholder={data.wavespeedKey ? `บันทึกไว้แล้ว: ${data.wavespeedKey}` : 'ws-…'}
+                value={wsKey}
+                onChange={(e) => setWsKey(e.target.value)}
+                className="grow"
+                autoComplete="off"
+              />
+              <Button
+                disabled={!wsKey.trim() || wsBusy}
+                onClick={async () => {
+                  setWsBusy(true)
+                  await api2.setWavespeedKey(wsKey.trim())
+                  setWsKey('')
+                  setWsTest(await api2.testWavespeedKey())
+                  setWsBusy(false)
+                  onChange()
+                }}
+              >
+                บันทึก
+              </Button>
+              <Button disabled={!data.wavespeedKey || wsBusy} onClick={async () => setWsTest(await api2.testWavespeedKey())}>
+                ทดสอบ
+              </Button>
+              {data.wavespeedKey && (
+                <Button
+                  variant="danger"
+                  disabled={wsBusy}
+                  onClick={async () => {
+                    await api2.setWavespeedKey(null)
+                    setWsTest(null)
+                    onChange()
+                  }}
+                >
+                  ลบ key
+                </Button>
+              )}
+            </div>
+            <FormControl.Caption>
+              ใช้กับโมเดลวิดีโอบน WaveSpeed AI (เช่น MAGI-2) · การทดสอบเช็คยอดเงินคงเหลือฟรี ไม่เสียเงิน
+            </FormControl.Caption>
+          </FormControl>
+          {wsTest &&
+            (wsTest.ok ? (
+              <Flash variant="success">
+                <CheckCircleFillIcon /> WaveSpeed key ใช้ได้
+                {wsTest.balance != null ? ` · ยอดเงินคงเหลือ $${Number(wsTest.balance).toFixed(2)}` : ''}
+              </Flash>
+            ) : (
+              <Flash variant="danger">
+                <XCircleFillIcon /> {wsTest.error}
               </Flash>
             ))}
         </div>
@@ -154,19 +211,31 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
       {catErr && <Flash variant="warning">อ่านข้อมูลโมเดลจาก OpenRouter ไม่ได้: {catErr}</Flash>}
 
       <section className="box">
-        <div className="box-header">โมเดลสร้างภาพ (sheet, storyboard)</div>
+        <div className="box-header">สร้างภาพ (sheet, storyboard)</div>
         <div className="box-body">
-          <FormControl>
-            <FormControl.Label>AI image</FormControl.Label>
-            <Select value={s.imageModel} onChange={(e) => void set({ imageModel: e.target.value })}>
-              {data.imageModels.map((m) => (
-                <Select.Option key={m.id} value={m.id}>
-                  {m.label} — {m.id}
-                </Select.Option>
-              ))}
-            </Select>
-            {image && <FormControl.Caption>ราคา: {priceText(image.id, image.pricing)}</FormControl.Caption>}
-          </FormControl>
+          <div className="scene-grid">
+            <FormControl>
+              <FormControl.Label>Provider สร้างภาพ</FormControl.Label>
+              <Select value={s.imageProvider} onChange={(e) => void set({ imageProvider: e.target.value as 'openrouter' | 'chatgpt' })}>
+                {data.imageProviders.map((p) => (
+                  <Select.Option key={p.id} value={p.id}>
+                    {p.label}
+                  </Select.Option>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl>
+              <FormControl.Label>โมเดลสร้างภาพ</FormControl.Label>
+              <Select value={s.imageModel} onChange={(e) => void set({ imageModel: e.target.value })}>
+                {imageModelsForProvider.map((m) => (
+                  <Select.Option key={m.id} value={m.id}>
+                    {m.label} — {m.id}
+                  </Select.Option>
+                ))}
+              </Select>
+              {image && <FormControl.Caption>ราคา: {priceText(image.id, image.pricing)}</FormControl.Caption>}
+            </FormControl>
+          </div>
           {s.imageModel === 'openai/gpt-image-2.6-sunburst' && (
             <FormControl>
               <FormControl.Label>คุณภาพ (GPT Image)</FormControl.Label>
@@ -240,36 +309,62 @@ function ModelsTab({ data, onChange }: { data: SettingsResponse; onChange: () =>
       </section>
 
       <section className="box">
-        <div className="box-header">โมเดลสร้างวิดีโอ</div>
+        <div className="box-header">สร้างวิดีโอ</div>
         <div className="box-body">
-          <FormControl>
-            <FormControl.Label>AI video</FormControl.Label>
-            <Select value={s.videoModel} onChange={(e) => void set({ videoModel: e.target.value })}>
-              {data.videoModels.map((m) => (
-                <Select.Option key={m.id} value={m.id}>
-                  {m.label} — {m.id}
-                </Select.Option>
-              ))}
-            </Select>
-            {video && (
-              <FormControl.Caption>
-                ยาว {video.durations[0]}–{video.durations[video.durations.length - 1]} วิ · {video.resolutions.join(' / ')} · สัดส่วน {video.aspectRatios.join(' ')} · ราคา: {priceText(video.id, video.pricing)}
-              </FormControl.Caption>
-            )}
-          </FormControl>
           <div className="scene-grid">
             <FormControl>
-              <FormControl.Label>ความละเอียดเริ่มต้น</FormControl.Label>
-              <Select value={s.videoResolution} onChange={(e) => void set({ videoResolution: e.target.value })}>
-                {(video?.resolutions.length ? video.resolutions : ['480p', '720p', '1080p']).map((r) => (
-                  <Select.Option key={r} value={r}>
-                    {r}
-                    {r === '480p' ? ' (draft — แนะนำ)' : ''}
+              <FormControl.Label>Provider สร้างวิดีโอ</FormControl.Label>
+              <Select value={s.videoProvider} onChange={(e) => void set({ videoProvider: e.target.value as 'openrouter' | 'wavespeed' })}>
+                {data.videoProviders.map((p) => (
+                  <Select.Option key={p.id} value={p.id}>
+                    {p.label}
                   </Select.Option>
                 ))}
               </Select>
-              {video && !video.resolutions.includes(s.videoResolution) && (
-                <FormControl.Validation variant="error">โมเดลนี้ไม่รองรับ {s.videoResolution}</FormControl.Validation>
+            </FormControl>
+            <FormControl>
+              <FormControl.Label>โมเดลสร้างวิดีโอ</FormControl.Label>
+              <Select value={s.videoModel} onChange={(e) => void set({ videoModel: e.target.value })}>
+                {videoModelsForProvider.map((m) => (
+                  <Select.Option key={m.id} value={m.id}>
+                    {m.label} — {m.id}
+                  </Select.Option>
+                ))}
+              </Select>
+              {isMagi2 ? (
+                <FormControl.Caption>
+                  ยาว 4–30 วิ · 1080p คงที่ · สัดส่วน 16:9 9:16 1:1 4:3 3:4 21:9 · ราคา: $0.08/วิ (รวมเสียงและภาพอ้างอิง)
+                </FormControl.Caption>
+              ) : (
+                video && (
+                  <FormControl.Caption>
+                    ยาว {video.durations[0]}–{video.durations[video.durations.length - 1]} วิ · {video.resolutions.join(' / ')} · สัดส่วน {video.aspectRatios.join(' ')} · ราคา: {priceText(video.id, video.pricing)}
+                  </FormControl.Caption>
+                )
+              )}
+            </FormControl>
+          </div>
+          <div className="scene-grid">
+            <FormControl>
+              <FormControl.Label>ความละเอียดเริ่มต้น</FormControl.Label>
+              {isMagi2 ? (
+                <Select value="1080p" disabled>
+                  <Select.Option value="1080p">1080p (คงที่ตามโมเดล)</Select.Option>
+                </Select>
+              ) : (
+                <>
+                  <Select value={s.videoResolution} onChange={(e) => void set({ videoResolution: e.target.value })}>
+                    {(video?.resolutions.length ? video.resolutions : ['480p', '720p', '1080p']).map((r) => (
+                      <Select.Option key={r} value={r}>
+                        {r}
+                        {r === '480p' ? ' (draft — แนะนำ)' : ''}
+                      </Select.Option>
+                    ))}
+                  </Select>
+                  {video && !video.resolutions.includes(s.videoResolution) && (
+                    <FormControl.Validation variant="error">โมเดลนี้ไม่รองรับ {s.videoResolution}</FormControl.Validation>
+                  )}
+                </>
               )}
             </FormControl>
             <div className="field">

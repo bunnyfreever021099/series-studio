@@ -30,7 +30,7 @@ function useVideoModel() {
   return m
 }
 import { SuggestSceneDialog, PromptBox, ValidationView, RefList } from '../components/suggest.tsx'
-import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30 } from '../../../shared/validate.ts'
+import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30, MAGI_2 } from '../../../shared/validate.ts'
 import { api } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
 import { useSortable } from '../components/sortable.ts'
@@ -536,6 +536,7 @@ export function SceneCard({
   const videoModel = useVideoModel()
   const gemini = videoModel === GEMINI_OMNI
   const wan = videoModel === WAN_30
+  const magi2 = videoModel === MAGI_2
   const validation = useMemo(() => (videoPrompt && videoModel ? validateForModel(videoModel, videoPrompt, refs, scene.duration) : null), [videoModel, videoPrompt, refs, scene.duration])
   const location = pools.locations.find((l) => l.id === scene.locationId)
   const landmarks = (location?.data.landmarks as string[] | undefined) ?? []
@@ -825,17 +826,17 @@ export function SceneCard({
               <ContinueFromPrev scene={scene} onChange={onChange} />
               <RefList refs={refs} model={videoModel} />
               <PromptBox
-                label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : 'Seedance 2.5'})`}
+                label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'})`}
                 value={videoPrompt}
                 rows={14}
-                placeholder={wan ? 'ภาษาอังกฤษ ตามสูตร Wan: ภาพรวม → ภาพไหนใช้ทำอะไร (Image 1, Image 2 …) → Shot 1 [0-3s] … → บทพูด หรือ No dialogue. → เสียง → สไตล์ → สิ่งที่ไม่ต้องการ (No subtitles …) (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : '【Generation Goal】 … (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)'}
+                placeholder={wan ? 'ภาษาอังกฤษ ตามสูตร Wan: ภาพรวม → ภาพไหนใช้ทำอะไร (Image 1, Image 2 …) → Shot 1 [0-3s] … → บทพูด หรือ No dialogue. → เสียง → สไตล์ → สิ่งที่ไม่ต้องการ (No subtitles …) (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : magi2 ? '【Generation Goal】 … ใช้ @Image1, @Image2 … (โครงสร้างหัวข้อแบบ Seedance สำหรับ MAGI-2)' : gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : '【Generation Goal】 … (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)'}
                 onChange={(v) => patch({ data: { videoPrompt: v } })}
                 actions={<PromptHistoryButton sceneId={scene.id} field="videoPrompt" label="prompt วิดีโอ" beforeOpen={() => save.flush()} onRestored={restored('videoPrompt')} />}
               />
               {validation && <ValidationView v={validation} />}
               {running && (
                 <Text size="small">
-                  <Spinner size="small" /> กำลังสร้างวิดีโอ… {running.remote ? `(OpenRouter: ${running.remote})` : ''} · เริ่ม {new Date(running.since).toLocaleTimeString('th-TH')} — ปิดหน้านี้ได้ งานยังเดินต่อ
+                  <Spinner size="small" /> กำลังสร้างวิดีโอ… {running.remote ? `(${running.remote})` : ''} · เริ่ม {new Date(running.since).toLocaleTimeString('th-TH')} — ปิดหน้านี้ได้ งานยังเดินต่อ
                 </Text>
               )}
               {lastError && !running && <Flash variant="danger">ครั้งล่าสุดไม่สำเร็จ: {lastError}</Flash>}

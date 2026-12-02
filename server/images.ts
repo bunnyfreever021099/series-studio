@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events'
 import * as D from './db.ts'
 import * as H from './history.ts'
 import { secrets } from './secrets.ts'
-import { getSettings } from './settings.ts'
+import { getSettings, imageProviderOf, type ImageProviderId } from './settings.ts'
 import { placeholderPng } from './png.ts'
 import type { ImageRef } from '../shared/types.ts'
 import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, castImage, sceneOutfit, defaultOutfitPrompt } from '../shared/mainImage.ts'
@@ -122,6 +122,7 @@ export interface ImagePlan {
   seriesId: string
   purpose: 'sheet' | 'storyboard' | 'landmark' | 'outfit'
   title: string
+  provider: ImageProviderId
   model: string
   modelLabel: string
   prompt: string
@@ -267,7 +268,8 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   const usable = refs.slice(0, caps.maxRefs)
   const droppedRefs = refs.length - usable.length
-  const viaChatGPT = s.imageModel === CHATGPT_IMAGE
+  const provider = imageProviderOf(s.imageModel)
+  const viaChatGPT = provider === 'chatgpt'
   const hasKey = viaChatGPT ? secrets.hasPiCredential('openai-codex') : !!secrets.getOpenRouterKey()
   if (!hasKey && !s.mockGeneration)
     problems.push(viaChatGPT ? 'ยังไม่ได้เข้าสู่ระบบ "ChatGPT Codex" (ตั้งค่า → AI ผู้ช่วย)' : 'ยังไม่ได้ใส่ OpenRouter API key (หน้าตั้งค่า)')
@@ -281,7 +283,7 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
     basis = usd !== null ? `ราคาจริงครั้งล่าสุดของโมเดลนี้ที่คุณภาพ ${quality}` : `${caps.priceNote} — ยังไม่มีราคาจริงที่คุณภาพ ${quality} (จะบันทึกหลังเจนครั้งแรก)`
   }
   return {
-    targetKind, targetId, seriesId, purpose, title, model: s.imageModel,
+    targetKind, targetId, seriesId, purpose, title, provider, model: s.imageModel,
     modelLabel: s.imageModel, prompt, aspect, quality, resolution, refs: usable, droppedRefs,
     estimate: { usd, basis }, mock: s.mockGeneration, hasKey, problems, warnings,
   }

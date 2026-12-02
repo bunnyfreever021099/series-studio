@@ -207,14 +207,16 @@ export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: 
 }
 
 export const WAN_30 = 'alibaba/wan-3.0'
+export const MAGI_2 = 'sand-ai/magi-2/reference-to-video'
 
-/** How a video model's prompt names the attached images: '@img3' (Seedance), 'Image 3' (Wan), or in words (Gemini). */
-export type PromptStyle = 'seedance' | 'wan' | 'gemini'
-export const promptStyle = (model: string): PromptStyle => (model === GEMINI_OMNI ? 'gemini' : model === WAN_30 ? 'wan' : 'seedance')
+/** How a video model's prompt names the attached images: '@img3' (Seedance), '@Image3' (MAGI-2), 'Image 3' (Wan), or in words (Gemini). */
+export type PromptStyle = 'seedance' | 'wan' | 'gemini' | 'magi2'
+export const promptStyle = (model: string): PromptStyle =>
+  model === GEMINI_OMNI ? 'gemini' : model === WAN_30 ? 'wan' : model === MAGI_2 ? 'magi2' : 'seedance'
 /** The tag of image n for a model (null = images are named in words). */
 export const refTag = (model: string, n: number) => {
   const st = promptStyle(model)
-  return st === 'seedance' ? `@img${n}` : st === 'wan' ? `Image ${n}` : null
+  return st === 'seedance' ? `@img${n}` : st === 'magi2' ? `@Image${n}` : st === 'wan' ? `Image ${n}` : null
 }
 
 /**
@@ -262,8 +264,62 @@ export function validateWanPrompt(prompt: string, refs: RefItem[], duration: num
   return { errors, warnings }
 }
 
+/**
+ * Checker for MAGI-2 Reference-to-Video prompts: images cited as "@Image1", "@Image2" in send order,
+ * structured sections + optional timeline ranges (0-3s) running 0 → duration, up to 15,000 characters.
+ */
+export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (/@img\d+/i.test(prompt)) errors.push('MAGI-2 ใช้ @Image1, @Image2 (ไม่ใช่ @img) ตามลำดับภาพที่แนบ')
+  if (prompt.length > 15000) errors.push(`prompt ยาว ${prompt.length} ตัวอักษร — MAGI-2 รับได้ไม่เกิน 15,000`)
+
+  const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
+  if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — โมเดลอาจวาดเป็นโลโก้บนภาพ ควรเขียนเป็นคำบรรยายลุคแทน`)
+
+  const cited = new Set(
+    [...prompt.matchAll(/@image_?(\d+)\b|\bImage\s+(\d+)\b/gi)].map((m) => Number(m[1] ?? m[2])),
+  )
+  for (const n of cited) if (n < 1 || n > refs.length) errors.push(`มี "@Image${n}" แต่แนบภาพแค่ ${refs.length} ภาพ`)
+  const single = refs.length === 1 && /reference image/i.test(prompt)
+  for (const r of refs) if (!cited.has(r.n) && !single) warnings.push(`ยังไม่ได้บอกว่า @Image${r.n} (${r.name}) ใช้ทำอะไร`)
+
+  const sb = refs.find((r) => r.kind === 'storyboard')
+  if (sb && !/storyboard|guidance|guide/i.test(prompt))
+    warnings.push(`มี storyboard แนบอยู่ (@Image${sb.n}) — ควรบอกให้ใช้เป็นแนวทางช็อตเท่านั้น ไม่วาดกรอบหรือสไตล์สเก็ตช์`)
+  if (refs.some((r) => r.kind === 'prevframe') && !/previous (scene|shot|clip)|last frame|continu/i.test(prompt))
+    warnings.push('แนบเฟรมสุดท้ายของซีนก่อนหน้าอยู่ แต่ prompt ไม่ได้บอกให้เริ่มต่อจากภาพนั้น')
+
+  const lines = prompt.replace(/\r/g, '').split('\n').map((l) => l.trim())
+  const ranges: [number, number][] = []
+  for (const l of lines) {
+    const m = l.match(/^(?:shot\s*\d+\s*)?[[(]?\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*s\s*[\])]?(?:\s*[:\-–]|$)/i)
+    if (m) ranges.push([Number(m[1]), Number(m[2])])
+  }
+  if (ranges.length) {
+    if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
+    for (let i = 0; i < ranges.length; i++) {
+      const [a, b] = ranges[i]
+      if (!Number.isInteger(a) || !Number.isInteger(b)) errors.push(`ช่วง ${a}-${b}s ต้องเป็นวินาทีเต็ม`)
+      if (b <= a) errors.push(`ช่วง ${a}-${b}s ไม่ถูกต้อง`)
+      if (i > 0 && a !== ranges[i - 1][1]) errors.push(`ช่วงเวลาไม่ต่อกัน: ${ranges[i - 1][1]}s → ${a}s`)
+    }
+    const end = ranges[ranges.length - 1][1]
+    if (end !== duration) errors.push(`ช่วงเวลาสุดท้ายจบที่ ${end}s แต่ซีนยาว ${duration}s`)
+  }
+
+  if (!/no subtitles/i.test(prompt)) warnings.push('ควรระบุ "No subtitles." กันซับขึ้นในภาพ')
+  return { errors, warnings }
+}
+
 /** Pick the checker for the video model in Settings. */
 export function validateForModel(model: string, prompt: string, refs: RefItem[], duration: number): ValidationResult {
   const st = promptStyle(model)
-  return st === 'gemini' ? validateGeminiPrompt(prompt, refs, duration) : st === 'wan' ? validateWanPrompt(prompt, refs, duration) : validateVideoPrompt(prompt, refs, duration)
+  return st === 'gemini'
+    ? validateGeminiPrompt(prompt, refs, duration)
+    : st === 'wan'
+      ? validateWanPrompt(prompt, refs, duration)
+      : st === 'magi2'
+        ? validateMagi2Prompt(prompt, refs, duration)
+        : validateVideoPrompt(prompt, refs, duration)
 }

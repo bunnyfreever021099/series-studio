@@ -68,6 +68,7 @@ export interface SheetStyle { caption: CaptionKind; look: string; label: string 
 export function sheetStyle(model: string): SheetStyle {
   const st = promptStyle(model)
   if (st === 'wan') return { caption: null, look: 'soft pencil sketch with light grey shading, no colour', label: 'ดินสอแรเงาอ่อน ไม่มีข้อความ (ตามตัวอย่าง Wan)' }
+  if (st === 'magi2') return { caption: null, look: 'soft pencil sketch with light grey shading, no colour', label: 'ดินสอแรเงาอ่อน ไม่มีข้อความ (เหมาะกับ MAGI-2)' }
   if (st === 'gemini') return { caption: 'story', look: 'loose pencil sketch with light hatching, no colour', label: 'สเก็ตช์ดินสอ มีคำบรรยายเรื่องใต้ช่อง (ตามตัวอย่าง Gemini)' }
   return { caption: 'camera', look: 'clean black-and-white line art, no colour, no shading beyond simple hatching', label: 'ลายเส้นสะอาด มีแถบบอกช็อตใต้ช่อง (ตามตัวอย่าง Seedance)' }
 }

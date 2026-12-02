@@ -8,9 +8,10 @@ import { randomUUID } from 'node:crypto'
 import * as D from './db.ts'
 import { ASSET_KINDS, type AssetKind } from '../shared/fields.ts'
 import type { ImageRef } from '../shared/types.ts'
-import { getSettings, updateSettings, IMAGE_MODELS, VIDEO_MODELS } from './settings.ts'
+import { getSettings, updateSettings, IMAGE_MODELS, VIDEO_MODELS, IMAGE_PROVIDERS, VIDEO_PROVIDERS } from './settings.ts'
 import { secrets, mask } from './secrets.ts'
 import * as OR from './openrouter.ts'
+import * as WS from './wavespeed.ts'
 import * as AI from './ai.ts'
 import * as K from './knowledge.ts'
 import * as P from './prompts.ts'
@@ -388,10 +389,13 @@ app.delete('/api/scenes/:id/storyboards/clean', async (c) => {
 app.get('/api/settings', async (c) =>
   c.json({
     settings: getSettings(),
+    imageProviders: IMAGE_PROVIDERS,
+    videoProviders: VIDEO_PROVIDERS,
     imageModels: IMAGE_MODELS,
     videoModels: VIDEO_MODELS,
     chatProviders: AI.CHAT_PROVIDERS,
     openrouterKey: mask(secrets.getOpenRouterKey()),
+    wavespeedKey: mask(secrets.getWavespeedKey()),
     chat: await AI.chatStatus(),
     // for the "connect another agent" box: where outside agents reach the MCP server
     mcp: { url: `http://127.0.0.1:${PORT}/mcp`, appDir: D.ROOT },
@@ -415,6 +419,18 @@ app.put('/api/settings/openrouter-key', async (c) => {
 app.post('/api/settings/openrouter-key/test', async (c) => {
   try {
     return c.json({ ok: true, ...(await OR.checkKey()) })
+  } catch (e) {
+    return c.json({ ok: false, error: (e as Error).message })
+  }
+})
+app.put('/api/settings/wavespeed-key', async (c) => {
+  const { key } = await c.req.json<{ key: string | null }>()
+  await secrets.setWavespeedKey(key?.trim() || null)
+  return c.json({ wavespeedKey: mask(secrets.getWavespeedKey()) })
+})
+app.post('/api/settings/wavespeed-key/test', async (c) => {
+  try {
+    return c.json({ ok: true, ...(await WS.checkKey()) })
   } catch (e) {
     return c.json({ ok: false, error: (e as Error).message })
   }
