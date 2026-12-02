@@ -38,6 +38,8 @@ export interface LandmarkView {
   active?: string
   /** image prompt for generating this spot */
   prompt?: string
+  /** optional path to a captured 3D Viz Album shot used as camera/layout reference */
+  viz3dRef?: string
 }
 
 export const landmarkViews = (a: Pick<Asset, 'data'>): Record<string, LandmarkView> =>
@@ -60,8 +62,12 @@ export function landmarkImage(a: Pick<Asset, 'data'>, name: string): { path: str
 export function defaultLandmarkPrompt(a: Pick<Asset, 'name' | 'data' | 'images'>, name: string): string {
   const f = (k: string) => (typeof a.data[k] === 'string' ? String(a.data[k]).trim() : '')
   const kind = locationImageKind(a)
+  const has3d = !!landmarkViews(a)[name]?.viz3dRef
   return [
     `A clear eye-level camera view of one spot inside the location "${a.name}": ${name}.`,
+    has3d
+      ? 'Use the attached 3D blockout camera view for the EXACT camera angle, perspective, framing and object positions; replace its simple geometric shapes with photorealistic materials, textures, props and natural lighting matching the location reference.'
+      : '',
     kind === 'layout'
       ? 'The location reference image is an isometric layout map of the whole place: use it only for where things are, the materials and the colours. Do NOT copy its isometric cutaway view — show this spot as a normal camera shot from inside the place.'
       : kind === 'photo'

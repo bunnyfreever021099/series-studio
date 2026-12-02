@@ -17,6 +17,8 @@ import * as K from './knowledge.ts'
 import * as P from './prompts.ts'
 import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
+import * as VIZ from './viz3d.ts'
+import type { Viz3dShot } from '../shared/viz3d.ts'
 import * as OF from './outfits.ts'
 import * as BK from './backup.ts'
 import { createReadStream, createWriteStream, statSync } from 'node:fs'
@@ -192,6 +194,19 @@ app.post('/api/assets/:id/duplicate', async (c) => {
     const list = (l?: ImageRef[]) => (l ?? []).flatMap((x) => { const p = copyOf(x.path); return p ? [{ ...x, path: p }] : [] })
     data.outfits = outfits.map((o) => ({ ...o, images: list(o.images), versions: list(o.versions), active: o.active && moved[o.active] ? moved[o.active] : undefined }))
   }
+  const album = (a.data.viz3dAlbum as Viz3dShot[] | undefined) ?? []
+  if (album.length) {
+    const vDir = join(dir, 'viz3d')
+    mkdirSync(vDir, { recursive: true })
+    const copyV = (path: string) => {
+      const src = resolve(D.DATA_DIR, path)
+      if (!src.startsWith(resolve(D.DATA_DIR)) || !existsSync(src)) return null
+      const dst = join(vDir, basename(src))
+      copyFileSync(src, dst)
+      return (moved[path] = relative(D.DATA_DIR, dst))
+    }
+    data.viz3dAlbum = album.flatMap((sh) => { const p = copyV(sh.path); return p ? [{ ...sh, path: p }] : [] })
+  }
   return c.json(D.updateAsset(b.id, { data, images }), 201)
 })
 
@@ -294,21 +309,75 @@ app.put('/api/scenes/:id/outfit', async (c) => {
   }
 })
 
-// prompt / rename (move pictures) / drop all pictures of one landmark
+// prompt / rename (move pictures) / drop all pictures of one landmark / link 3D viz shot
 app.patch('/api/assets/:id/landmarks', async (c) => {
   const a = D.getAsset(c.req.param('id'))
   if (!a || a.kind !== 'locations') return c.json(notFound, 404)
   try {
-    const b = await c.req.json<{ name: string; prompt?: string; moveTo?: string; drop?: boolean }>()
+    const b = await c.req.json<{ name: string; prompt?: string; moveTo?: string; drop?: boolean; viz3dRef?: string | null }>()
     const name = String(b.name ?? '')
     if (!name) return c.json({ error: 'ไม่ได้ระบุ landmark' }, 400)
     if (b.drop) return c.json(LM.dropView(a.id, name))
     if (b.moveTo) return c.json(LM.moveView(a.id, name, String(b.moveTo)))
+    if (b.viz3dRef !== undefined) {
+      return c.json(LM.updateView(a.id, name, (v) => {
+        if (b.viz3dRef === null || b.viz3dRef === '') {
+          const { viz3dRef: _drop, ...rest } = v
+          return rest
+        }
+        return { ...v, viz3dRef: String(b.viz3dRef) }
+      }))
+    }
     if (typeof b.prompt === 'string') {
       if (b.prompt.length > 20_000) return c.json({ error: 'prompt ยาวเกินไป' }, 400)
       return c.json(LM.updateView(a.id, name, (v) => ({ ...v, prompt: b.prompt })))
     }
     return c.json({ error: 'ไม่มีอะไรให้เปลี่ยน' }, 400)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
+// ---------- location 3D viz (Three.js scene JSON + captured album shots) ----------
+app.put('/api/assets/:id/viz3d', async (c) => {
+  try {
+    const { scene3d } = await c.req.json<{ scene3d: unknown }>()
+    return c.json(VIZ.saveScene3D(c.req.param('id'), scene3d))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.delete('/api/assets/:id/viz3d', (c) => {
+  try { return c.json(VIZ.deleteScene3D(c.req.param('id'))) }
+  catch (e) { return c.json({ error: (e as Error).message }, 400) }
+})
+app.post('/api/assets/:id/viz3d/generate', async (c) => {
+  try {
+    const { note } = await c.req.json<{ note?: string }>().catch(() => ({ note: undefined }))
+    const scene3d = await VIZ.generateLocation3D(c.req.param('id'), note)
+    return c.json(VIZ.saveScene3D(c.req.param('id'), scene3d))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.post('/api/assets/:id/viz3d/shots', async (c) => {
+  try {
+    const form = await c.req.formData()
+    const file = form.get('file')
+    if (!(file instanceof File)) return c.json({ error: 'ไม่มีไฟล์ภาพ' }, 400)
+    const name = String(form.get('name') ?? '').trim()
+    const landmark = String(form.get('landmark') ?? '').trim() || undefined
+    const camera = JSON.parse(String(form.get('camera') ?? '{}')) as Viz3dShot['camera']
+    const bytes = Buffer.from(await file.arrayBuffer())
+    return c.json(VIZ.saveViz3dShot(c.req.param('id'), { name, pngBytes: bytes, camera, landmark }), 201)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.delete('/api/assets/:id/viz3d/shots', async (c) => {
+  try {
+    const { path } = await c.req.json<{ path: string }>()
+    return c.json(VIZ.deleteViz3dShot(c.req.param('id'), path))
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }
@@ -940,6 +1009,7 @@ if (process.env.NODE_ENV === 'production') {
   app.get('*', serveStatic({ path: join(dist, 'index.html') }))
 }
 
+IMG.recoverStuckImageJobs()
 VID.resumeVideoJobs()
 // outside agents are child processes: end them with the server
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, () => { ACP.stopAll(); process.exit(0) })

@@ -20,6 +20,8 @@ import * as ATT from './attachments.ts'
 import { planImage, getGeneration, type Target } from './images.ts'
 import { planVideo } from './videos.ts'
 import { landmarkTarget } from './landmarks.ts'
+import * as VIZ from './viz3d.ts'
+import { normalizeScene3D, SCENE3D_SCHEMA_GUIDE, viz3dAlbum } from '../shared/viz3d.ts'
 import { episodeBudget, seriesBudget } from './budget.ts'
 
 D.db.exec(`
@@ -115,6 +117,15 @@ export const TOOLS: Tool[] = [
     description:
       'Propose generating the video of ONE scene with the video model in Settings. The user approves in the app\'s cost dialog (model, length, resolution, price, references, prompt check). Only one video runs at a time.',
     parameters: obj({ sceneId: str('scene id') }, ['sceneId']),
+  },
+  {
+    name: 'propose_update_location_3d',
+    description: `Propose creating or updating a location's optional Three.js 3D blockout scene (scene3d).\n${SCENE3D_SCHEMA_GUIDE}`,
+    parameters: obj({
+      id: str('location id'),
+      scene3d: { type: 'object', description: 'LocationScene3D JSON object (version, kind, bounds, background, floorColor, lights, objects, cameras)' },
+      note: str('short Thai summary of what changed'),
+    }, ['id', 'scene3d']),
   },
   {
     name: 'view_item_image',
@@ -220,7 +231,7 @@ function takeSummary(sc: Scene) {
 export function overview(seriesId: string) {
   const s = D.getSeries(seriesId)!
   const pick = (d: Data) =>
-    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|outfits|mainImageKind|useStoryboard)$/.test(k) && v !== '' && v != null))
+    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|outfits|mainImageKind|useStoryboard|scene3d|viz3dAlbum)$/.test(k) && v !== '' && v != null))
   const assets = (k: AssetKind) =>
     D.listAssets(seriesId, k).map((a) => {
       const m = mainImage(a)
@@ -236,6 +247,8 @@ export function overview(seriesId: string) {
           ? {
               mainImageKind: locationImageKind(a),
               landmarksWithPicture: ((a.data.landmarks as string[] | undefined) ?? []).filter((n) => landmarkImage(a, n)),
+              hasScene3d: !!a.data.scene3d,
+              viz3dShots: viz3dAlbum(a).length,
             }
           : {}),
       }
@@ -444,6 +457,13 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
     }
     summary = `สร้างวิดีโอ · ${plan.title}`
     checkerNote = ` Estimate: ${String(args.estimate)}.${plan.running ? ' Another video is running now; the user can confirm after it finishes.' : ''}`
+  } else if (call.name === 'propose_update_location_3d') {
+    const loc = assetIn(a.id, 'locations')
+    if (!loc) return { text: `error: no location ${String(a.id)}` }
+    const scene3d = normalizeScene3D(a.scene3d)
+    args = { id: loc.id, scene3d }
+    before = loc.data.scene3d ? { scene3d: loc.data.scene3d } : null
+    summary = `อัปเดต 3D Viz ของสถานที่ "${loc.name}" (${scene3d.objects.length} วัตถุ, ${scene3d.cameras.length} มุมกล้อง)${a.note ? ` · ${String(a.note)}` : ''}`
   } else {
     return { text: `error: unknown tool ${call.name}` }
   }
@@ -535,6 +555,10 @@ function decide(id: string, approve: boolean, generationId?: string): Proposal {
       const cur = D.getScene(String(sid))
       if (!cur || !D.updateScene(cur.id, { ...(rest as Partial<Scene>), data: { ...promptData(storyboardPrompt, videoPrompt), ...outfitData(cur, outfits) } })) throw new Error('ซีนถูกลบไปแล้ว')
       result = String(sid)
+    } else if (p.tool === 'propose_update_location_3d') {
+      const { id: lid, scene3d } = a
+      VIZ.saveScene3D(String(lid), scene3d)
+      result = String(lid)
     }
     return done('approved', result)
   } catch (e) {

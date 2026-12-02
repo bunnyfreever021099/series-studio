@@ -214,8 +214,23 @@ export const api3 = {
     files.forEach((f) => fd.append('files', f))
     return req<Asset>('POST', `/api/assets/${assetId}/landmarks/images`, fd)
   },
-  landmark: (assetId: string, body: { name: string; prompt?: string; moveTo?: string; drop?: boolean }) =>
+  landmark: (assetId: string, body: { name: string; prompt?: string; moveTo?: string; drop?: boolean; viz3dRef?: string | null }) =>
     req<Asset>('PATCH', `/api/assets/${assetId}/landmarks`, body),
+  saveScene3D: (assetId: string, scene3d: unknown) => req<Asset>('PUT', `/api/assets/${assetId}/viz3d`, { scene3d }),
+  deleteScene3D: (assetId: string) => req<Asset>('DELETE', `/api/assets/${assetId}/viz3d`),
+  generateScene3D: (assetId: string, note?: string) => req<Asset>('POST', `/api/assets/${assetId}/viz3d/generate`, { note }),
+  captureViz3dShot: async (assetId: string, o: { file: Blob; name: string; camera: { position: [number, number, number]; target: [number, number, number]; fov: number }; landmark?: string }) => {
+    const fd = new FormData()
+    fd.append('file', o.file, 'shot.png')
+    fd.append('name', o.name)
+    fd.append('camera', JSON.stringify(o.camera))
+    if (o.landmark) fd.append('landmark', o.landmark)
+    const r = await fetch(`/api/assets/${assetId}/viz3d/shots`, { method: 'POST', body: fd })
+    const body = (await r.json().catch(() => ({}))) as { error?: string } & Asset
+    if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`)
+    return body as Asset
+  },
+  deleteViz3dShot: (assetId: string, path: string) => req<Asset>('DELETE', `/api/assets/${assetId}/viz3d/shots`, { path }),
   seriesGenerations: (sid: string) => req<{ items: Generation[]; spend: { count: number; usd: number } }>('GET', `/api/series/${sid}/generations`),
 }
 

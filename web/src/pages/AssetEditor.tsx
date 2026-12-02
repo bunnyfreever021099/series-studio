@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Button, Flash, FormControl, Heading, IconButton, Spinner, Text, TextInput } from '@primer/react'
 import { ArrowLeftIcon, TrashIcon, UploadIcon, XIcon, SparklesFillIcon, ImageIcon, StarIcon, StarFillIcon, DuplicateIcon } from '@primer/octicons-react'
 import { mainImage, locationImageKind } from '../../../shared/mainImage.ts'
+import { locationScene3D, viz3dAlbum } from '../../../shared/viz3d.ts'
 import { useSeries } from './SeriesLayout.tsx'
 import { FieldForm, SaveIndicator } from '../components/inputs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
@@ -246,6 +247,30 @@ export default function AssetEditor() {
           // only the outfits come from the server here; keep any field edits still being typed
           onAsset={(a) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, outfits: a.data.outfits } } as Asset) : a))}
         />
+      )}
+
+      {k === 'locations' && (
+        <section className="box">
+          <div className="box-header row-between">
+            <span>3D Viz Studio <span className="muted">(ไม่บังคับ · ใช้แทน/เสริมผัง isometric เพื่อหามุมกล้อง landmark)</span></span>
+            <Link to="3d">
+              <Button size="small">เปิดหน้า 3D Viz Studio</Button>
+            </Link>
+          </div>
+          <div className="box-body">
+            {(() => {
+              const s3d = locationScene3D(asset)
+              const shots = viz3dAlbum(asset)
+              return (
+                <Text size="small" className="muted">
+                  {s3d
+                    ? `มีฉาก 3D แล้ว (${s3d.objects.length} วัตถุ, ${s3d.cameras.length} มุมกล้อง) · อัลบั้ม 3D มี ${shots.length} ภาพ — เปิดหน้า 3D เพื่อหมุนกล้องและแคปมุมเพิ่ม แล้วเลือกใช้ใน Landmark ด้านล่างได้`
+                    : 'ยังไม่ได้สร้างฉาก 3D — เปิดหน้า 3D Viz Studio เพื่อสร้างฉาก 3D blockout จากภาพอ้างอิงและแคปมุมกล้องไว้ใช้สร้าง landmark'}
+                </Text>
+              )
+            })()}
+          </div>
+        </section>
       )}
 
       {k === 'locations' && (

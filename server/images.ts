@@ -11,6 +11,7 @@ import { getSettings, imageProviderOf, type ImageProviderId } from './settings.t
 import { placeholderPng } from './png.ts'
 import type { ImageRef } from '../shared/types.ts'
 import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, castImage, sceneOutfit, defaultOutfitPrompt } from '../shared/mainImage.ts'
+import { viz3dAlbum } from '../shared/viz3d.ts'
 import * as OF from './outfits.ts'
 import { sceneLayout, sheetStyle } from '../shared/storyboardLayout.ts'
 import { stripCaptions } from './stripCaptions.ts'
@@ -156,20 +157,27 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
     const v = landmarkViews(a)[name] ?? {}
     prompt = (v.prompt ?? '').trim() || defaultLandmarkPrompt(a, name)
     aspect = String(D.getSeries(seriesId)?.data.aspect ?? '16:9')
-    // the location's main image keeps the spot in the same place; the spot's own photos show what it looks like
+    // the location's main image keeps the spot in the same place; the 3D viz shot locks camera/layout; the spot's own photos show what it looks like
     refs = []
     const m = mainImage(a)
     if (m) refs.push({ path: m.path, name: a.name })
     else warnings.push(`${a.name} ยังไม่มีภาพหลัก — ภาพ landmark อาจไม่เข้ากับสถานที่`)
+    const viz3dShot = v.viz3dRef ? viz3dAlbum(a).find((s) => s.path === v.viz3dRef) : undefined
+    const hasViz3d = !!(viz3dShot && existsSync(resolve(D.DATA_DIR, viz3dShot.path)))
+    if (hasViz3d && viz3dShot) refs.push({ path: viz3dShot.path, name: `มุมกล้อง 3D · ${viz3dShot.name}` })
     for (const i of v.images ?? []) refs.push({ path: i.path, name: `${name} · ${i.name}` })
     if (refs.length)
       prompt = [
         'Reference images:',
-        ...refs.map((r, i) =>
-          i === 0 && m
-            ? `Image 1: the whole location "${a.name}" — ${locationImageKind(a) === 'layout' ? 'isometric layout map (where things are, materials, colours; not the camera view)' : 'photo of the place (keep its look)'}`
-            : `Image ${i + 1}: photo of this spot "${name}"`,
-        ),
+        ...refs.map((r, i) => {
+          if (i === 0 && m) {
+            return `Image 1: the whole location "${a.name}" — ${locationImageKind(a) === 'layout' ? 'isometric layout map (where things are, materials, colours; not the camera view)' : 'photo of the place (keep its look)'}`
+          }
+          if (hasViz3d && viz3dShot && r.path === viz3dShot.path) {
+            return `Image ${i + 1}: 3D blockout camera view of this exact spot "${name}" — follow its EXACT camera angle, perspective, framing and object positions; replace the simple 3D blockout shapes with photorealistic materials, textures and lighting matching the location`
+          }
+          return `Image ${i + 1}: photo of this spot "${name}"`
+        }),
         '',
         prompt,
       ].join('\n')
@@ -312,8 +320,24 @@ export function startImage(targetKind: Target, targetId: string, confirmedPrompt
     id, plan.seriesId, targetKind, targetId, plan.purpose, 'image', plan.model, JSON.stringify(params), plan.prompt,
     JSON.stringify(plan.refs.map((r) => r.path)), plan.mock ? 1 : 0, 'running', plan.estimate.usd, new Date().toISOString(),
   )
-  void run(id, plan).catch((e: Error) => finish(id, { status: 'error', error: e.message }))
+  activeImageJobs.add(id)
+  void run(id, plan)
+    .catch((e: Error) => finish(id, { status: 'error', error: e.message }))
+    .finally(() => activeImageJobs.delete(id))
   return getGeneration(id)!
+}
+
+const activeImageJobs = new Set<string>()
+export const isImageJobActive = (id: string) => activeImageJobs.has(id)
+
+/** After a server restart: in-flight image HTTP requests cannot resume, so mark orphaned 'running' image rows as error. */
+export function recoverStuckImageJobs() {
+  const rows = D.db.prepare(`SELECT id FROM generations WHERE media='image' AND status='running'`).all() as { id: string }[]
+  for (const { id } of rows) {
+    if (!activeImageJobs.has(id)) {
+      finish(id, { status: 'error', error: 'server เริ่มใหม่ระหว่างสร้างภาพ — กดสร้างใหม่อีกครั้ง' })
+    }
+  }
 }
 
 /** 'finished' (generation id) after every image/video job ends, done or failed — read by notify.ts */

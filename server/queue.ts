@@ -4,7 +4,7 @@
 // again; if its prompt or price is no longer what the user confirmed, or it has a problem, it is skipped, not run.
 import { randomUUID } from 'node:crypto'
 import * as D from './db.ts'
-import { planImage, startImage, getGeneration } from './images.ts'
+import { planImage, startImage, getGeneration, finish, isImageJobActive } from './images.ts'
 import { planVideo, startVideo } from './videos.ts'
 import type { ImageRef } from '../shared/types.ts'
 
@@ -144,6 +144,11 @@ async function tick() {
         if (!g) set(String(run.id), { status: 'failed', error: 'ไม่พบงานสร้าง', finished_at: now() })
         else if (g.status === 'done') set(String(run.id), { status: 'done', finished_at: now() })
         else if (g.status === 'error') set(String(run.id), { status: 'failed', error: g.error ?? 'สร้างไม่สำเร็จ', finished_at: now() })
+        else if (kind === 'storyboard' && !isImageJobActive(g.id)) {
+          const msg = 'งานสร้างภาพหยุดกลางคัน (server เริ่มใหม่) — กดสร้างใหม่อีกครั้ง'
+          finish(g.id, { status: 'error', error: msg })
+          set(String(run.id), { status: 'failed', error: msg, finished_at: now() })
+        }
         continue // still running: one at a time
       }
       const next = D.db.prepare("SELECT * FROM queue_items WHERE kind=? AND status='queued' ORDER BY created_at LIMIT 1").get(kind) as Row | undefined

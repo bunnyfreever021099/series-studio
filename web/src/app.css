@@ -1289,3 +1289,24 @@ div:has(> [class*='Dialog-Backdrop']) { z-index: 100 !important; }
 .layout-picker { display: flex; flex-direction: column; gap: 4px; }
 .layout-picker p { margin: 0; }
 .layout-picker label { color: var(--fgColor-muted); }
+
+/* ---------- 3D Viz Studio & Landmark album picker ---------- */
+.viz3d-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--base-size-16); align-items: start; }
+@media (max-width: 960px) { .viz3d-layout { grid-template-columns: 1fr; } }
+.viz3d-stage { position: relative; width: 100%; height: 480px; background: #111827; overflow: hidden; }
+.viz3d-canvas { width: 100%; height: 100%; }
+.viz3d-frame-overlay { position: absolute; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: center; padding: 14px; }
+.viz3d-frame-guide { max-width: 100%; max-height: 100%; width: 100%; border: 2px dashed rgba(255, 255, 255, .45); border-radius: 4px; position: relative; }
+.viz3d-frame-guide > span { position: absolute; top: 6px; left: 8px; font-size: 11px; color: rgba(255, 255, 255, .78); background: rgba(0, 0, 0, .45); padding: 1px 6px; border-radius: 4px; }
+.viz3d-bookmarks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: var(--base-size-8) var(--base-size-12); border-top: 1px solid var(--borderColor-default); }
+.viz3d-capture-bar { display: flex; flex-wrap: wrap; gap: var(--base-size-8); padding: var(--base-size-12); border-top: 1px solid var(--borderColor-default); }
+.viz3d-shot-card { border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); overflow: hidden; background: var(--bgColor-muted); }
+.viz3d-shot-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+.viz3d-shot-meta { padding: var(--base-size-8); display: flex; flex-direction: column; gap: 6px; }
+.lm-viz3d-chip { display: flex; align-items: center; gap: var(--base-size-12); padding: var(--base-size-8); border: 1px solid var(--borderColor-accent-emphasis); border-radius: var(--borderRadius-medium); background: var(--bgColor-accent-muted); }
+.lm-viz3d-chip img { width: 88px; aspect-ratio: 16/9; object-fit: cover; border-radius: 4px; }
+.viz3d-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--base-size-12); }
+.viz3d-pick-card { text-align: left; padding: 0; border: 2px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); overflow: hidden; background: var(--bgColor-default); cursor: pointer; }
+.viz3d-pick-card.on { border-color: var(--borderColor-accent-emphasis); }
+.viz3d-pick-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+.viz3d-pick-label { padding: 6px 8px; display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }

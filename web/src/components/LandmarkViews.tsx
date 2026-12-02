@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Flash, IconButton, Select, Text } from '@primer/react'
-import { ChevronDownIcon, ChevronRightIcon, ImageIcon, SparklesFillIcon, TrashIcon, UploadIcon } from '@primer/octicons-react'
+import { Button, Dialog, Flash, IconButton, Label, Select, Text } from '@primer/react'
+import { ChevronDownIcon, ChevronRightIcon, DeviceCameraIcon, ImageIcon, SparklesFillIcon, TrashIcon, UploadIcon, XIcon } from '@primer/octicons-react'
+import { Link } from 'react-router-dom'
 import { defaultLandmarkPrompt, landmarkImage, landmarkViews, type LandmarkView } from '../../../shared/mainImage.ts'
+import { viz3dAlbum } from '../../../shared/viz3d.ts'
 import { api, api3, landmarkTarget, thumbProps, type VersionRef } from '../api.ts'
 import { ConfirmDelete } from './dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from './generate.tsx'
@@ -73,8 +75,11 @@ function LandmarkRow({
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [generating, setGenerating] = useState(false)
+  const [picking3d, setPicking3d] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  const album = viz3dAlbum(asset)
+  const linked3d = view.viz3dRef ? album.find((s) => s.path === view.viz3dRef) : undefined
 
   // the prompt saves itself shortly after typing stops
   const [prompt, setPrompt] = useState(view.prompt ?? '')
@@ -128,6 +133,9 @@ function LandmarkRow({
             <Button size="small" leadingVisual={UploadIcon} disabled={busy} onClick={() => fileInput.current?.click()}>
               อัปโหลดภาพจุดนี้
             </Button>
+            <Button size="small" leadingVisual={DeviceCameraIcon} disabled={busy} onClick={() => setPicking3d(true)}>
+              {linked3d ? 'เปลี่ยนมุม 3D Viz' : 'เลือกมุมจากอัลบั้ม 3D Viz'}
+            </Button>
             <Button
               size="small"
               leadingVisual={SparklesFillIcon}
@@ -142,6 +150,22 @@ function LandmarkRow({
             </Button>
             <Text size="small" className="muted">หรือลากรูปมาวางในกรอบนี้</Text>
           </div>
+          {linked3d && (
+            <div className="lm-viz3d-chip">
+              <img {...thumbProps(linked3d.path, 160)} alt={linked3d.name} />
+              <div className="grow">
+                <Text size="small" weight="semibold">มุมกล้อง 3D ที่ผูกไว้: {linked3d.name}</Text>
+                <Text as="div" size="small" className="muted">ตอนกดสร้างภาพ landmark จะแนบภาพ 3D นี้เพื่อให้มุมกล้องและตำแหน่งตรงกัน</Text>
+              </div>
+              <IconButton
+                size="small"
+                variant="invisible"
+                icon={XIcon}
+                aria-label="เอาภาพ 3D ออก"
+                onClick={() => void run(() => api3.landmark(asset.id, { name, viz3dRef: null }))}
+              />
+            </div>
+          )}
           <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { upload([...(e.target.files ?? [])]); e.target.value = '' }} />
           <PromptBox
             label="Prompt ภาษาอังกฤษสำหรับสร้างภาพจุดนี้ (เว้นว่าง = ใช้ prompt ตั้งต้นที่เห็นจาง ๆ)"
@@ -173,6 +197,47 @@ function LandmarkRow({
               onDone={() => void reloadAsset(asset.id).then(onAsset)}
               onClose={() => setGenerating(false)}
             />
+          )}
+          {picking3d && (
+            <Dialog
+              title={`เลือกมุมกล้อง 3D Viz สำหรับ "${name}"`}
+              width="large"
+              onClose={() => setPicking3d(false)}
+              footerButtons={[{ content: 'ปิด', onClick: () => setPicking3d(false) }]}
+            >
+              {album.length === 0 ? (
+                <div className="dialog-stack">
+                  <Text as="p" size="small" className="muted">
+                    ยังไม่มีภาพในอัลบั้ม 3D Viz ของสถานที่นี้ — ไปที่หน้า 3D Viz Studio เพื่อสร้างฉากและแคปภาพมุมกล้องก่อน
+                  </Text>
+                  <Link to="3d">
+                    <Button variant="primary" size="small">เปิดหน้า 3D Viz Studio</Button>
+                  </Link>
+                </div>
+              ) : (
+                <div className="viz3d-picker-grid">
+                  {[...album]
+                    .sort((a, b) => Number(b.landmark === name) - Number(a.landmark === name))
+                    .map((sh) => (
+                      <button
+                        key={sh.id}
+                        type="button"
+                        className={`viz3d-pick-card${sh.path === view.viz3dRef ? ' on' : ''}`}
+                        onClick={() => {
+                          void run(() => api3.landmark(asset.id, { name, viz3dRef: sh.path }))
+                          setPicking3d(false)
+                        }}
+                      >
+                        <img {...thumbProps(sh.path, 320)} alt={sh.name} />
+                        <div className="viz3d-pick-label">
+                          <span>{sh.name}</span>
+                          {sh.landmark && <Label variant={sh.landmark === name ? 'success' : 'secondary'}>{sh.landmark}</Label>}
+                        </div>
+                      </button>
+                    ))}
+                </div>
+              )}
+            </Dialog>
           )}
         </div>
       )}
