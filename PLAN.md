@@ -254,6 +254,16 @@ B ต้องรอ A · C และ D ไม่ขึ้นกับ A/B ท�
 
 16. แนบภาพ storyboard เอง: อัปโหลด ลากวาง หรือวางภาพจากคลิปบอร์ดเข้าซีนได้โดยตรง เลือกสลับกับเวอร์ชันที่สร้างได้ และกดตัดแถบข้อความใต้ช่องหรือกลับไปใช้ต้นฉบับได้ ✅
 
+17. Mood & Tone และอารมณ์ตัวละครในซีน: เพิ่มค่า Mood & Tone พื้นฐานของซีรีส์ + ช่องกำหนดต่อซีน (`moodTags`, `moodNote`) และอารมณ์/การแสดงแยกตามตัวละคร (`acting`) พร้อมส่งเข้า prompt storyboard, prompt วิดีโอ (Seedance / Gemini Omni / Wan 3.0 / MAGI-2), AI ผู้ช่วย/MCP และตรวจ take ✅
+
+18. อัปเกรดคลังความรู้การกำกับซีน/ช็อต/การแสดง: ปรับปรุง `shot_direction.md` (กฎท่ากล้อง 6 ส่วน, คู่ท่ากล้องที่ห้ามปน, ตาราง Mood→กล้อง, active listening, scale/geography, pacing, Frame 0), เพิ่มคู่มือเชิงลึกแบบเรียกอ่านเมื่อต้องการ `camera_and_lighting.md` (22 ท่ากล้อง, สูตรแสง, โทนสี, จังหวะ, เช็กลิสต์ตัดต่อ; ดัดแปลงส่วนท่ากล้องจาก MIT `cinematic-skills` `shot-director`) และ `acting_and_staging.md` (แผนการแสดง, การแก้บทแข็ง, spatial blocking และกัน style bleed) พร้อมเพิ่ม tool `read_knowledge` ให้แชตในตัว, แนบใน `promptGuide.extraGuides`, และเปิดเรียกด้วย `/` ในแชต ✅
+
+19. Production Workflow 5 ขั้น และคำแนะนำ Draft-first: อัปเกรด `pipeline_rules.md` เป็น workflow 5 ขั้น (ล็อก Canon & โทน → แตกซีน + Mood/การแสดง → Look Test 1 ซีน + Storyboard → Draft-first `480p`/`360p` + ตรวจ take + แก้เฉพาะจุด → ต่อซีนด้วยเฟรมสุดท้าย + Export MP4), เพิ่มทางลัด Workflow 4 ปุ่มในแชต (`WORKFLOW_SHORTCUTS`) พร้อมส่ง `page` ของหน้าซีนให้ AI และเพิ่มคำเตือนแบบไม่บล็อกใน `planVideo` / `GenerateVideoDialog` เมื่อจะเจน take แรกด้วยความละเอียดสูงกว่า Draft ✅
+
+20. ปุ่ม "ให้ AI ช่วย" รองรับ ACP และแนะนำ Mood/การแสดงลงซีน: ให้ `suggestScene` / `SuggestSceneDialog` แนะนำ `moodTags`, `moodNote` และ `acting` ลงช่องที่ว่าง (หรือแนะนำใหม่ทั้งหมดพร้อมช่องติ๊กเลือก) และให้ `complete` / `completeJson` / `completeJsonWithImages` ใช้ ACP agent ที่เลือกในหน้าตั้งค่า (เชื่อม worker แบบ warm reuse, ตัด tool/permission และเช็กความสามารถรับภาพของ agent) รวมถึงบันทึกชื่อโมเดลในผลตรวจ take ด้วย `currentAiModelLabel()` ✅
+
+21. ปรับ UX หน้าซีนใหม่แบบ 3 แท็บ (`SceneCard` / `ScenePage`): แบ่งพื้นที่ทำงานเป็น 3 แท็บตาม Workflow (`1. บทและองค์ประกอบ`, `2. Storyboard`, `3. วิดีโอ & Take`) ย้ายปุ่ม `✨ ให้ AI ช่วย` และแถบสถานะขึ้นด้านบน, รวมแถวเลือกชุดและการแสดงต่อตัวละคร, พับตัวเลือกแท็ก Mood แนะนำและหมายเหตุไว้ใน `<details>` และใช้ `@container` แบ่ง 2 คอลัมน์ในแท็บ Storyboard/วิดีโออัตโนมัติบนหน้าจอกว้าง ✅
+
 จะทำต่อ:
 
 เรื่องค้าง: — (ครบตามแผนแล้ว)

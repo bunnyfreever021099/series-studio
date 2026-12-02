@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Button, Flash, FormControl, Heading, IconButton, Spinner, Text, TextInput } from '@primer/react'
-import { ArrowLeftIcon, TrashIcon, UploadIcon, XIcon, SparklesFillIcon, ImageIcon, StarIcon, StarFillIcon, DuplicateIcon } from '@primer/octicons-react'
-import { mainImage, locationImageKind } from '../../../shared/mainImage.ts'
+import { useEffect, useId, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Button, Flash, FormControl, Heading, IconButton, Label, Spinner, Text, TextInput, Textarea } from '@primer/react'
+import { ArrowLeftIcon, TrashIcon, UploadIcon, XIcon, SparklesFillIcon, ImageIcon, StarIcon, StarFillIcon, DuplicateIcon, CheckCircleFillIcon, DeviceCameraIcon } from '@primer/octicons-react'
+import { mainImage, locationImageKind, landmarkImage, outfitImage, outfitList } from '../../../shared/mainImage.ts'
 import { locationScene3D, viz3dAlbum } from '../../../shared/viz3d.ts'
 import { useSeries } from './SeriesLayout.tsx'
 import { FieldForm, SaveIndicator } from '../components/inputs.tsx'
@@ -14,7 +14,7 @@ import { LandmarkViews } from '../components/LandmarkViews.tsx'
 import { Outfits } from '../components/Outfits.tsx'
 import { api, fileUrl, thumbProps } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
-import { ASSET_META, type AssetKind } from '../../../shared/fields.ts'
+import { ASSET_KINDS, ASSET_META, type AssetKind } from '../../../shared/fields.ts'
 import type { Asset, Data } from '../../../shared/types.ts'
 
 const SHEET_LABEL: Record<AssetKind, string> = {
@@ -23,10 +23,29 @@ const SHEET_LABEL: Record<AssetKind, string> = {
   props: 'สร้าง sheet พร็อพ',
 }
 
+type AssetTab = 'details' | 'visuals' | 'extras'
+const tabsForKind = (k: AssetKind | null): AssetTab[] =>
+  k === 'props' ? ['details', 'visuals'] : ['details', 'visuals', 'extras']
+const tabFromHash = (h: string, k: AssetKind | null): AssetTab => {
+  if (h === '#visuals' || h === '#sheet') return 'visuals'
+  if (k === 'characters' && h === '#outfits') return 'extras'
+  if (k === 'locations' && (h === '#landmarks' || h === '#3d')) return 'extras'
+  return 'details'
+}
+
 export default function AssetEditor() {
   const { kind = '', aid = '' } = useParams()
   const { reloadCounts } = useSeries()
   const nav = useNavigate()
+  const { hash } = useLocation()
+  const kindParam: AssetKind | null = (ASSET_KINDS as string[]).includes(kind) ? (kind as AssetKind) : null
+  const tabUid = useId()
+  const [tab, setTab] = useState<AssetTab>(() => tabFromHash(hash, kindParam))
+  const tabRefs = useRef<Record<AssetTab, HTMLButtonElement | null>>({ details: null, visuals: null, extras: null })
+  useEffect(() => {
+    setTab(tabFromHash(hash, kindParam))
+  }, [aid, hash, kindParam])
+
   const { data: asset, setData, error, reload } = useLoad(() => api.getAsset(aid), [aid])
   const save = useAutosave<{ name?: string; data?: Data }>(async (p) => {
     const a = await api.updateAsset(aid, p)
@@ -62,7 +81,7 @@ export default function AssetEditor() {
     save.queue(p)
   }
   const upload = async (files: File[]) => {
-    const imgs = files.filter((f) => f.type.startsWith('image/'))
+    const imgs = files.filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
     if (!imgs.length) return
     setUploading(true)
     setUploadErr(null)
@@ -76,15 +95,52 @@ export default function AssetEditor() {
     }
   }
 
+  const availTabs = tabsForKind(k)
+  const activeTab: AssetTab = availTabs.includes(tab) ? tab : 'details'
+  const sheets = (asset.data.sheets as VersionRef[] | undefined) ?? []
+  const totalImages = asset.images.length + sheets.length
+  const sheetPrompt = String(asset.data.sheetPrompt ?? '')
+  const outfits = k === 'characters' ? outfitList(asset) : []
+  const outfitsWithImg = outfits.filter((o) => !!outfitImage(asset, o.id)).length
+  const landmarks = k === 'locations' ? ((asset.data.landmarks as string[] | undefined)?.filter((n) => n.trim()) ?? []) : []
+  const landmarksWithImg = landmarks.filter((n) => !!landmarkImage(asset, n)).length
+  const s3d = k === 'locations' ? locationScene3D(asset) : null
+  const vizShots = k === 'locations' ? viz3dAlbum(asset) : []
+  const mainGroups = meta.fields.filter((g) => !(g.fields.length === 1 && g.fields[0].key === 'notes'))
+  const hasNotes = meta.fields.some((g) => g.fields.some((f) => f.key === 'notes'))
+  const filledCount = mainGroups.flatMap((g) => g.fields).filter((f) => {
+    const v = asset.data[f.key]
+    return Array.isArray(v) ? v.length > 0 : typeof v === 'string' ? v.trim().length > 0 : v != null && v !== ''
+  }).length
+  const firstFieldType = mainGroups[0]?.fields[0]?.type
+  const firstFieldIsWide = firstFieldType === 'textarea' || firstFieldType === 'chips' || firstFieldType === 'list'
+
+  const switchTab = (next: AssetTab) => {
+    setTab(next)
+    tabRefs.current[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = availTabs.indexOf(activeTab)
+    let next: AssetTab | null = null
+    if (e.key === 'ArrowRight') next = availTabs[(idx + 1) % availTabs.length]
+    else if (e.key === 'ArrowLeft') next = availTabs[(idx - 1 + availTabs.length) % availTabs.length]
+    else if (e.key === 'Home') next = availTabs[0]
+    else if (e.key === 'End') next = availTabs[availTabs.length - 1]
+    if (!next) return
+    e.preventDefault()
+    switchTab(next)
+    requestAnimationFrame(() => tabRefs.current[next!]?.focus())
+  }
+
   return (
-    <div className="page">
+    <div className="page scene-page-wrap asset-page">
       <div className="page-head">
         <div className="row-gap">
           <IconButton icon={ArrowLeftIcon} variant="invisible" aria-label="กลับ" onClick={() => nav('..', { relative: 'path' })} />
           <Heading as="h1" variant="medium">
             {asset.name}
           </Heading>
-          <Text className="muted">· {meta.single}</Text>
+          <Label variant="accent">{meta.single}</Label>
         </div>
         <div className="row-gap">
           <SaveIndicator state={save.state} />
@@ -94,217 +150,337 @@ export default function AssetEditor() {
         </div>
       </div>
 
-      <section className="box">
-        <div className="box-body">
-          <FormControl>
-            <FormControl.Label>ชื่อ{meta.single}</FormControl.Label>
-            <TextInput block value={asset.name} onChange={(e) => patch({ name: e.target.value })} />
-          </FormControl>
+      <div className="asset-body">
+        <div className="scene-topbar asset-topbar">
+          <div className="asset-topbar-main">
+            <button
+              type="button"
+              className="asset-topbar-thumb"
+              onClick={() => switchTab('visuals')}
+              title="ดูภาพหลักและ Sheet"
+            >
+              {main ? <img {...thumbProps(main.path, 160)} alt="" /> : <ImageIcon size={18} />}
+            </button>
+            <div className="scene-topbar-info">
+              {main ? (
+                <Label variant="success">มีภาพหลัก</Label>
+              ) : (
+                <Label variant="attention">ขาดภาพหลัก</Label>
+              )}
+              {k === 'locations' && main && (
+                <Label variant="secondary">{locationImageKind(asset) === 'layout' ? 'ผัง isometric' : 'ภาพสถานที่จริง'}</Label>
+              )}
+              {k === 'characters' && outfits.length > 0 && <Label>{outfits.length + 1} ชุด</Label>}
+              {k === 'locations' && landmarks.length > 0 && <Label>{landmarks.length} Landmark</Label>}
+              {k === 'locations' && s3d && <Label variant="accent">3D พร้อม</Label>}
+            </div>
+          </div>
+          <div className="scene-topbar-actions">
+            <Button
+              size="small"
+              variant={sheetPrompt ? 'default' : 'primary'}
+              leadingVisual={SparklesFillIcon}
+              title="ให้ AI ช่วยเติมรายละเอียดที่ยังว่างและเขียน prompt สำหรับสร้าง sheet"
+              onClick={async () => { await save.flush(); setSuggesting(true) }}
+            >
+              {sheetPrompt ? 'ให้ AI ช่วยใหม่' : 'ให้ AI ช่วยกรอก & เขียน prompt'}
+            </Button>
+          </div>
         </div>
-      </section>
 
-      <FieldForm groups={meta.fields} data={asset.data} onChange={(d) => patch({ data: d })} />
-
-      <section className="box">
-        <div className="box-header row-between">
-          <span>ภาพอ้างอิง</span>
-          <Button size="small" leadingVisual={UploadIcon} onClick={() => fileInput.current?.click()} disabled={uploading}>
-            {uploading ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
-          </Button>
+        <div className="scene-tablist" role="tablist" aria-label="ส่วนของรายการ" onKeyDown={onTabKeyDown}>
+          <button
+            ref={(el) => { tabRefs.current.details = el }}
+            type="button"
+            role="tab"
+            id={`${tabUid}-details`}
+            className="scene-tab"
+            aria-selected={activeTab === 'details'}
+            tabIndex={activeTab === 'details' ? 0 : -1}
+            onClick={() => switchTab('details')}
+          >
+            1. ข้อมูล{meta.single}
+            {filledCount > 0 && (
+              <span className="scene-tab-badge ok" aria-label="มีข้อมูลแล้ว"><CheckCircleFillIcon size={12} /></span>
+            )}
+          </button>
+          <button
+            ref={(el) => { tabRefs.current.visuals = el }}
+            type="button"
+            role="tab"
+            id={`${tabUid}-visuals`}
+            className="scene-tab"
+            aria-selected={activeTab === 'visuals'}
+            tabIndex={activeTab === 'visuals' ? 0 : -1}
+            onClick={() => switchTab('visuals')}
+          >
+            2. ภาพหลัก &amp; Sheet
+            {!main ? (
+              <span className="scene-tab-badge warn">ขาดภาพหลัก</span>
+            ) : (
+              <span className="scene-tab-badge ok">{totalImages} ภาพ ✓</span>
+            )}
+          </button>
+          {k !== 'props' && (
+            <button
+              ref={(el) => { tabRefs.current.extras = el }}
+              type="button"
+              role="tab"
+              id={`${tabUid}-extras`}
+              className="scene-tab"
+              aria-selected={activeTab === 'extras'}
+              tabIndex={activeTab === 'extras' ? 0 : -1}
+              onClick={() => switchTab('extras')}
+            >
+              {k === 'characters' ? '3. ชุดเพิ่มเติม' : '3. Landmark & 3D'}
+              {k === 'characters' && outfits.length > 0 ? (
+                <span className="scene-tab-badge">{outfitsWithImg}/{outfits.length} ชุด</span>
+              ) : k === 'locations' && landmarks.length > 0 ? (
+                <span className="scene-tab-badge">{landmarksWithImg}/{landmarks.length} จุด</span>
+              ) : k === 'locations' && s3d ? (
+                <span className="scene-tab-badge ok">3D</span>
+              ) : null}
+            </button>
+          )}
         </div>
-        <div
-          className={`box-body dropzone${dragOver ? ' over' : ''}`}
-          onDragOver={(e) => {
-            e.preventDefault()
-            setDragOver(true)
-          }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault()
-            setDragOver(false)
-            void upload([...e.dataTransfer.files])
-          }}
-        >
-          {uploadErr && <Flash variant="danger">{uploadErr}</Flash>}
-          {asset.images.length === 0 ? (
-            <Text className="muted">
-              ลากรูปมาวางตรงนี้ หรือกด "อัปโหลดภาพ" — {k === 'characters' ? 'รูปหน้า / ชุด / sheet ที่มีอยู่แล้ว' : k === 'locations' ? 'รูปสถานที่จริงที่อยากถอดสไตล์' : 'รูปพร็อพ'}
-            </Text>
-          ) : (
-            <div className="image-grid">
-              {asset.images.map((img) => (
-                <figure key={img.path} className={`image-tile${main?.path === img.path ? ' on' : ''}`}>
-                  <a href={fileUrl(img.path)} target="_blank" rel="noreferrer">
-                    <img {...thumbProps(img.path, 320)} alt={img.name} />
-                  </a>
-                  <figcaption>
-                    <button
-                      type="button"
-                      className="star"
-                      aria-pressed={main?.path === img.path}
-                      aria-label={main?.path === img.path ? `${img.name} คือภาพหลัก` : `ใช้ ${img.name} เป็นภาพหลัก`}
-                      title={main?.path === img.path ? 'ภาพหลัก' : 'ใช้เป็นภาพหลัก'}
-                      onClick={() => void setMain(img.path)}
-                    >
-                      {main?.path === img.path ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
-                    </button>
-                    <span title={img.name}>{img.name}</span>
-                    <IconButton
-                      size="small"
-                      variant="invisible"
-                      icon={XIcon}
-                      aria-label="ลบภาพ"
-                      onClick={async () => {
-                        const a = await api.deleteImage(asset.id, img.path)
-                        setData((cur) => (cur ? { ...cur, images: a.images } : a))
+
+        {activeTab === 'details' && (
+          <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-details`} id="details">
+            <FieldForm
+              compact
+              groups={mainGroups}
+              data={asset.data}
+              onChange={(d) => patch({ data: d })}
+              firstGroupPrefix={
+                <FormControl className={firstFieldIsWide ? 'field field-wide' : 'field'}>
+                  <FormControl.Label>ชื่อ{meta.single}</FormControl.Label>
+                  <TextInput block value={asset.name} onChange={(e) => patch({ name: e.target.value })} />
+                </FormControl>
+              }
+            />
+            {hasNotes && (
+              <details className="scene-notes-fold" open={Boolean(String(asset.data.notes ?? '').trim())}>
+                <summary>หมายเหตุเพิ่มเติม</summary>
+                <Textarea
+                  block
+                  rows={3}
+                  resize="vertical"
+                  aria-label="หมายเหตุเพิ่มเติม"
+                  value={String(asset.data.notes ?? '')}
+                  onChange={(e) => patch({ data: { notes: e.target.value } })}
+                />
+              </details>
+            )}
+            <div className="action-bar">
+              <Text size="small" className="muted">
+                <Link to=".." relative="path">← กลับไปหน้ารายการ{meta.label}</Link>
+              </Text>
+              <span className="spacer" />
+              <Button variant="danger" size="small" leadingVisual={TrashIcon} onClick={() => setDel(true)}>
+                ลบ{meta.single}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'visuals' && (
+          <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-visuals`} id="visuals">
+            <section className="box main-image">
+              <div className="box-body">
+                <div className="main-image-thumb">
+                  {main ? <img {...thumbProps(main.path, 320)} alt={`ภาพหลักของ${asset.name}`} /> : <ImageIcon size={24} />}
+                </div>
+                <div className="main-image-text">
+                  <Text as="div" weight="semibold">ภาพหลัก</Text>
+                  <Text as="p" size="small" className="muted">
+                    {main
+                      ? `ใช้ภาพ${main.source === 'upload' ? 'อ้างอิงที่อัปโหลด' : ' sheet ที่สร้าง'} — แนบให้ตอนสร้าง storyboard และวิดีโอ`
+                      : 'ยังไม่มี — อัปโหลดภาพที่มีอยู่แล้ว หรือสร้าง sheet ใหม่ แล้วจะใช้ภาพนั้นตอนสร้าง storyboard และวิดีโอ'}
+                  </Text>
+                  <Text as="p" size="small" className="muted">เปลี่ยนได้โดยกดดาว ☆ ที่ภาพอ้างอิงหรือ sheet ภาพใดก็ได้</Text>
+                  {k === 'locations' && main && (
+                    <fieldset className="loc-kind">
+                      <legend>ภาพนี้คือ</legend>
+                      {([
+                        ['photo', 'ภาพสถานที่จริง', 'ใช้หน้าตาของที่นี่ตรงๆ เป็นฉากได้'],
+                        ['layout', 'ผังสถานที่ (isometric)', 'ใช้ดูผังและตำแหน่ง ไม่ใช่ฉากหลัง'],
+                      ] as const).map(([v, t, d]) => (
+                        <label key={v} className={`check-chip small-chip${locationImageKind(asset) === v ? ' on' : ''}`} title={d}>
+                          <input type="radio" name="loc-kind" checked={locationImageKind(asset) === v} onChange={() => patch({ data: { mainImageKind: v } })} />
+                          {t}
+                        </label>
+                      ))}
+                      {asset.data.mainImageKind == null && <Text size="small" className="muted">(เลือกให้อัตโนมัติจากที่มาของภาพ)</Text>}
+                    </fieldset>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            <div className="scene-split">
+              <div className="scene-col">
+                <section className="box" id="sheet">
+                  <div className="box-header row-between">
+                    <span>{SHEET_LABEL[k].replace('สร้าง ', '')}</span>
+                    <Button size="small" variant="primary" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setGenerating(true) }}>
+                      {SHEET_LABEL[k]}
+                    </Button>
+                  </div>
+                  <div className="box-body">
+                    <Text as="p" size="small" className="muted box-note">ไม่จำเป็นต้องสร้าง — ถ้ามีภาพอ้างอิงที่ใช้ได้อยู่แล้ว กดดาวที่ภาพนั้นเป็นภาพหลักแทน</Text>
+                    <PromptBox
+                      label="ภาษาอังกฤษ · ส่งให้โมเดลภาพตอนกดสร้าง sheet (หรือคัดลอกไปใช้ที่อื่นได้)"
+                      value={sheetPrompt}
+                      rows={8}
+                      placeholder='พิมพ์ prompt เอง (ภาษาอังกฤษ) — หรือกด "ให้ AI ช่วยกรอก & เขียน prompt" ด้านบน'
+                      onChange={(v) => patch({ data: { sheetPrompt: v } })}
+                    />
+                    <VersionGallery
+                      versions={sheets}
+                      active={main?.source === 'sheet' ? main.path : undefined}
+                      emptyText='ยังไม่มี sheet ที่สร้าง'
+                      onSetActive={(path) => void setMain(path)}
+                      activeNote="ภาพนี้คือภาพหลัก — หลังลบจะใช้ sheet ล่าสุดที่เหลือ หรือภาพอ้างอิงภาพแรกแทน"
+                      onDelete={async (path) => {
+                        const a = await api3.deleteVersion('asset', asset.id, path)
+                        setData((cur) => (cur ? { ...cur, data: a.data } : cur))
                       }}
                     />
-                  </figcaption>
-                </figure>
-              ))}
-            </div>
-          )}
-          <input
-            ref={fileInput}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            onChange={(e) => {
-              void upload([...(e.target.files ?? [])])
-              e.target.value = ''
-            }}
-          />
-        </div>
-      </section>
+                  </div>
+                </section>
+              </div>
 
-      <section className="box main-image">
-        <div className="box-body">
-          <div className="main-image-thumb">
-            {main ? <img {...thumbProps(main.path, 320)} alt={`ภาพหลักของ${asset.name}`} /> : <ImageIcon size={24} />}
+              <div className="scene-col">
+                <section className="box">
+                  <div className="box-header row-between">
+                    <span>ภาพอ้างอิง ({asset.images.length})</span>
+                    <Button size="small" leadingVisual={UploadIcon} onClick={() => fileInput.current?.click()} disabled={uploading}>
+                      {uploading ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
+                    </Button>
+                  </div>
+                  <div
+                    className={`box-body dropzone${dragOver ? ' over' : ''}`}
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      setDragOver(true)
+                    }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault()
+                      setDragOver(false)
+                      void upload([...e.dataTransfer.files])
+                    }}
+                    onPaste={(e) => {
+                      const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
+                      if (!imgs.length) return
+                      e.preventDefault()
+                      void upload(imgs)
+                    }}
+                  >
+                    {uploadErr && <Flash variant="danger">{uploadErr}</Flash>}
+                    {asset.images.length === 0 ? (
+                      <Text className="muted">
+                        ลากรูปมาวาง, วางจากคลิปบอร์ด หรือกด "อัปโหลดภาพ" — {k === 'characters' ? 'รูปหน้า / ชุด / sheet ที่มีอยู่แล้ว' : k === 'locations' ? 'รูปสถานที่จริงที่อยากถอดสไตล์' : 'รูปพร็อพ'}
+                      </Text>
+                    ) : (
+                      <div className="image-grid">
+                        {asset.images.map((img) => (
+                          <figure key={img.path} className={`image-tile${main?.path === img.path ? ' on' : ''}`}>
+                            <a href={fileUrl(img.path)} target="_blank" rel="noreferrer">
+                              <img {...thumbProps(img.path, 320)} alt={img.name} />
+                            </a>
+                            <figcaption>
+                              <button
+                                type="button"
+                                className="star"
+                                aria-pressed={main?.path === img.path}
+                                aria-label={main?.path === img.path ? `${img.name} คือภาพหลัก` : `ใช้ ${img.name} เป็นภาพหลัก`}
+                                title={main?.path === img.path ? 'ภาพหลัก' : 'ใช้เป็นภาพหลัก'}
+                                onClick={() => void setMain(img.path)}
+                              >
+                                {main?.path === img.path ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
+                              </button>
+                              <span title={img.name}>{img.name}</span>
+                              <IconButton
+                                size="small"
+                                variant="invisible"
+                                icon={XIcon}
+                                aria-label="ลบภาพ"
+                                onClick={async () => {
+                                  const a = await api.deleteImage(asset.id, img.path)
+                                  setData((cur) => (cur ? { ...cur, images: a.images } : a))
+                                }}
+                              />
+                            </figcaption>
+                          </figure>
+                        ))}
+                      </div>
+                    )}
+                    <input
+                      ref={fileInput}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      hidden
+                      onChange={(e) => {
+                        void upload([...(e.target.files ?? [])])
+                        e.target.value = ''
+                      }}
+                    />
+                  </div>
+                </section>
+              </div>
+            </div>
           </div>
-          <div className="main-image-text">
-            <Text as="div" weight="semibold">ภาพหลัก</Text>
-            <Text as="p" size="small" className="muted">
-              {main
-                ? `ใช้ภาพ${main.source === 'upload' ? 'อ้างอิงที่อัปโหลด' : ' sheet ที่สร้าง'} — แนบให้ตอนสร้าง storyboard และวิดีโอ`
-                : 'ยังไม่มี — อัปโหลดภาพที่มีอยู่แล้ว หรือสร้าง sheet ใหม่ แล้วจะใช้ภาพนั้นตอนสร้าง storyboard และวิดีโอ'}
-            </Text>
-            <Text as="p" size="small" className="muted">เปลี่ยนได้โดยกดดาว ☆ ที่ภาพอ้างอิงหรือ sheet ภาพใดก็ได้</Text>
-            {k === 'locations' && main && (
-              <fieldset className="loc-kind">
-                <legend>ภาพนี้คือ</legend>
-                {([
-                  ['photo', 'ภาพสถานที่จริง', 'ใช้หน้าตาของที่นี่ตรงๆ เป็นฉากได้'],
-                  ['layout', 'ผังสถานที่ (isometric)', 'ใช้ดูผังและตำแหน่ง ไม่ใช่ฉากหลัง'],
-                ] as const).map(([v, t, d]) => (
-                  <label key={v} className={`check-chip small-chip${locationImageKind(asset) === v ? ' on' : ''}`} title={d}>
-                    <input type="radio" name="loc-kind" checked={locationImageKind(asset) === v} onChange={() => patch({ data: { mainImageKind: v } })} />
-                    {t}
-                  </label>
-                ))}
-                {asset.data.mainImageKind == null && <Text size="small" className="muted">(เลือกให้อัตโนมัติจากที่มาของภาพ)</Text>}
-              </fieldset>
+        )}
+
+        {activeTab === 'extras' && k !== 'props' && (
+          <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-extras`}>
+            {k === 'characters' && (
+              <Outfits
+                asset={asset}
+                beforeGenerate={() => save.flush()}
+                // only the outfits come from the server here; keep any field edits still being typed
+                onAsset={(a) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, outfits: a.data.outfits } } as Asset) : a))}
+              />
+            )}
+
+            {k === 'locations' && (
+              <>
+                <section className="box" id="3d">
+                  <div className="box-header row-between">
+                    <span>3D Viz Studio <span className="muted">(ไม่บังคับ · ใช้แทน/เสริมผัง isometric เพื่อหามุมกล้อง landmark)</span></span>
+                    <Link to="3d">
+                      <Button size="small" leadingVisual={DeviceCameraIcon}>เปิดหน้า 3D Viz Studio</Button>
+                    </Link>
+                  </div>
+                  <div className="box-body">
+                    <Text size="small" className="muted">
+                      {s3d
+                        ? `มีฉาก 3D แล้ว (${s3d.objects.length} วัตถุ, ${s3d.cameras.length} มุมกล้อง) · อัลบั้ม 3D มี ${vizShots.length} ภาพ — เปิดหน้า 3D เพื่อหมุนกล้องและแคปมุมเพิ่ม แล้วเลือกใช้ใน Landmark ด้านล่างได้`
+                        : 'ยังไม่ได้สร้างฉาก 3D — เปิดหน้า 3D Viz Studio เพื่อสร้างฉาก 3D blockout จากภาพอ้างอิงและแคปมุมกล้องไว้ใช้สร้าง landmark'}
+                    </Text>
+                  </div>
+                </section>
+
+                <LandmarkViews
+                  asset={asset}
+                  beforeGenerate={() => save.flush()}
+                  // only the landmark pictures come from the server here; keep any field edits still being typed
+                  onAsset={(a) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, landmarkViews: a.data.landmarkViews } } as Asset) : a))}
+                  onAddLandmark={(name) => {
+                    const clean = name.trim()
+                    const cur = ((asset.data.landmarks as string[] | undefined) ?? []).map((x) => x.trim()).filter(Boolean)
+                    if (!clean || cur.includes(clean)) return
+                    patch({ data: { landmarks: [...cur, clean] } })
+                    void save.flush()
+                  }}
+                />
+              </>
             )}
           </div>
-        </div>
-      </section>
-
-      <section className="box">
-        <div className="box-header row-between">
-          <span>{SHEET_LABEL[k].replace('สร้าง ', '')}</span>
-          <Button size="small" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setGenerating(true) }}>
-            {SHEET_LABEL[k]}
-          </Button>
-        </div>
-        <div className="box-body">
-          <Text as="p" size="small" className="muted box-note">ไม่จำเป็นต้องสร้าง — ถ้ามีภาพอ้างอิงที่ใช้ได้อยู่แล้ว กดดาวที่ภาพนั้นเป็นภาพหลักแทน</Text>
-          <PromptBox
-            label="ภาษาอังกฤษ · ส่งให้โมเดลภาพตอนกดสร้าง sheet (หรือคัดลอกไปใช้ที่อื่นได้)"
-            value={String(asset.data.sheetPrompt ?? '')}
-            rows={8}
-            placeholder='พิมพ์ prompt เอง (ภาษาอังกฤษ) — หรือให้ AI ช่วยเขียนจากกล่องท้ายหน้า'
-            onChange={(v) => patch({ data: { sheetPrompt: v } })}
-          />
-          <VersionGallery
-            versions={(asset.data.sheets as VersionRef[] | undefined) ?? []}
-            active={main?.source === 'sheet' ? main.path : undefined}
-            emptyText='ยังไม่มี sheet ที่สร้าง'
-            onSetActive={(path) => void setMain(path)}
-            activeNote="ภาพนี้คือภาพหลัก — หลังลบจะใช้ sheet ล่าสุดที่เหลือ หรือภาพอ้างอิงภาพแรกแทน"
-            onDelete={async (path) => {
-              const a = await api3.deleteVersion('asset', asset.id, path)
-              setData((cur) => (cur ? { ...cur, data: a.data } : cur))
-            }}
-          />
-        </div>
-      </section>
-
-      {k === 'characters' && (
-        <Outfits
-          asset={asset}
-          beforeGenerate={() => save.flush()}
-          // only the outfits come from the server here; keep any field edits still being typed
-          onAsset={(a) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, outfits: a.data.outfits } } as Asset) : a))}
-        />
-      )}
-
-      {k === 'locations' && (
-        <section className="box">
-          <div className="box-header row-between">
-            <span>3D Viz Studio <span className="muted">(ไม่บังคับ · ใช้แทน/เสริมผัง isometric เพื่อหามุมกล้อง landmark)</span></span>
-            <Link to="3d">
-              <Button size="small">เปิดหน้า 3D Viz Studio</Button>
-            </Link>
-          </div>
-          <div className="box-body">
-            {(() => {
-              const s3d = locationScene3D(asset)
-              const shots = viz3dAlbum(asset)
-              return (
-                <Text size="small" className="muted">
-                  {s3d
-                    ? `มีฉาก 3D แล้ว (${s3d.objects.length} วัตถุ, ${s3d.cameras.length} มุมกล้อง) · อัลบั้ม 3D มี ${shots.length} ภาพ — เปิดหน้า 3D เพื่อหมุนกล้องและแคปมุมเพิ่ม แล้วเลือกใช้ใน Landmark ด้านล่างได้`
-                    : 'ยังไม่ได้สร้างฉาก 3D — เปิดหน้า 3D Viz Studio เพื่อสร้างฉาก 3D blockout จากภาพอ้างอิงและแคปมุมกล้องไว้ใช้สร้าง landmark'}
-                </Text>
-              )
-            })()}
-          </div>
-        </section>
-      )}
-
-      {k === 'locations' && (
-        <LandmarkViews
-          asset={asset}
-          beforeGenerate={() => save.flush()}
-          // only the landmark pictures come from the server here; keep any field edits still being typed
-          onAsset={(a) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, landmarkViews: a.data.landmarkViews } } as Asset) : a))}
-        />
-      )}
-
-      <section className="box ai-assist">
-        <div className="box-body">
-          <div className="ai-assist-text">
-            <Text as="div" weight="semibold"><SparklesFillIcon /> ให้ AI ช่วย <span className="muted">(ไม่บังคับ)</span></Text>
-            <Text as="p" size="small" className="muted">เติมช่องรายละเอียดที่ยังว่าง และเขียน prompt สำหรับ sheet ให้ — ดูก่อนแล้วเลือกเองว่าจะใช้อะไร ใช้บัญชี ChatGPT ที่ตั้งค่าไว้</Text>
-          </div>
-          <Button leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setSuggesting(true) }}>
-            สร้าง prompt แนะนำ
-          </Button>
-        </div>
-      </section>
-
-      <section className="box danger-zone">
-        <div className="box-body row-between">
-          <span>ลบ{meta.single}นี้ (ซีนที่เลือกไว้จะถูกเอาออกอัตโนมัติ)</span>
-          <Button variant="danger" leadingVisual={TrashIcon} onClick={() => setDel(true)}>
-            ลบ{meta.single}
-          </Button>
-        </div>
-      </section>
-      <Text as="p" size="small" className="muted">
-        <Link to=".." relative="path">← กลับไปหน้ารายการ{meta.label}</Link>
-      </Text>
+        )}
+      </div>
 
       {duplicating && (
         <NameDialog

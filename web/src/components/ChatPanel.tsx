@@ -18,17 +18,43 @@ Object.assign(FIELD_LABEL, {
   name: 'ชื่อ', title: 'ชื่อ', description: 'รายละเอียด', dialogue: 'บทพูด', duration: 'ความยาว (วิ)', characterIds: 'ตัวละคร',
   locationId: 'สถานที่', landmarks: 'Landmark', propIds: 'พร็อพ', synopsis: 'เรื่องย่อ',
   storyboardPrompt: 'Prompt storyboard', videoPrompt: 'Prompt วิดีโอ', sheetPrompt: 'Prompt ภาพหลัก', outfits: 'ชุดในซีน',
+  moodTags: 'Mood & Tone', moodNote: 'บรรยากาศ/แสง/เสียง', acting: 'การแสดงตัวละคร',
   model: 'โมเดล', estimate: 'ค่าใช้จ่าย', clip: 'คลิป', refs: 'ภาพอ้างอิง',
 })
 
-const show = (v: unknown, names: Record<string, string>) => {
+const show = (v: unknown, names: Record<string, string>, key?: string) => {
   if (v == null || v === '') return '—'
   if (Array.isArray(v)) return v.map((x) => names[String(x)] ?? String(x)).join(', ') || '—'
-  // e.g. a scene's outfits: { characterId: outfitId | '' }
-  if (typeof v === 'object')
-    return Object.entries(v as Record<string, unknown>).map(([k, x]) => `${names[k] ?? k}: ${x ? (names[String(x)] ?? String(x)) : 'ชุดหลัก'}`).join(', ') || '—'
+  // e.g. a scene's outfits: { characterId: outfitId | '' } or acting: { characterId: cue }
+  if (typeof v === 'object') {
+    const emptyText = key === 'acting' ? '(ล้างค่า)' : 'ชุดหลัก'
+    return Object.entries(v as Record<string, unknown>).map(([k, x]) => `${names[k] ?? k}: ${x ? (names[String(x)] ?? String(x)) : emptyText}`).join(', ') || '—'
+  }
   return names[String(v)] ?? String(v)
 }
+
+const WORKFLOW_SHORTCUTS: { label: string; skills: string[]; prompt: string }[] = [
+  {
+    label: 'วางแผนซีน + Mood/การแสดง',
+    skills: ['pipeline_rules.md', 'acting_and_staging.md', 'camera_and_lighting.md'],
+    prompt: 'ช่วยวางแผนซีนนี้ตาม Workflow 5 ขั้น: กำหนด Mood & Tone, อารมณ์/การแสดงของแต่ละตัวละคร (acting), แผนท่ากล้อง/แสง แล้วเสนอแก้เข้าซีนเป็นการ์ด',
+  },
+  {
+    label: 'เช็กพร้อมก่อนเจนวิดีโอ',
+    skills: ['pipeline_rules.md', 'camera_and_lighting.md'],
+    prompt: 'ช่วยตรวจความพร้อมก่อนเจนวิดีโอ (ภาพหลัก/ชุด, Mood & Tone, storyboard, กฎท่ากล้อง 6 ส่วน, ตัวตรวจ prompt, งบของตอน และความละเอียด Draft) แล้วสรุปจุดที่ควรแก้',
+  },
+  {
+    label: 'แก้ prompt จาก take ที่พัง',
+    skills: ['acting_and_staging.md', 'camera_and_lighting.md'],
+    prompt: 'ช่วยวิเคราะห์โน้ตและผลตรวจ take ล่าสุดของซีนนี้ แล้วเสนอแก้เฉพาะจุดที่พัง (การแสดง/กล้อง/แสง/continuity) ใน videoPrompt เป็นการ์ด โดยคงส่วนที่ดีไว้',
+  },
+  {
+    label: 'วางแผนทั้งตอน + งบ',
+    skills: ['pipeline_rules.md', 'story_craft.md'],
+    prompt: 'ช่วยสรุปสถานะ Workflow ทั้งตอนนี้ อ่านงบของตอนด้วย get_episode_budget และแนะนำลำดับทำซีนโดยเริ่มจากซีนตัวอย่าง Look Test 1 ซีนก่อน',
+  },
+]
 
 function ProposalCard({ p, names, onDecided }: { p: Proposal; names: Record<string, string>; onDecided: (p: Proposal) => void }) {
   const [busy, setBusy] = useState(false)
@@ -80,8 +106,8 @@ function ProposalCard({ p, names, onDecided }: { p: Proposal; names: Record<stri
             <tr key={k}>
               <th>{FIELD_LABEL[k] ?? k}</th>
               <td>
-                {p.before && k in p.before && <div className="before">{show(p.before[k], names)}</div>}
-                <div className="after">{show(v, names)}</div>
+                {p.before && k in p.before && <div className="before">{show(p.before[k], names, k)}</div>}
+                <div className="after">{show(v, names, k)}</div>
               </td>
             </tr>
           ))}
@@ -175,11 +201,12 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
   )
 
   const page = (() => {
-    const m = pathname.match(/\/series\/[^/]+\/([^/]+)(?:\/([^/]+))?/)
+    const m = pathname.match(/\/series\/[^/]+\/([^/]+)(?:\/([^/]+))?(?:\/scenes\/([^/]+))?/)
     if (!m) return 'รายละเอียดเรื่อง'
     const id = m[2]
+    const scId = m[3]
     const label: Record<string, string> = { details: 'รายละเอียดเรื่อง', characters: 'ตัวละคร', locations: 'สถานที่', props: 'พร็อพ', episodes: 'ตอน' }
-    return `${label[m[1]] ?? m[1]}${id ? ` id=${id}${names[id] ? ` (${names[id]})` : ''}` : ''}`
+    return `${label[m[1]] ?? m[1]}${id ? ` id=${id}${names[id] ? ` (${names[id]})` : ''}` : ''}${scId ? ` · ซีน id=${scId}${names[scId] ? ` (${names[scId]})` : ''}` : ''}`
   })()
 
   // "/" in the chat box: pick a skill (knowledge file) to attach to this message
@@ -201,6 +228,13 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
     const next = (text.slice(0, slash.start) + text.slice(slash.end)).replace(/^\s+/, '')
     setText(next)
     setSkills((cur) => (cur.includes(f.name) ? cur : [...cur, f.name]))
+    setSlash(null)
+    requestAnimationFrame(() => input.current?.focus())
+  }
+  const applyShortcut = (w: (typeof WORKFLOW_SHORTCUTS)[number]) => {
+    const valid = kfiles.length ? w.skills.filter((s) => kfiles.some((f) => f.name === s)) : w.skills
+    setSkills((cur) => [...new Set([...cur, ...valid])])
+    setText(w.prompt)
     setSlash(null)
     requestAnimationFrame(() => input.current?.focus())
   }
@@ -276,7 +310,7 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
               ถามหรือสั่งได้เลย เช่น "คิดชื่อตอนที่ 2 ให้ 5 ชื่อ", "เพิ่มตัวละครคู่แข่งของนางเอก", "แตกตอน 1 เป็น 4 ซีน"
             </Text>
             <Text as="p" size="small" className="muted">
-              ทุกอย่างที่ AI จะบันทึกขึ้นเป็นการ์ดให้กดอนุมัติก่อน · ภาพและวิดีโอจะสร้างเมื่อคุณกดยืนยันในหน้ารายละเอียดค่าใช้จ่ายเท่านั้น · AI ในแอปต้องเข้าสู่ระบบ ChatGPT ที่ <Link to="/settings#chat">ตั้งค่า</Link>
+              ทุกอย่างที่ AI จะบันทึกขึ้นเป็นการ์ดให้กดอนุมัติก่อน · ภาพและวิดีโอจะสร้างเมื่อคุณกดยืนยันในหน้ารายละเอียดค่าใช้จ่ายเท่านั้น · ใช้งานได้ทั้ง ChatGPT และ ACP agent ที่เลือกไว้ใน <Link to="/settings#chat">ตั้งค่า</Link>
             </Text>
           </div>
         )}
@@ -334,9 +368,11 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
                   ? 'กำลังอ่านงบของตอน…'
                   : tool === 'get_prompt_guide'
                     ? 'กำลังอ่านกฎ prompt…'
-                    : tool === 'view_item_image'
-                      ? 'กำลังดูภาพ…'
-                      : 'กำลังเตรียมข้อเสนอ…'
+                    : tool === 'read_knowledge'
+                      ? 'กำลังอ่านคลังความรู้…'
+                      : tool === 'view_item_image'
+                        ? 'กำลังดูภาพ…'
+                        : 'กำลังเตรียมข้อเสนอ…'
             }
           </Text>
         )}
@@ -400,6 +436,26 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
               ))
             )}
           </ul>
+        )}
+        {(items?.length ?? 0) > 0 ? (
+          <details className="chat-workflows-fold">
+            <summary>ทางลัด Workflow</summary>
+            <div className="chat-workflows" aria-label="ทางลัด Workflow">
+              {WORKFLOW_SHORTCUTS.map((w) => (
+                <button key={w.label} type="button" className="chat-workflow-btn" disabled={busy} onClick={() => applyShortcut(w)}>
+                  {w.label}
+                </button>
+              ))}
+            </div>
+          </details>
+        ) : (
+          <div className="chat-workflows" aria-label="ทางลัด Workflow">
+            {WORKFLOW_SHORTCUTS.map((w) => (
+              <button key={w.label} type="button" className="chat-workflow-btn" disabled={busy} onClick={() => applyShortcut(w)}>
+                {w.label}
+              </button>
+            ))}
+          </div>
         )}
         {skills.length > 0 && (
           <div className="skill-chips">

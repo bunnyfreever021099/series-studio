@@ -6,8 +6,9 @@ import { join, relative, resolve, basename } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import * as D from './db.ts'
-import { completeJsonWithImages, type Part } from './ai.ts'
+import { completeJsonWithImages, currentAiModelLabel, type Part } from './ai.ts'
 import { mainImage, castImage, sceneOutfit } from '../shared/mainImage.ts'
+import { sceneMood } from '../shared/fields.ts'
 import { getSettings } from './settings.ts'
 import { thumb } from './thumbs.ts'
 import type { ImageRef } from '../shared/types.ts'
@@ -103,14 +104,30 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
       if (img) parts.push({ type: 'text', text: `FRAME ${i + 1} of the generated clip, at ${f.time}s:` }, img)
     }
 
+    const mood = sceneMood(sc.data, series.data)
+    const actingLines = sc.characterIds
+      .map((id) => {
+        const cue = mood.acting[id]
+        if (!cue) return ''
+        const a = assets.find((x) => x.id === id) ?? D.getAsset(id)
+        return a ? `- ${a.name}: ${cue}` : ''
+      })
+      .filter(Boolean)
+    const moodBrief = [
+      mood.tags.length ? `Tags${mood.inherited ? ' (series default)' : ''}: ${mood.tags.join(', ')}` : '',
+      mood.note ? `Note${mood.inherited ? ' (series default)' : ''}: ${mood.note}` : '',
+      actingLines.length ? `Cast acting / emotion:\n${actingLines.join('\n')}` : '',
+    ].filter(Boolean).join('\n')
+
     const system = [
       'You are a film continuity supervisor checking an AI-generated video clip for a Thai creator. Answer in Thai (keep English prompt phrases in English).',
       'Compare the FRAMES of the generated clip with the STORYBOARD (shot order, framing, who is where, facing, action) and with the main images (faces, hairstyles, outfits, props, the place).',
+      'When Mood & Tone or cast acting cues are provided, also check whether visible facial expressions, gaze, posture, lighting temperature, and color tone match them (judge only what is visible in the frames; do not invent audio issues).',
       'Also look for AI artifacts: melted hands, extra fingers, warped faces, flicker, morphing objects, text appearing, characters that should not be there.',
       'Be concrete and fair: say what matches as well as what does not. Do not invent problems you cannot see in the frames.',
       'Return JSON: {"score": 0-10 (10 = matches the storyboard and references perfectly), "verdict": "keep" | "usable" | "redo",',
       ' "summary": "1-2 Thai sentences",',
-      ' "checks": [{"area": "ใบหน้า" | "ทรงผมและชุด" | "สถานที่" | "พร็อพ" | "ลำดับช็อต" | "การเคลื่อนไหว" | "ความผิดเพี้ยนของภาพ", "ok": true|false, "note": "Thai, specific"}],',
+      ' "checks": [{"area": "ใบหน้า" | "ทรงผมและชุด" | "สถานที่" | "พร็อพ" | "ลำดับช็อต" | "การเคลื่อนไหว" | "อารมณ์และการแสดง" | "ความผิดเพี้ยนของภาพ", "ok": true|false, "note": "Thai, specific"}],',
       ' "panels": [{"panel": <storyboard panel number>, "frame": <best matching frame number>, "match": "yes"|"partly"|"no", "note": "Thai"}] (empty if there is no storyboard),',
       ' "promptFixes": ["what to change in the video prompt next time: a Thai reason + the English phrase to add or change", …] (empty if nothing to fix)}',
     ].join('\n')
@@ -118,6 +135,7 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
       `Series: ${series.title} · EP${String(ep.number).padStart(2, '0')} · Scene: ${sc.title}`,
       `What happens: ${sc.description || '(not written)'}`,
       sc.dialogue ? `Dialogue: ${sc.dialogue}` : '',
+      moodBrief ? `Mood & Tone:\n${moodBrief}` : '',
       `Clip length: ${dur.toFixed(1)} s. Frames taken evenly through the clip.`,
       `Video prompt that was used:\n${String(sc.data.videoPrompt ?? '(none)')}`,
       `Attached references: ${legend.join(', ') || 'none'}`,
@@ -126,7 +144,7 @@ export async function reviewTake(sceneId: string, takePath: string): Promise<Tak
     const out = await completeJsonWithImages<Omit<TakeReview, 'at' | 'model' | 'frames'>>(system, [{ type: 'text', text: brief }, ...parts])
     const review: TakeReview = {
       at: new Date().toISOString(),
-      model: `${getSettings().chatProvider}/${getSettings().chatModel}`,
+      model: currentAiModelLabel(),
       score: Math.max(0, Math.min(10, Number(out.score) || 0)),
       verdict: (['keep', 'usable', 'redo'] as const).includes(out.verdict) ? out.verdict : 'usable',
       summary: String(out.summary ?? ''),

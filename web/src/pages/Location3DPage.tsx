@@ -105,7 +105,7 @@ export default function Location3DPage() {
   }
 
   return (
-    <div className="page">
+    <div className="page scene-page-wrap">
       <div className="page-head">
         <div className="row-gap">
           <IconButton icon={ArrowLeftIcon} variant="invisible" aria-label="กลับ" onClick={() => nav('..', { relative: 'path' })} />

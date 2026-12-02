@@ -159,9 +159,34 @@ function chatReasoning() {
   return lvl === 'off' ? undefined : lvl
 }
 
-/** One-shot completion: returns the assistant's text. */
+export function currentAiModelLabel(): string {
+  const s = getSettings()
+  if (s.chatAgent === 'builtin') return `${s.chatProvider}/${s.chatModel}`
+  const model = s.chatAgentModels[s.chatAgent]
+  return `acp:${s.chatAgent}${model ? `/${model}` : ''}`
+}
+
+export function parseJsonObject<T>(text: string): T {
+  const fence = text.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/i)
+  const candidate = fence ? fence[1] : (() => {
+    const start = text.indexOf('{'), end = text.lastIndexOf('}')
+    return start >= 0 && end >= start ? text.slice(start, end + 1) : ''
+  })()
+  if (!candidate) throw new Error('AI ไม่ได้ตอบเป็น JSON')
+  try {
+    return JSON.parse(candidate) as T
+  } catch {
+    throw new Error('อ่าน JSON จาก AI ไม่ได้ — ลองกดใหม่อีกครั้ง')
+  }
+}
+
+/** One-shot completion: routes to ChatGPT OAuth (builtin) or the selected ACP agent. */
 export async function complete(systemPrompt: string, user: string, signal?: AbortSignal): Promise<string> {
   const s = getSettings()
+  if (s.chatAgent !== 'builtin') {
+    const { completeAcp } = await import('./acp.ts')
+    return completeAcp(systemPrompt, [{ type: 'text', text: user }], signal)
+  }
   const signedIn = (await credentialStore.read(s.chatProvider))?.type === 'oauth'
   if (!signedIn) throw new Error('ยังไม่ได้เข้าสู่ระบบ ChatGPT')
   const context: Context = { systemPrompt, messages: [{ role: 'user', content: user, timestamp: Date.now() }] }
@@ -179,38 +204,31 @@ export async function complete(systemPrompt: string, user: string, signal?: Abor
 /** Ask for JSON and parse it (tolerates code fences / leading prose). */
 export async function completeJson<T>(systemPrompt: string, user: string): Promise<T> {
   const text = await complete(systemPrompt + '\n\nAnswer with ONE JSON object only. No markdown, no code fences, no text before or after.', user)
-  const start = text.indexOf('{'), end = text.lastIndexOf('}')
-  if (start < 0 || end < start) throw new Error('AI ไม่ได้ตอบเป็น JSON')
-  try {
-    return JSON.parse(text.slice(start, end + 1)) as T
-  } catch {
-    throw new Error('อ่าน JSON จาก AI ไม่ได้ — ลองกดใหม่อีกครั้ง')
-  }
+  return parseJsonObject<T>(text)
 }
 
 export type Part = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
 
-/** Like completeJson, with images in the user message (the chat model must accept images). */
+/** Like completeJson, with images in the user message (the selected model or ACP agent must accept images). */
 export async function completeJsonWithImages<T>(systemPrompt: string, parts: Part[], signal?: AbortSignal): Promise<T> {
   const s = getSettings()
+  const jsonPrompt = systemPrompt + '\n\nAnswer with ONE JSON object only. No markdown, no code fences, no text before or after.'
+  if (s.chatAgent !== 'builtin') {
+    const { completeAcp } = await import('./acp.ts')
+    return parseJsonObject<T>(await completeAcp(jsonPrompt, parts, signal))
+  }
   const signedIn = (await credentialStore.read(s.chatProvider))?.type === 'oauth'
   if (!signedIn) throw new Error('ยังไม่ได้เข้าสู่ระบบ ChatGPT')
   const model = currentModel()
   if (!model.input.includes('image')) throw new Error(`โมเดลแชต ${s.chatModel} ดูภาพไม่ได้ — เลือกโมเดลอื่นที่หน้าตั้งค่า`)
   const context: Context = {
-    systemPrompt: systemPrompt + '\n\nAnswer with ONE JSON object only. No markdown, no code fences, no text before or after.',
+    systemPrompt: jsonPrompt,
     messages: [{ role: 'user', content: parts, timestamp: Date.now() }],
   }
   const msg = await models.completeSimple(model, context, { signal, reasoning: 'low' })
   if (msg.stopReason === 'error' || msg.stopReason === 'aborted') throw new Error(msg.errorMessage ?? `โมเดลตอบกลับไม่สำเร็จ (${msg.stopReason})`)
   const text = msg.content.filter((b) => b.type === 'text').map((b) => (b as { text: string }).text).join('')
-  const start = text.indexOf('{'), end = text.lastIndexOf('}')
-  if (start < 0 || end < start) throw new Error('AI ไม่ได้ตอบเป็น JSON')
-  try {
-    return JSON.parse(text.slice(start, end + 1)) as T
-  } catch {
-    throw new Error('อ่าน JSON จาก AI ไม่ได้ — ลองกดใหม่อีกครั้ง')
-  }
+  return parseJsonObject<T>(text)
 }
 
 /** Streaming call with tools, for the chat agent. */

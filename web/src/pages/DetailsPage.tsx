@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Button, FormControl, Heading, TextInput } from '@primer/react'
+import { Button, FormControl, Heading, TextInput, Textarea } from '@primer/react'
 import { BackupBox } from '../components/Backup.tsx'
 import { TrashIcon } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
@@ -24,8 +24,10 @@ export default function DetailsPage() {
     save.queue(p)
   }
 
+  const mainGroups = SERIES_FIELDS.filter((g) => !(g.fields.length === 1 && g.fields[0].key === 'notes'))
+
   return (
-    <div className="page">
+    <div className="page scene-page-wrap details-page">
       <div className="page-head">
         <Heading as="h1" variant="medium">
           รายละเอียดเรื่อง
@@ -33,37 +35,56 @@ export default function DetailsPage() {
         <SaveIndicator state={save.state} />
       </div>
 
-      <section className="box">
-        <div className="box-body">
-          <FormControl>
-            <FormControl.Label>ชื่อเรื่อง</FormControl.Label>
-            <TextInput block size="large" value={series.title} onChange={(e) => patch({ title: e.target.value })} />
-          </FormControl>
-        </div>
-      </section>
+      <div className="details-body">
+        <FieldForm
+          compact
+          groups={mainGroups}
+          data={series.data}
+          onChange={(d) => patch({ data: d })}
+          firstGroupPrefix={
+            <FormControl className="field field-wide">
+              <FormControl.Label>ชื่อเรื่อง</FormControl.Label>
+              <TextInput block size="large" value={series.title} onChange={(e) => patch({ title: e.target.value })} />
+            </FormControl>
+          }
+        />
 
-      <FieldForm groups={SERIES_FIELDS} data={series.data} onChange={(d) => patch({ data: d })} />
+        <details className="scene-notes-fold" open={Boolean(String(series.data.notes ?? '').trim())}>
+          <summary>หมายเหตุเพิ่มเติม</summary>
+          <Textarea
+            block
+            rows={3}
+            resize="vertical"
+            aria-label="หมายเหตุเพิ่มเติม"
+            value={String(series.data.notes ?? '')}
+            onChange={(e) => patch({ data: { notes: e.target.value } })}
+          />
+        </details>
 
-      {spend && (
-        <section className="box">
-          <div className="box-body row-between">
-            <span>ค่าใช้จ่ายจริงของเรื่องนี้ (ภาพ + วิดีโอ ผ่าน OpenRouter)</span>
-            <b>${spend.usd.toFixed(3)} · {spend.count} งาน</b>
-          </div>
-        </section>
-      )}
+        {spend && (
+          <section className="box">
+            <div className="box-body row-between">
+              <span>ค่าใช้จ่ายจริงของเรื่องนี้ (ภาพ + วิดีโอ ทุก Provider)</span>
+              <b>${spend.usd.toFixed(3)} · {spend.count} งาน</b>
+            </div>
+          </section>
+        )}
 
-      <BackupBox seriesId={series.id} />
+        <details className="box settings-fold">
+          <summary>
+            <span>แบ็กอัปและย้ายเรื่อง (.zip)</span>
+            <span className="muted small">ดาวน์โหลดทั้งเรื่อง</span>
+          </summary>
+          <BackupBox seriesId={series.id} bare />
+        </details>
 
-      <section className="box danger-zone">
-        <div className="box-header">โซนอันตราย</div>
-        <div className="box-body row-between">
-          <span>ลบเรื่องนี้ พร้อมตัวละคร สถานที่ พร็อพ ตอน ซีน และไฟล์ภาพทั้งหมด</span>
-          <Button variant="danger" leadingVisual={TrashIcon} onClick={() => setDel(true)}>
+        <div className="action-bar">
+          <span className="spacer" />
+          <Button variant="danger" size="small" leadingVisual={TrashIcon} onClick={() => setDel(true)}>
             ลบเรื่อง
           </Button>
         </div>
-      </section>
+      </div>
 
       {del && (
         <ConfirmDelete

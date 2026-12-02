@@ -102,7 +102,17 @@ export interface LoginStatus { provider: string; state: 'waiting' | 'exchanging'
 export interface KnowledgeFile { name: string; title: string; usedBy: string[]; sources: string[]; size: number; updatedAt: string | null }
 export interface SourceCheck { source: string; livePath: string; usedBy: string[]; status: 'same' | 'changed' | 'missing'; diff: string }
 export interface AssetSuggestion { fields: Record<string, unknown>; prompt: string; landmarks?: string[]; notes?: string }
-export interface SceneSuggestion { storyboardPrompt: string; videoPrompt: string; panels: number; refs: RefItem[]; validation: ValidationResult; notes?: string }
+export interface SceneSuggestion {
+  storyboardPrompt: string
+  videoPrompt: string
+  panels: number
+  refs: RefItem[]
+  validation: ValidationResult
+  notes?: string
+  moodTags?: string[]
+  moodNote?: string
+  acting?: Record<string, string>
+}
 
 export const api2 = {
   settings: () => req<SettingsResponse>('GET', '/api/settings'),
@@ -131,7 +141,7 @@ export const api2 = {
   acceptSource: (source: string) => req<SourceCheck>('POST', `/api/knowledge/sources/${encodeURIComponent(source)}/accept`),
 
   suggestAsset: (id: string, note?: string, mode: 'follow' | 'fresh' = 'follow') => req<AssetSuggestion>('POST', `/api/assets/${id}/suggest`, { note, mode }),
-  suggestScene: (id: string, note?: string) => req<SceneSuggestion>('POST', `/api/scenes/${id}/suggest`, { note }),
+  suggestScene: (id: string, note?: string, mode: 'follow' | 'fresh' = 'follow') => req<SceneSuggestion>('POST', `/api/scenes/${id}/suggest`, { note, mode }),
 }
 
 // ---------- phase 3: image generation ----------
@@ -378,8 +388,8 @@ export const api5 = {
 export const DATA_CHANGED = 'series-data-changed'
 export const notifyDataChanged = () => window.dispatchEvent(new Event(DATA_CHANGED))
 
-// ---------- batch generation for an episode ----------
-export type QueueKind = 'storyboard' | 'video'
+// ---------- batch generation for an episode & assets ----------
+export type QueueKind = 'prompt' | 'storyboard' | 'video'
 export interface BatchRow {
   sceneId: string; n: number; title: string; has: boolean; queued: boolean; prompt: string
   usd: number | null; model: string; refs: number; mock: boolean; problems: string[]
@@ -389,13 +399,36 @@ export interface QueueItem {
   status: 'queued' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled'
   generationId: string | null; error: string | null; createdAt: string; startedAt: string | null; finishedAt: string | null
 }
+export type AssetQueueKind = 'prompt' | 'sheet'
+export interface AssetBatchRow {
+  assetId: string; n: number; name: string; has: boolean; queued: boolean; prompt: string
+  usd: number | null; model: string; refs: number; mock: boolean; problems: string[]
+}
+export interface AssetQueueItem {
+  id: string; seriesId: string; assetKind: AssetKind; assetId: string; assetName: string; kind: AssetQueueKind; usd: number | null
+  status: 'queued' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled'
+  generationId: string | null; error: string | null; createdAt: string; startedAt: string | null; finishedAt: string | null
+}
 export const api6 = {
   planBatch: (eid: string, kind: QueueKind) => req<{ kind: QueueKind; rows: BatchRow[]; quota: boolean }>('GET', `/api/episodes/${eid}/batch/${kind}`),
-  startBatch: (eid: string, kind: QueueKind, items: { sceneId: string; prompt: string; usd: number | null }[]) =>
+  startBatch: (eid: string, kind: 'storyboard' | 'video', items: { sceneId: string; prompt: string; usd: number | null }[]) =>
     req<QueueItem[]>('POST', `/api/episodes/${eid}/batch/${kind}`, { items, confirm: true }),
+  startPromptBatch: (eid: string, body: { sceneIds: string[]; mode: 'follow' | 'fresh'; note?: string; applyMood: boolean }) =>
+    req<QueueItem[]>('POST', `/api/episodes/${eid}/batch/prompt`, { ...body, confirm: true }),
   queue: (eid: string) => req<QueueItem[]>('GET', `/api/episodes/${eid}/queue`),
   cancel: (eid: string, body: { id?: string; kind?: QueueKind }) => req<QueueItem[]>('POST', `/api/episodes/${eid}/queue/cancel`, body),
   clear: (eid: string) => req<QueueItem[]>('POST', `/api/episodes/${eid}/queue/clear`),
+
+  planAssetBatch: (sid: string, assetKind: AssetKind, kind: AssetQueueKind) =>
+    req<{ kind: AssetQueueKind; rows: AssetBatchRow[]; quota: boolean }>('GET', `/api/series/${sid}/assets/${assetKind}/batch/${kind}`),
+  startAssetSheetBatch: (sid: string, assetKind: AssetKind, items: { assetId: string; prompt: string; usd: number | null }[]) =>
+    req<AssetQueueItem[]>('POST', `/api/series/${sid}/assets/${assetKind}/batch/sheet`, { items, confirm: true }),
+  startAssetPromptBatch: (sid: string, assetKind: AssetKind, body: { assetIds: string[]; mode: 'follow' | 'fresh'; note?: string; applyFields: boolean }) =>
+    req<AssetQueueItem[]>('POST', `/api/series/${sid}/assets/${assetKind}/batch/prompt`, { ...body, confirm: true }),
+  assetQueue: (sid: string, assetKind: AssetKind) => req<AssetQueueItem[]>('GET', `/api/series/${sid}/assets/${assetKind}/queue`),
+  cancelAssetQueue: (sid: string, assetKind: AssetKind, body: { id?: string; kind?: AssetQueueKind }) =>
+    req<AssetQueueItem[]>('POST', `/api/series/${sid}/assets/${assetKind}/queue/cancel`, body),
+  clearAssetQueue: (sid: string, assetKind: AssetKind) => req<AssetQueueItem[]>('POST', `/api/series/${sid}/assets/${assetKind}/queue/clear`),
 }
 
 // ---------- whole-episode player + export ----------

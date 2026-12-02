@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Button, Flash, Label, Spinner, Text, Textarea } from '@primer/react'
+import { Button, Dialog, Flash, Label, Spinner, Text, Textarea } from '@primer/react'
 import { CheckIcon, HistoryIcon, SyncIcon, AlertIcon } from '@primer/octicons-react'
 import { api2, type KnowledgeFile, type SourceCheck } from '../api.ts'
 
-export default function KnowledgePanel() {
+export default function KnowledgePanel({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const [files, setFiles] = useState<KnowledgeFile[] | null>(null)
   const [sel, setSel] = useState<string | null>(null)
   const [content, setContent] = useState('')
@@ -13,6 +13,7 @@ export default function KnowledgePanel() {
   const [saved, setSaved] = useState(false)
   const [sources, setSources] = useState<SourceCheck[] | null>(null)
   const [checking, setChecking] = useState(false)
+  const [pendingFile, setPendingFile] = useState<string | null>(null)
 
   useEffect(() => {
     api2.knowledge().then((f) => {
@@ -31,6 +32,10 @@ export default function KnowledgePanel() {
   }, [sel])
 
   const dirty = content !== orig
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange?.(false), [onDirtyChange])
   const file = files?.find((f) => f.name === sel)
 
   return (
@@ -104,7 +109,16 @@ export default function KnowledgePanel() {
         <div className="knowledge-grid">
           <nav className="knowledge-list">
             {files.map((f) => (
-              <button key={f.name} type="button" className={`kfile${f.name === sel ? ' active' : ''}`} onClick={() => (!dirty || confirm('ทิ้งการแก้ไขที่ยังไม่บันทึก?')) && setSel(f.name)}>
+              <button
+                key={f.name}
+                type="button"
+                className={`kfile${f.name === sel ? ' active' : ''}`}
+                onClick={() => {
+                  if (f.name === sel) return
+                  if (dirty) setPendingFile(f.name)
+                  else setSel(f.name)
+                }}
+              >
                 <span className="kfile-title">{f.title}</span>
                 <span className="kfile-name">{f.name}</span>
               </button>
@@ -159,6 +173,29 @@ export default function KnowledgePanel() {
             )}
           </div>
         </div>
+      )}
+
+      {pendingFile && (
+        <Dialog
+          title="ยังไม่ได้บันทึกการแก้ไข"
+          width="medium"
+          onClose={() => setPendingFile(null)}
+          footerButtons={[
+            { content: 'กลับไปแก้ต่อ', onClick: () => setPendingFile(null) },
+            {
+              content: 'ทิ้งการแก้ไข',
+              buttonType: 'danger',
+              onClick: () => {
+                setSel(pendingFile)
+                setPendingFile(null)
+              },
+            },
+          ]}
+        >
+          <Text as="p">
+            คุณมีการแก้ไขที่ยังไม่บันทึกในไฟล์ "{file?.title ?? sel}" หากเปลี่ยนไฟล์ การแก้ไขจะหายไป
+          </Text>
+        </Dialog>
       )}
     </div>
   )

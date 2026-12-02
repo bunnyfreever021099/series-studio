@@ -89,7 +89,7 @@
     },
     {
       "name": "shot_direction.md",
-      "title": "การกำกับซีนและช็อต (ภาพ เสียง การแสดง)",
+      "title": "การกำกับซีนและช็อต (กล้อง แสง เสียง การแสดง)",
       "usedBy": [
         "prompt วิดีโอ",
         "prompt storyboard",
@@ -101,6 +101,24 @@
         "video-director-prompt.pipeline-and-controls.md",
         "video-director-prompt.camera.md"
       ]
+    },
+    {
+      "name": "camera_and_lighting.md",
+      "title": "คลังท่ากล้อง แสง สี และจังหวะ",
+      "usedBy": [
+        "AI ผู้ช่วย",
+        "prompt วิดีโอ (อ้างอิงเพิ่ม)"
+      ],
+      "sources": []
+    },
+    {
+      "name": "acting_and_staging.md",
+      "title": "การกำกับการแสดงและวางตำแหน่งตัวละคร",
+      "usedBy": [
+        "AI ผู้ช่วย",
+        "prompt วิดีโอ (อ้างอิงเพิ่ม)"
+      ],
+      "sources": []
     },
     {
       "name": "story_craft.md",

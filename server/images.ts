@@ -272,7 +272,7 @@ export function planImage(targetKind: Target, targetId: string): ImagePlan {
     // panels carry the clip aspect; the sheet itself is a grid, keep it landscape unless the clip is vertical
     aspect = aspect === '9:16' ? '9:16' : '16:9'
   }
-  if (!prompt) problems.push('ยังไม่มี prompt — กด "สร้าง prompt แนะนำ" หรือพิมพ์เองก่อน')
+  if (!prompt) problems.push('ยังไม่มี prompt — กด "ให้ AI ช่วยเขียน" หรือพิมพ์เองก่อน')
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   const usable = refs.slice(0, caps.maxRefs)
   const droppedRefs = refs.length - usable.length

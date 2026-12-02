@@ -1,85 +1,71 @@
 # Scene and shot direction
 
-Generic directing rules for short AI video clips, distilled from the `cinematic-video-prompt-engineer` skill and the
-project-agnostic references of the `video-director-prompt` skill (snapshots in knowledge/sources). The FORMAT of the
-final prompt always comes from the video model's own rules file (Seedance or Gemini Omni); this file decides WHAT the
-clip shows and HOW it is filmed. Examples below use placeholder people.
+Directing rules for AI video clips and agent planning, combining acting, continuity, light, sound, and camera grammar adapted from MIT-licensed `cinematic-skills` (`shot-director`, AustinZ21) alongside our existing directing references (`knowledge/sources`).
+The FORMAT of the final prompt always comes from the selected video model's own rules file; this file decides WHAT the clip shows and HOW it is filmed. For deep catalogs on demand, read `camera_and_lighting.md` (22 camera moves, 9 look-alike pairs, templates, lighting setups, color palettes, pacing & cut review) and `acting_and_staging.md` (performance plans, acting repairs & spatial blocking).
 
 ## 1. Before writing: diagnose the scene
 - Name the emotional core, the visual core and the single strongest filmable moment (the turn).
-- Turn everything abstract (thoughts, backstory, theme, metaphor) into something the camera sees or hears: behaviour,
-  an object, light, weather, sound. If it has no screen equivalent, leave it out.
-- One clip carries ONE main turn. If the scene holds more, keep the strongest and say what should become another clip.
-- Duration comes from playable content, not word count: beats + actions + dialogue time with pauses + listener reaction
-  + camera moves + an ending breath. Give time by dramatic weight, never equal slices.
+- Turn everything abstract (thoughts, backstory, theme, metaphor) into something the camera sees or hears: behaviour, an object, light, weather, sound. If it has no screen equivalent, leave it out.
+- One clip carries ONE main turn. If the scene holds more, keep the strongest and split the rest into another clip.
+- Duration comes from playable content, not word count: beats + actions + dialogue time with pauses + listener reaction + camera moves + an ending breath. Give time by dramatic weight, never equal slices.
 
 ## 2. Dialogue
-- Use only the dialogue the user wrote. If a spoken fact changes the plot, it is spoken on screen — never "she tells him
-  the news".
-- Budget the time: about 2–3 words per second, plus pauses and the listener's reaction. If it does not fit, the clip
-  is too short or the scene has too much — never ask for fast speech.
-- Write it as performance: state before speaking, the trigger word, a pause or breath, the eye/body reaction, the state
-  after; give the listener their own reaction track.
-- Ending breath: do not end on a line or a peak action. Keep 1–2 s for a silent reaction, a held look or a sound tail.
+- Use only the dialogue the user wrote. If a spoken fact changes the plot, speak it on screen — never summarise ("she tells him the news").
+- Budget the time: about 2–3 words per second, plus pauses and the listener's reaction. If it does not fit, trim action or split clips — never ask for fast speech.
+- Write it as performance: state before speaking, trigger, pause or breath, eye/body reaction, state after; give the listener an active reaction track.
+- Ending breath: never cut on the last word or peak action. Keep 1–2 s for a silent reaction, held look, or sound tail.
 
 ## 3. Every shot
-- First frame must be rebuildable: who/what is visible, start posture, where in the frame and how deep, facing, gaze,
-  what they hold, shot size, camera height/angle. For an empty or object-led opening: layout, foreground/middle/back,
-  the object's state.
-- ONE core action and ONE camera behaviour per shot. Several camera phases only one after another with clear settles.
-- Shot size, angle, movement and focus stated separately, with start and end framing, direction and speed.
-- Move the camera only for a reason (closer emotional distance, reveal space, follow a gaze or action, disorient, mark a
-  transition); otherwise static. About 1–3 principal moves in 6–15 s. Never stack push-in + orbit + zoom + handheld.
-  | Move | Use |
-  |---|---|
-  | Push-in | intimacy, realisation, tension — end on the face, hand, object or decision |
-  | Pull-back | context, isolation, aftermath — only when it reveals something new |
-  | Pan / tilt | follow a gaze, reveal adjacent space; end on a clear target |
-  | Track / follow | walking beside or behind someone; keep the destination visible |
-  | Orbit | show another side of a pair or confrontation; keep the axis readable |
-  | Crane / rise | scale, a person becoming small |
-  | Handheld | rawness or urgency; avoid when facial nuance matters |
-  | Static | stillness, micro-expression, waiting, power |
-- Rack focus: say what is sharp before and after.
-- Wide shots need a job: say why the space matters (scale, isolation, geography).
-- Slow motion is a style choice: at least 2 s, opened and closed with an explicit speed change.
+- First frame (**Frame 0**) is the poster/thumbnail: open on a composed frame with clear blocking (who/what, posture, placement, depth, facing, gaze, held props, shot size, angle/height) — never open on black.
+- **6-part sealed camera move:** state ONE main move (two at most, joined by an explicit trigger) and seal all six parts: **(1) move name, (2) direction, (3) speed, (4) subject/target, (5) start → end framing, (6) stability & holds** (what never changes: distance, height, subject size, focal length). Never write an unsealed "pan right" or vague "cinematic camera".
+- Write subject blocking alongside the camera move, or subject and camera fight or drift together.
+- **Look-alike pairs (never mix):**
+  - **Pan vs Truck:** Pan turns in place (head turn); Truck slides sideways (strong foreground parallax).
+  - **Tilt vs Pedestal:** Tilt pitches up/down in place; Pedestal raises/lowers the whole camera with lens level.
+  - **Zoom vs Dolly/Push:** Zoom changes focal length (camera fixed, image scales evenly); Dolly/Push travels through space (parallax). Only oppose both for a **dolly zoom**.
+  - **Crane vs Pedestal:** Crane arcs in height + distance; Pedestal moves straight vertical.
+  - **Handheld vs Gimbal:** Handheld carries footstep/breath texture; Gimbal smooths travel with natural inertia.
+  - **POV vs FPV:** POV sees through a character's eyes (hands/edges, never full hero front); FPV flies an explicit route with waypoints and bank limits.
+  - **Barrel roll vs Dutch angle:** Barrel roll rotates the horizon continuously; Dutch angle tilts once and holds.
+  - **Long take vs Slow motion:** Long take means "single continuous shot, no cuts"; Slow motion is playback speed (≥2 s, explicit speed change).
+- **Mood / Task → First-Choice Move** (default **Static** first if action/dialogue is already dense):
+  | Mood / Scene task | First-choice move | Goal & guardrails |
+  |---|---|---|
+  | Calm, restrained, objective, dialogue | Static | Let performance and composition carry; hold frame & focal length |
+  | Intimate, tender, realisation | Slow push-in | Shrink emotional distance; stop on the face/hand/decision beat |
+  | Tense, pressured, suspicious pair | Slow push / small orbit / rack focus | Pick ONE; do not stack push + orbit + zoom + handheld |
+  | Lonely, lost, aftermath, goodbye | Slow pull-out | Close to wide so the space swallows them; stop on symmetrical/wide frame |
+  | Suspense, delayed reveal, clue | Pan / tilt / rack focus | Start on what is known or foreground blurred; settle firmly on target |
+  | Sudden shock, surprise, comic beat | Whip pan / fast push / crash zoom | Snap between named start and end targets; settle cleanly |
+  | Journey, walking, together | Tracking / truck | Match speed & distance; use foreground layers for parallax |
+  | Awe, scale, tall structure, entrance | Tilt up / pedestal up / crane | Tilt shows height; pedestal clears foreground cover; crane opens wide space |
+  | Documentary, raw, immediate urgency | Restrained handheld | Subtle footstep/breathing drift; keep faces readable |
+  | Psychological shock, dread closing in | Dolly zoom | Keep head-and-shoulders size locked while background stretches/compresses |
+  | Relentless real-time immersion | Single continuous long take | Route stages with explicit triggers; forbid cuts/teleporting |
+- **Aspect ratio & framing:** `9:16` vertical favors tilts, pedestals, cranes, and depth staging while lateral pans/trucks feel cramped (protect top/bottom caption & UI safe zones); `16:9` and `21:9` reward lateral travel and landscape scale.
 
 ## 4. Action and body
-- One verb per sentence, with direction as the viewer sees it (frame left/right, toward/away from camera).
-- Body mechanics: eyes move before the head; a head turn brings neck and shoulder; a hand brings forearm, sleeve and a
-  small weight shift; breath moves chest and shoulders.
-- Secondary motion: hair and cloth follow with weight; one moving element in the environment (steam, leaves, curtain).
-- Contact has stages: approach, contact, pressure, aftermath. Props never float or pass through hands.
-- Story-critical props: who holds it, which hand, how, where it ends up. Any change of state happens on screen.
-- Before a big body move (turn, fall, embrace) widen the frame or pull back so it fits.
-- Everyone in frame has something to do, even a small one.
+- One verb per sentence, with direction in viewer space (`frame left/right`, `toward/away from camera`).
+- Body mechanics: eyes move before the head; head turns bring neck and shoulders; a reach brings forearm and weight shift; breath moves chest and shoulders; hair and cloth lag naturally, plus one subtle environmental motion (steam, curtain, leaves).
+- Contact & props: stage approach → contact → grip/weight → aftermath; state who holds each critical prop, which hand, and where it ends. Widen/pull back before large body turns, falls, or embraces. Give everyone in frame a small active task.
 
 ## 5. Acting (observable only)
-- One psychological motive drives the performance (hiding, testing, remembering, suppressing panic); eyes, brows,
-  mouth corners, jaw, breath and pauses all serve it. Never "she is happy" — show it.
-- Emotion pattern: trigger → immediate visible reaction → gradual change → final state. Expressions build over 3–5
-  small beats; they never appear fully formed in the first frame. Tears and outbursts are earned, not instant.
-- Say what the character does NOT do ("she does not cry"), and cap the intensity; prefer the smallest turn that reads.
-- Pick the 2–3 clearest cues, not every micro-expression.
+- Drive performance with **objective/tactic + physical channel** (what a character tries to get from their partner or physical task — e.g. delaying departure while folding cloth, hiding panic while steadying a cup — never abstract labels like "she is sad").
+- **Active listening:** a listener never waits blankly for their line; give them an observable registration beat, decision, eye/posture shift, or deliberate refusal to respond.
+- Build visible emotion cleanly (`trigger → immediate physical reaction → gradual turn over 3–5 beats → final state`); state what they do NOT do and cap intensity to prevent melodrama.
+- **State carryover & quiet restraint:** carry emotional and physical state across cuts (do not reset characters to neutral at 0s). Quiet/observational scenes may hold a steady wide or medium frame without forcing tears, abrupt reversals, or mandatory close-ups.
 
-## 6. Light and sound
-- One motivated main light source stated once (window, lamp, neon, screen, candle, moon as soft edge light); afterwards
-  only changes. Every strong light needs a believable source. Faces at night are lit by practicals and bounce.
-- Let light touch motion once per clip (a passing lamp, a reflection moving with a body).
-- Sound: 2–4 concrete anchors even in a quiet scene (rain on glass, cups, footsteps, breath, room tone); music only when
-  the scene needs it, with its genre and mood named; end with a sound tail.
-- Never use empty labels ("cinematic", "epic", "high-end", "dramatic music") instead of a concrete light, sound or action.
+## 6. Light, color and sound
+- Keep **physical lighting** distinct from **color palette/grade**:
+  - **Lighting:** one motivated main light source (window, practical lamp, neon, fire, moonlight rim) stated once with direction and hard/soft contrast; add at most one timed light cue per clip (lamp click, door spill, passing headlight). Repeat the exact same light setup across storyboard/location prompts and video prompts so look stays locked.
+  - **Color palette/grade:** choose palette for meaning and Mood & Tone (warm amber for intimacy/home, cold slate for distance/isolation, moody contrast for suspicion, distinct look for memory vs present).
+- **Sound:** give 2–4 concrete acoustic anchors (rain on glass, ceramic clink, footsteps, breath, room tone); add music only when needed (name genre + mood) and end with a sound tail. Avoid empty fluff ("cinematic", "epic", "dramatic music").
 
-## 7. Continuity between shots
-- Keep the 180° axis, eyelines and screen direction; state eyelines as "looks toward the left of the frame".
-- Within one scene, change the camera angle by at least 30° between cuts on the same subject, and avoid cutting
-  between two nearly identical shot sizes.
-- Cause before reaction: show the trigger clearly before the reaction close-up. Match on action when one movement is
-  split across two shots.
-- Track per person: position, facing, which hand holds what, costume state, which side a mark is on. A change must be
-  shown, never reset between shots or clips.
-- Positive state locks for the whole clip: "the café stays the background", "the two women are the only people in the
-  frame", "she stays seated on the bench".
+## 7. Continuity, space and pacing
+- **Scale & geography:** every wide shot needs a human/known **scale ruler** (figure, doorway, vehicle) so huge spaces read big. Establish spatial layout (subject, threat, exit) before tight cuts, and build frames in **3 depth layers** (foreground / midground / background) so motion produces parallax.
+- **Screen direction & eye lines:** maintain the 180° axis and consistent travel direction across clips; change camera angle ≥30° on same-subject cuts without jumping to nearly identical shot sizes. Track position, facing, hand/prop state, and costume per person.
+- **Pacing & cross-shot links:** vary shot lengths deliberately (never uniform slices), tighten toward a climax, and **hold one still/quiet beat longer than comfortable before a big reveal**. Link cuts cleanly via cause → reaction, match on action, **match cut** (shape/motion/sound), or **J/L sound bridges**.
+- Positive state locks: name who stays seated, who are the only people in frame, and keep the setting fixed.
 
 ## 8. Common failures and fixes
 | Symptom | Fix in the prompt |
@@ -91,8 +77,13 @@ clip shows and HOW it is filmed. Examples below use placeholder people.
 | beats land at the wrong time | shorter beats, one action each |
 | far faces warp | closer framing or end on a closer shot |
 | extra people appear | "<names> are the only people in the frame" |
+| flat, emotionally detached cast/place | match each person's micro-expression, gaze, posture, lighting temperature, color grade, and ambient sound directly to the scene mood |
+| camera drifts or fights subject | seal start/end framing, hold a fixed distance, and write subject blocking alongside the camera move |
+| zoom and dolly mixed | choose one: camera pushes forward (background parallax) or lens zooms in (camera fixed); combine opposite only for dolly zoom |
+| listener waits blankly for cue | give the listener a concrete registration beat, task, or intentional stillness while the speaker talks |
+| repetitive nervous gestures | remove generic emotion ticks; anchor hands/posture to the character's task or tactic |
+| flat pacing / reveal feels weak | vary beat lengths, shorten into the turn, and hold a quiet beat before the reveal |
+| lighting or color shifts from image to video | repeat the same physical light source direction and color palette words in both storyboard and video prompts |
 
 ## 9. Silent check before returning
-One main turn; duration fits the playable content; frame 1 rebuildable; one action and one camera behaviour per shot;
-ending breath; props and continuity tracked; every camera move has a reason; one light baseline and 2–4 sound anchors;
-nothing abstract left unvisualised; no contradictions; no "A or B" options left in the final prompt.
+One main turn; duration fits playable content; Frame 0 composed (never black); sealed camera move (start/end/holds) with no mixed look-alike terms; wide shots include scale & geography; active listener and cross-cut state carryover; motivated lighting + coherent color palette + 2–4 sound anchors; props and continuity locked; zero contradictions or unvisualised abstractions.

@@ -12,7 +12,7 @@ const fieldLabel = (kind: AssetKind, key: string) =>
   ASSET_META[kind].fields.flatMap((g) => g.fields).find((f) => f.key === key)?.label ?? key
 
 function AiError({ message }: { message: string }) {
-  const needsLogin = /ChatGPT|ตั้งค่า|โมเดลแชต/.test(message)
+  const needsLogin = /ChatGPT|ACP|ตั้งค่า|โมเดลแชต|ยังไม่ได้ติดตั้ง|คำสั่งของ agent/.test(message)
   return (
     <Flash variant="danger">
       {message}
@@ -76,7 +76,7 @@ export function SuggestAssetDialog({
 
   return (
     <Dialog
-      title={<><SparklesFillIcon /> สร้าง prompt แนะนำ</>}
+      title={<><SparklesFillIcon /> ให้ AI ช่วยกรอก &amp; เขียน prompt</>}
       width="xlarge"
       onClose={onClose}
       footerButtons={
@@ -120,7 +120,7 @@ export function SuggestAssetDialog({
           <Textarea block rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น อยากให้ดูลึกลับ ผมยาวสีเงิน / สถานที่สไตล์ญี่ปุ่น มี 2 ชั้น" />
           <FormControl.Caption>ยังไม่มีอะไรถูกบันทึกจนกว่าจะกด "ใช้ที่เลือก"</FormControl.Caption>
         </FormControl>
-        {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม ChatGPT… (ราว 10–40 วินาที)</Text>}
+        {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม AI… (ราว 10–40 วินาที)</Text>}
         {err && <AiError message={err} />}
         {res && (
           <>
@@ -174,24 +174,60 @@ export function SuggestAssetDialog({
   )
 }
 
-/** Ask the AI for the scene's storyboard + video prompts; shows the checker result before saving. */
-export function SuggestSceneDialog({ sceneId, onApply, onClose }: { sceneId: string; onApply: (patch: Data) => void; onClose: () => void }) {
+/** Ask the AI for empty/fresh scene mood & acting fields plus storyboard + video prompts; user ticks what to apply. */
+export function SuggestSceneDialog({
+  sceneId, current = {}, cast = [], onApply, onClose,
+}: {
+  sceneId: string
+  current?: Data
+  cast?: { id: string; name: string }[]
+  onApply: (patch: Data) => void
+  onClose: () => void
+}) {
   const [mode, setMode] = useState<'follow' | 'fresh'>('follow')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [res, setRes] = useState<SceneSuggestion | null>(null)
+  const [pickMoodTags, setPickMoodTags] = useState(true)
+  const [pickMoodNote, setPickMoodNote] = useState(true)
+  const [pickActing, setPickActing] = useState<Record<string, boolean>>({})
+
   const run = async () => {
     setBusy(true)
     setErr(null)
     try {
-      setRes(await api2.suggestScene(sceneId, note.trim() || undefined))
+      const r = await api2.suggestScene(sceneId, note.trim() || undefined, mode)
+      setRes(r)
+      setPickMoodTags(Boolean(r.moodTags?.length))
+      setPickMoodNote(Boolean(r.moodNote))
+      setPickActing(Object.fromEntries(Object.keys(r.acting ?? {}).map((id) => [id, true])))
     } catch (e) {
       setErr((e as Error).message)
     } finally {
       setBusy(false)
     }
   }
+
+  const curTags = Array.isArray(current.moodTags) ? (current.moodTags as unknown[]).map((x) => String(x).trim()).filter(Boolean).join(', ') : ''
+  const curMoodNote = typeof current.moodNote === 'string' ? current.moodNote.trim() : ''
+  const curActing = (current.acting && typeof current.acting === 'object' && !Array.isArray(current.acting) ? current.acting : {}) as Record<string, string>
+  const castNames = Object.fromEntries(cast.map((c) => [c.id, c.name]))
+  const hasSuggestedFields = Boolean(res && (res.moodTags?.length || res.moodNote || Object.keys(res.acting ?? {}).length))
+
+  const apply = () => {
+    if (!res) return
+    const patch: Data = { storyboardPrompt: res.storyboardPrompt, videoPrompt: res.videoPrompt, panels: res.panels }
+    if (pickMoodTags && res.moodTags?.length) patch.moodTags = res.moodTags
+    if (pickMoodNote && res.moodNote) patch.moodNote = res.moodNote
+    const pickedActingEntries = Object.entries(res.acting ?? {}).filter(([cid]) => pickActing[cid])
+    if (pickedActingEntries.length) {
+      patch.acting = { ...curActing, ...Object.fromEntries(pickedActingEntries) }
+    }
+    onApply(patch)
+    onClose()
+  }
+
   return (
     <Dialog
       title={<><SparklesFillIcon /> สร้าง prompt storyboard + วิดีโอ</>}
@@ -203,13 +239,10 @@ export function SuggestSceneDialog({ sceneId, onApply, onClose }: { sceneId: str
               { content: 'ยกเลิก', onClick: onClose },
               { content: 'ถามใหม่', onClick: run, disabled: busy },
               {
-                content: 'ใช้ prompt นี้',
+                content: 'ใช้ที่เลือก',
                 buttonType: 'primary',
                 disabled: busy,
-                onClick: () => {
-                  onApply({ storyboardPrompt: res.storyboardPrompt, videoPrompt: res.videoPrompt, panels: res.panels })
-                  onClose()
-                },
+                onClick: apply,
               },
             ]
           : [
@@ -219,16 +252,80 @@ export function SuggestSceneDialog({ sceneId, onApply, onClose }: { sceneId: str
       }
     >
       <div className="dialog-stack">
+        <fieldset className="mode-pick">
+          <legend>แบบไหน</legend>
+          {([
+            ['follow', 'ตามข้อมูลที่กรอก', 'คง Mood & Tone และการแสดงที่คุณกรอกไว้ เติมให้เฉพาะช่องที่ยังว่าง แล้วเขียน prompt ตามนั้น'],
+            ['fresh', 'แนะนำใหม่ทั้งหมด', 'ให้ AI แนะนำ Mood & Tone, บรรยากาศ และการแสดงใหม่ทั้งหมด คุณติ๊กเลือกเองว่าจะแทนช่องไหน'],
+          ] as const).map(([m, title, desc]) => (
+            <label key={m} className={`mode-card${mode === m ? ' on' : ''}`}>
+              <input
+                type="radio"
+                name="scene-suggest-mode"
+                value={m}
+                checked={mode === m}
+                disabled={busy}
+                onChange={() => { setMode(m); setRes(null) }}
+              />
+              <span>
+                <b>{title}</b>
+                <span className="muted small">{desc}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
         <FormControl>
           <FormControl.Label>บอก AI เพิ่ม (ไม่บังคับ)</FormControl.Label>
-          <Textarea block rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น เปิดด้วยช็อตกว้าง จบที่ close-up หน้านางเอก" />
-          <FormControl.Caption>ใช้รายละเอียดซีน บทพูด ตัวละคร สถานที่ landmark และพร็อพที่เลือกไว้ · AI ใช้บทพูดตามที่คุณเขียนเท่านั้น</FormControl.Caption>
+          <Textarea block rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น เปิดด้วยช็อตกว้าง จบที่ close-up หน้านางเอก · อยากได้อารมณ์ตึงเครียด แสงฝนตกตอนค่ำ" />
+          <FormControl.Caption>ใช้รายละเอียดซีน บทพูด ตัวละคร สถานที่ landmark และพร็อพที่เลือกไว้ · ช่วยแนะนำ Mood &amp; Tone, บรรยากาศ และอารมณ์ตัวละครลงช่องที่ยังว่างได้ด้วย · AI ใช้บทพูดตามที่คุณเขียนเท่านั้น</FormControl.Caption>
         </FormControl>
-        {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม ChatGPT และตรวจ prompt… (ราว 20–60 วินาที)</Text>}
+        {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม AI และตรวจ prompt… (ราว 20–60 วินาที)</Text>}
         {err && <AiError message={err} />}
         {res && (
           <>
             {res.notes && <Text as="p" className="muted">{res.notes}</Text>}
+            {hasSuggestedFields && (
+              <section className="box">
+                <div className="box-header">
+                  {mode === 'fresh' ? 'Mood & Tone และการแสดงใหม่ที่ AI เสนอ (ติ๊กช่องที่จะแทน)' : 'Mood & Tone และการแสดงที่ AI เติมให้ช่องว่าง (ติ๊กช่องที่จะกรอกลงซีน)'}
+                </div>
+                <div className="box-body suggest-fields">
+                  {res.moodTags && res.moodTags.length > 0 && (
+                    <label className="suggest-row">
+                      <Checkbox checked={pickMoodTags} onChange={(e) => setPickMoodTags(e.target.checked)} />
+                      <span className="suggest-key">Mood &amp; Tone ของซีน</span>
+                      <span className="suggest-val">
+                        {mode === 'fresh' && curTags && curTags !== res.moodTags.join(', ') && <span className="suggest-old">{curTags}</span>}
+                        {res.moodTags.join(', ')}
+                      </span>
+                    </label>
+                  )}
+                  {res.moodNote && (
+                    <label className="suggest-row">
+                      <Checkbox checked={pickMoodNote} onChange={(e) => setPickMoodNote(e.target.checked)} />
+                      <span className="suggest-key">บรรยากาศ แสง สี จังหวะ และเสียง</span>
+                      <span className="suggest-val">
+                        {mode === 'fresh' && curMoodNote && curMoodNote !== res.moodNote && <span className="suggest-old">{curMoodNote}</span>}
+                        {res.moodNote}
+                      </span>
+                    </label>
+                  )}
+                  {Object.entries(res.acting ?? {}).map(([cid, cue]) => {
+                    const prev = (curActing[cid] ?? '').trim()
+                    return (
+                      <label key={cid} className="suggest-row">
+                        <Checkbox checked={!!pickActing[cid]} onChange={(e) => setPickActing({ ...pickActing, [cid]: e.target.checked })} />
+                        <span className="suggest-key">การแสดงของ {castNames[cid] ?? cid}</span>
+                        <span className="suggest-val">
+                          {mode === 'fresh' && prev && prev !== cue && <span className="suggest-old">{prev}</span>}
+                          {cue}
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              </section>
+            )}
             <RefList refs={res.refs} />
             <PromptBox label={`Prompt storyboard (${res.panels} ช่อง)`} value={res.storyboardPrompt} onChange={(v) => setRes({ ...res, storyboardPrompt: v })} rows={8} />
             <PromptBox label="Prompt วิดีโอ" value={res.videoPrompt} onChange={(v) => setRes({ ...res, videoPrompt: v })} rows={18} />

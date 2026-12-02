@@ -6,10 +6,18 @@ import { randomUUID } from 'node:crypto'
 import * as D from './db.ts'
 import { planImage, startImage, getGeneration, finish, isImageJobActive } from './images.ts'
 import { planVideo, startVideo } from './videos.ts'
-import type { ImageRef } from '../shared/types.ts'
+import { suggestScene, type SuggestMode } from './prompts.ts'
+import { currentAiModelLabel } from './ai.ts'
+import { getSettings } from './settings.ts'
+import { withSource } from './history.ts'
+import { sceneRefs, validateForModel } from '../shared/validate.ts'
+import type { Data, ImageRef } from '../shared/types.ts'
 
-export type QueueKind = 'storyboard' | 'video'
+export type QueueKind = 'prompt' | 'storyboard' | 'video'
 export type QueueStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped' | 'cancelled'
+export interface PromptBatchOptions { mode: SuggestMode; note?: string; applyMood: boolean }
+
+const activePromptJobs = new Set<string>()
 
 D.db.exec(`CREATE TABLE IF NOT EXISTS queue_items (
   id TEXT PRIMARY KEY, series_id TEXT NOT NULL, episode_id TEXT NOT NULL, scene_id TEXT NOT NULL, kind TEXT NOT NULL,
@@ -68,6 +76,36 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
   )
   let quota = false
   const rows: BatchRow[] = []
+  if (kind === 'prompt') {
+    const all = [...D.listAssets(ep.seriesId, 'characters'), ...D.listAssets(ep.seriesId, 'locations'), ...D.listAssets(ep.seriesId, 'props')]
+    const byId = Object.fromEntries(all.map((a) => [a.id, a]))
+    const names = Object.fromEntries(all.map((a) => [a.id, a.name]))
+    const videoModel = getSettings().videoModel
+    const aiModel = currentAiModelLabel()
+    quota = true
+    D.listScenes(episodeId).forEach((sc, i) => {
+      const refs = sceneRefs(sc, names, byId)
+      const useSb = sc.data.useStoryboard !== false
+      const sbPrompt = String(sc.data.storyboardPrompt ?? '').trim()
+      const vPrompt = String(sc.data.videoPrompt ?? '').trim()
+      const validation = vPrompt && videoModel ? validateForModel(videoModel, vPrompt, refs, sc.duration) : null
+      const has = Boolean(vPrompt && (!useSb || sbPrompt) && !(validation?.errors.length))
+      rows.push({
+        sceneId: sc.id,
+        n: i + 1,
+        title: sc.title,
+        queued: waiting.has(sc.id),
+        has,
+        prompt: vPrompt,
+        usd: null,
+        model: aiModel,
+        refs: refs.length,
+        mock: false,
+        problems: [],
+      })
+    })
+    return { kind, rows, quota }
+  }
   D.listScenes(episodeId).forEach((sc, i) => {
     const base = { sceneId: sc.id, n: i + 1, title: sc.title, queued: waiting.has(sc.id) }
     try {
@@ -94,7 +132,7 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
 }
 
 /** Queue the scenes the user confirmed, each with the exact prompt and price they saw. */
-export function enqueue(episodeId: string, kind: QueueKind, items: { sceneId: string; prompt: string; usd: number | null }[]) {
+export function enqueue(episodeId: string, kind: 'storyboard' | 'video', items: { sceneId: string; prompt: string; usd: number | null }[]) {
   const ep = D.getEpisode(episodeId)
   if (!ep) throw new Error('ไม่พบตอน')
   if (!items.length) throw new Error('ยังไม่ได้เลือกซีน')
@@ -109,6 +147,30 @@ export function enqueue(episodeId: string, kind: QueueKind, items: { sceneId: st
   }
   const ins = D.db.prepare('INSERT INTO queue_items (id,series_id,episode_id,scene_id,kind,prompt,usd,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
   items.forEach((it, i) => ins.run(randomUUID(), ep.seriesId, episodeId, it.sceneId, kind, it.prompt.trim(), it.usd, 'queued', new Date(Date.now() + i).toISOString()))
+  void tick()
+  return listQueue(episodeId)
+}
+
+/** Queue selected scenes for sequential AI prompt authoring (storyboard + video + optional mood/acting). */
+export function enqueuePrompts(episodeId: string, sceneIds: string[], opts: PromptBatchOptions) {
+  const ep = D.getEpisode(episodeId)
+  if (!ep) throw new Error('ไม่พบตอน')
+  const ids = [...new Set(sceneIds)]
+  if (!ids.length) throw new Error('ยังไม่ได้เลือกซีน')
+  const fresh = new Map(planBatch(episodeId, 'prompt').rows.map((r) => [r.sceneId, r]))
+  for (const sid of ids) {
+    const r = fresh.get(sid)
+    if (!r) throw new Error('มีซีนที่ไม่อยู่ในตอนนี้')
+    if (r.queued) throw new Error(`ซีน ${r.n} อยู่ในคิวแล้ว`)
+  }
+  const note = (opts.note ?? '').trim() || undefined
+  const payload = JSON.stringify({
+    mode: opts.mode === 'fresh' ? 'fresh' : 'follow',
+    ...(note ? { note } : {}),
+    applyMood: opts.applyMood !== false,
+  })
+  const ins = D.db.prepare('INSERT INTO queue_items (id,series_id,episode_id,scene_id,kind,prompt,usd,status,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
+  ids.forEach((sid, i) => ins.run(randomUUID(), ep.seriesId, episodeId, sid, 'prompt', payload, null, 'queued', new Date(Date.now() + i).toISOString()))
   void tick()
   return listQueue(episodeId)
 }
@@ -130,16 +192,64 @@ export function clearFinished(episodeId: string) {
   return listQueue(episodeId)
 }
 
+async function runPromptJob(id: string, sceneId: string, rawOpts: string) {
+  try {
+    let parsed: Partial<PromptBatchOptions> = {}
+    try { parsed = JSON.parse(rawOpts) as Partial<PromptBatchOptions> } catch { /* fall back to defaults */ }
+    const opts: PromptBatchOptions = {
+      mode: parsed.mode === 'fresh' ? 'fresh' : 'follow',
+      note: typeof parsed.note === 'string' && parsed.note.trim() ? parsed.note.trim() : undefined,
+      applyMood: parsed.applyMood !== false,
+    }
+    const res = await suggestScene(sceneId, opts.note, opts.mode)
+    const sc = D.getScene(sceneId)
+    if (!sc) throw new Error('ไม่พบซีน (อาจถูกลบไปแล้ว)')
+    const patch: Data = {
+      videoPrompt: res.videoPrompt,
+      panels: res.panels,
+    }
+    if (sc.data.useStoryboard !== false && res.storyboardPrompt) {
+      patch.storyboardPrompt = res.storyboardPrompt
+    }
+    if (opts.applyMood) {
+      if (res.moodTags?.length) patch.moodTags = res.moodTags
+      if (res.moodNote) patch.moodNote = res.moodNote
+      if (res.acting && Object.keys(res.acting).length) {
+        const curActing = (sc.data.acting && typeof sc.data.acting === 'object' && !Array.isArray(sc.data.acting)
+          ? sc.data.acting
+          : {}) as Record<string, string>
+        patch.acting = { ...curActing, ...res.acting }
+      }
+    }
+    withSource('ai', () => D.updateScene(sceneId, { data: patch }))
+    const warn = res.validation.errors.length
+      ? `เขียนแล้ว แต่ยังมีข้อผิดพลาด ${res.validation.errors.length} ข้อ — เปิดซีนเพื่อตรวจ`
+      : undefined
+    set(id, { status: 'done', ...(warn ? { error: warn } : {}), finished_at: now() })
+  } catch (e) {
+    set(id, { status: 'failed', error: (e as Error).message, finished_at: now() })
+  } finally {
+    activePromptJobs.delete(id)
+    void tick()
+  }
+}
+
 // ---------------------------------------------------------------- the runner
 let ticking = false
 async function tick() {
   if (ticking) return
   ticking = true
   try {
-    for (const kind of ['storyboard', 'video'] as QueueKind[]) {
+    for (const kind of ['prompt', 'storyboard', 'video'] as QueueKind[]) {
       // follow the running item of this kind
       const run = D.db.prepare("SELECT * FROM queue_items WHERE kind=? AND status='running' LIMIT 1").get(kind) as Row | undefined
       if (run) {
+        if (kind === 'prompt') {
+          if (!activePromptJobs.has(String(run.id))) {
+            set(String(run.id), { status: 'failed', error: 'งานเขียน prompt หยุดกลางคัน (server เริ่มใหม่) — กดเริ่มใหม่อีกครั้ง', finished_at: now() })
+          }
+          continue
+        }
         const g = run.generation_id ? getGeneration(String(run.generation_id)) : null
         if (!g) set(String(run.id), { status: 'failed', error: 'ไม่พบงานสร้าง', finished_at: now() })
         else if (g.status === 'done') set(String(run.id), { status: 'done', finished_at: now() })
@@ -156,7 +266,11 @@ async function tick() {
       const id = String(next.id)
       const sceneId = String(next.scene_id)
       try {
-        if (kind === 'storyboard') {
+        if (kind === 'prompt') {
+          set(id, { status: 'running', started_at: now() })
+          activePromptJobs.add(id)
+          void runPromptJob(id, sceneId, String(next.prompt))
+        } else if (kind === 'storyboard') {
           const p = planImage('scene', sceneId)
           if (p.problems.length) throw new Error(p.problems.join(' · '))
           if (p.prompt !== next.prompt) throw new Error('prompt เปลี่ยนหลังยืนยัน — ไม่ได้สร้าง ยืนยันใหม่ได้')

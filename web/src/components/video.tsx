@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, ColumnsIcon, NoteIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { api4, fileUrl, thumbProps, type Generation, type TakeNote, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
-import { TakeReview } from './TakeReview.tsx'
+import { TakeReview, TakeReviewBar } from './TakeReview.tsx'
 import { refTag } from '../../../shared/validate.ts'
 import { SceneBudgetNote } from './Budget.tsx'
 import { ValidationView } from './suggest.tsx'
@@ -76,7 +76,13 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
               <tr><th>Provider</th><td>{providerName}</td></tr>
               <tr><th>โมเดล</th><td className="mono">{plan.model}</td></tr>
               <tr><th>ความยาว</th><td>{plan.duration} วินาที</td></tr>
-              <tr><th>ความละเอียด</th><td>{plan.resolution}{plan.resolution === '480p' ? ' (draft)' : ''}</td></tr>
+              <tr>
+                <th>ความละเอียด</th>
+                <td>
+                  {plan.resolution}{plan.resolution === '480p' || plan.resolution === '360p' ? ' (draft)' : ''}
+                  {' · '}<Link to="/settings#models" onClick={onClose}>เปลี่ยนที่ตั้งค่า</Link>
+                </td>
+              </tr>
               <tr><th>สัดส่วน</th><td>{plan.aspect}</td></tr>
               <tr><th>เสียง</th><td>{plan.audio ? 'สร้างเสียงด้วย' : 'ไม่มีเสียง'}</td></tr>
               <tr>
@@ -115,7 +121,21 @@ export function GenerateVideoDialog({ sceneId, onStarted, onClose }: { sceneId: 
 }
 
 /** All takes of a scene, newest first; star = the take used in the final edit. */
-export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}, onReviewed, notes = {}, onNoted, storyboard = null }: {
+export function TakesGallery({
+  takes,
+  active,
+  onSetActive,
+  sceneId,
+  reviews = {},
+  onReviewed,
+  notes = {},
+  onNoted,
+  storyboard = null,
+  reviewingPath = null,
+  reviewError = null,
+  onRunReview,
+  onOpenReview,
+}: {
   takes: TakeRef[]
   active?: string
   onSetActive: (p: string) => void
@@ -128,6 +148,10 @@ export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}
   onNoted?: (path: string, n: TakeNote | null) => void
   /** the scene's storyboard in use, shown next to the takes when comparing */
   storyboard?: string | null
+  reviewingPath?: string | null
+  reviewError?: { path: string; message: string } | null
+  onRunReview?: (path: string) => void
+  onOpenReview?: (path: string) => void
 }) {
   const [comparing, setComparing] = useState(false)
   if (!takes.length) return <Text size="small" className="muted">ยังไม่มีวิดีโอ</Text>
@@ -136,7 +160,18 @@ export function TakesGallery({ takes, active, onSetActive, sceneId, reviews = {}
     <div className="versions">
       <video key={cur.path} className="take-player" src={fileUrl(cur.path)} controls preload="metadata" />
       {sceneId && onNoted && <TakeNoteEditor key={`n-${cur.path}`} sceneId={sceneId} path={cur.path} value={notes[cur.path]} label={cur.name} showName onSaved={(n) => onNoted(cur.path, n)} />}
-      {sceneId && onReviewed && <TakeReview key={`r-${cur.path}`} sceneId={sceneId} takePath={cur.path} review={reviews[cur.path]} onReviewed={(r) => onReviewed(cur.path, r)} />}
+      {sceneId && onOpenReview && onRunReview ? (
+        <TakeReviewBar
+          review={reviews[cur.path]}
+          busy={reviewingPath === cur.path}
+          disabled={!!reviewingPath && reviewingPath !== cur.path}
+          error={reviewError?.path === cur.path ? reviewError.message : null}
+          onRun={() => onRunReview(cur.path)}
+          onOpen={() => onOpenReview(cur.path)}
+        />
+      ) : sceneId && onReviewed ? (
+        <TakeReview key={`r-${cur.path}`} sceneId={sceneId} takePath={cur.path} review={reviews[cur.path]} onReviewed={(r) => onReviewed(cur.path, r)} />
+      ) : null}
       <div className="version-strip">
         {[...takes].reverse().map((t) => {
           const on = t.path === cur.path

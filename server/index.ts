@@ -26,6 +26,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import * as ATT from './attachments.ts'
 import * as Q from './queue.ts'
+import * as AQ from './assetQueue.ts'
 import * as EXP from './export.ts'
 import * as REV from './review.ts'
 import * as CONT from './continuity.ts'
@@ -596,8 +597,8 @@ app.post('/api/assets/:id/suggest', async (c) => {
 })
 app.post('/api/scenes/:id/suggest', async (c) => {
   try {
-    const { note } = await c.req.json<{ note?: string }>().catch(() => ({ note: undefined }))
-    return c.json(await P.suggestScene(c.req.param('id'), note))
+    const { note, mode } = await c.req.json<{ note?: string; mode?: string }>().catch(() => ({ note: undefined, mode: undefined }))
+    return c.json(await P.suggestScene(c.req.param('id'), note, mode === 'fresh' ? 'fresh' : 'follow'))
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }
@@ -799,7 +800,7 @@ app.post('/api/series/:sid/chat', async (c) => {
   })
 })
 // ---------- batch generation for an episode (see server/queue.ts) ----------
-const isQueueKind = (k: unknown): k is Q.QueueKind => k === 'storyboard' || k === 'video'
+const isQueueKind = (k: unknown): k is Q.QueueKind => k === 'prompt' || k === 'storyboard' || k === 'video'
 app.get('/api/episodes/:id/batch/:kind', (c) => {
   const k = c.req.param('kind')
   if (!isQueueKind(k)) return c.json(notFound, 404)
@@ -814,6 +815,24 @@ app.post('/api/episodes/:id/batch/:kind', async (c) => {
   const k = c.req.param('kind')
   if (!isQueueKind(k)) return c.json(notFound, 404)
   try {
+    if (k === 'prompt') {
+      const { sceneIds, mode, note, applyMood, confirm } = await c.req.json<{
+        sceneIds: string[]
+        mode?: string
+        note?: string
+        applyMood?: boolean
+        confirm: boolean
+      }>()
+      if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
+      return c.json(
+        Q.enqueuePrompts(c.req.param('id'), Array.isArray(sceneIds) ? sceneIds : [], {
+          mode: mode === 'fresh' ? 'fresh' : 'follow',
+          note: typeof note === 'string' ? note : undefined,
+          applyMood: applyMood !== false,
+        }),
+        202,
+      )
+    }
     const { items, confirm } = await c.req.json<{ items: { sceneId: string; prompt: string; usd: number | null }[]; confirm: boolean }>()
     if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
     return c.json(Q.enqueue(c.req.param('id'), k, Array.isArray(items) ? items : []), 202)
@@ -841,6 +860,67 @@ app.post('/api/episodes/:id/queue/cancel', async (c) => {
   return c.json(Q.cancel(c.req.param('id'), b.id, isQueueKind(b.kind) ? b.kind : undefined))
 })
 app.post('/api/episodes/:id/queue/clear', (c) => c.json(Q.clearFinished(c.req.param('id'))))
+
+// ---------- batch generation for assets (characters / locations / props: see server/assetQueue.ts) ----------
+const isAssetQueueKind = (k: unknown): k is AQ.AssetQueueKind => k === 'prompt' || k === 'sheet'
+app.get('/api/series/:sid/assets/:kind/batch/:qkind', (c) => {
+  const kind = c.req.param('kind')
+  const qkind = c.req.param('qkind')
+  if (!isKind(kind) || !isAssetQueueKind(qkind)) return c.json(notFound, 404)
+  try {
+    return c.json(AQ.planAssetBatch(c.req.param('sid'), kind, qkind))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+// Spends money (or quota) unless mock mode is on. The web app only calls this from the asset batch confirm dialog.
+app.post('/api/series/:sid/assets/:kind/batch/:qkind', async (c) => {
+  const sid = c.req.param('sid')
+  const kind = c.req.param('kind')
+  const qkind = c.req.param('qkind')
+  if (!isKind(kind) || !isAssetQueueKind(qkind)) return c.json(notFound, 404)
+  try {
+    if (qkind === 'prompt') {
+      const { assetIds, mode, note, applyFields, confirm } = await c.req.json<{
+        assetIds: string[]
+        mode?: string
+        note?: string
+        applyFields?: boolean
+        confirm: boolean
+      }>()
+      if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
+      return c.json(
+        AQ.enqueueAssetPrompts(sid, kind, Array.isArray(assetIds) ? assetIds : [], {
+          mode: mode === 'fresh' ? 'fresh' : 'follow',
+          note: typeof note === 'string' ? note : undefined,
+          applyFields: applyFields !== false,
+        }),
+        202,
+      )
+    }
+    const { items, confirm } = await c.req.json<{ items: { assetId: string; prompt: string; usd: number | null }[]; confirm: boolean }>()
+    if (confirm !== true) return c.json({ error: 'ต้องยืนยันก่อน' }, 400)
+    return c.json(AQ.enqueueAssetSheets(sid, kind, Array.isArray(items) ? items : []), 202)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.get('/api/series/:sid/assets/:kind/queue', (c) => {
+  const kind = c.req.param('kind')
+  if (!isKind(kind)) return c.json(notFound, 404)
+  return c.json(AQ.listAssetQueue(c.req.param('sid'), kind))
+})
+app.post('/api/series/:sid/assets/:kind/queue/cancel', async (c) => {
+  const kind = c.req.param('kind')
+  if (!isKind(kind)) return c.json(notFound, 404)
+  const b = await c.req.json<{ id?: string; kind?: string }>().catch(() => ({}) as { id?: string; kind?: string })
+  return c.json(AQ.cancelAssetQueue(c.req.param('sid'), kind, b.id, isAssetQueueKind(b.kind) ? b.kind : undefined))
+})
+app.post('/api/series/:sid/assets/:kind/queue/clear', (c) => {
+  const kind = c.req.param('kind')
+  if (!isKind(kind)) return c.json(notFound, 404)
+  return c.json(AQ.clearAssetQueue(c.req.param('sid'), kind))
+})
 
 // ---------- continue from the previous scene (see server/continuity.ts) ----------
 app.get('/api/scenes/:id/prev-frame', (c) => {

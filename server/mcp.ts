@@ -27,7 +27,7 @@ const INSTRUCTIONS = [
   'To change anything call a propose_* tool: it shows the user an approval card in the Series Studio web app; nothing is saved until they approve, so never claim a change is done.',
   'Items you propose to create do not exist until approved: do not reference their ids before that.',
   'You never start a paid generation. get_episode_budget reads episode/series spending and budget status; plan_image / plan_video report what one item would cost; propose_generate_image / propose_generate_video put a card in the web app, and the user confirms it in the cost dialog.',
-  'Prompt-writing rules live in the knowledge files (list_knowledge / read_knowledge). Field values are in the user\'s language (Thai); image and video prompts are English.',
+  'Prompt-writing rules live in the knowledge files (list_knowledge / read_knowledge). Follow the 5-stage workflow and Draft-first recommendation in pipeline_rules.md; core scene directing is in shot_direction.md; for deeper references call read_knowledge on camera_and_lighting.md (camera moves, lighting, color, pacing, cut review) and acting_and_staging.md (performance plans, acting fixes, spatial blocking). Field values are in the user\'s language (Thai); image and video prompts are English.',
 ].join('\n')
 
 const str = (description: string) => ({ type: 'string', description })

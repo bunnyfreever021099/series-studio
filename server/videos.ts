@@ -173,6 +173,15 @@ export function planVideo(sceneId: string): VideoPlan {
 
   const [w, h] = SIZE[aspect]?.[resolution] ?? [854, 480]
   const usd = caps.perSecond(resolution, w, h) * duration
+  const takes = (sc.data.takes as unknown[] | undefined) ?? []
+  const draftRes = caps.resolutions[0]
+  if (!s.mockGeneration && takes.length === 0 && caps.resolutions.length > 1 && resolution !== draftRes) {
+    const [dw, dh] = SIZE[aspect]?.[draftRes] ?? [854, 480]
+    const draftUsd = caps.perSecond(draftRes, dw, dh) * duration
+    warnings.push(
+      `แนะนำเริ่มจากความละเอียด Draft (${draftRes}, ประมาณ $${draftUsd.toFixed(3)}) ก่อน — ซีนนี้ยังไม่มี take มาก่อน ลองเช็กการแสดงและมุมกล้องในราคาประหยัดก่อนค่อยปรับเป็น ${resolution} (ประมาณ $${usd.toFixed(3)}) ที่หน้าตั้งค่า · กดยืนยันต่อได้เลยถ้าต้องการสร้าง ${resolution} ทันที`,
+    )
+  }
   return {
     sceneId, seriesId: series.id, title: `${sc.title} · EP${String(ep.number).padStart(2, '0')}`, provider, model: s.videoModel,
     resolution, aspect, duration, audio, prompt, refs, validation,

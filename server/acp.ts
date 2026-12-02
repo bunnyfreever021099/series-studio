@@ -120,26 +120,61 @@ function configFrom(configOptions: ConfigOption[] | null | undefined, legacy: un
   return { model, thought: selectFrom(configOptions, 'thought_level') }
 }
 
-async function setPick(r: Running, pick: AgentPick, value: string) {
-  const sel = r.config[pick]
+async function sendSessionPick(
+  conn: acp.ClientConnection,
+  sessionId: string,
+  config: AgentConfig,
+  pick: AgentPick,
+  value: string,
+  label: string,
+): Promise<AgentConfig> {
+  const sel = config[pick]
   const what = pick === 'model' ? 'โมเดล' : 'ระดับการคิด'
-  if (!sel) throw new Error(`${r.label} ไม่มีให้เลือก${what}`)
-  if (!sel.options.some((o) => o.id === value)) throw new Error(`${r.label} ไม่มี${what} ${value}`)
-  if (sel.current === value) return
+  if (!sel) throw new Error(`${label} ไม่มีให้เลือก${what}`)
+  if (!sel.options.some((o) => o.id === value)) throw new Error(`${label} ไม่มี${what} ${value}`)
+  if (sel.current === value) return config
   const opts = { cancellationSignal: AbortSignal.timeout(30_000), stopWaitingOnCancel: true }
   if (sel.via === 'config') {
-    const res = (await r.conn.agent.request(
+    const res = (await conn.agent.request(
       acp.methods.agent.session.setConfigOption,
-      { sessionId: r.session.sessionId, configId: sel.configId, value },
+      { sessionId, configId: sel.configId, value },
       opts,
     )) as { configOptions?: ConfigOption[] }
     // the response lists every option again (a new model can change the thought levels)
     const next = configFrom(res.configOptions, null)
-    r.config = { model: next.model ?? (pick === 'model' ? { ...sel, current: value } : r.config.model), thought: next.thought ?? (pick === 'thought' ? { ...sel, current: value } : null) }
-  } else {
-    await (r.conn.agent as unknown as { request: (m: string, p: unknown, o: unknown) => Promise<unknown> }).request('session/set_model', { sessionId: r.session.sessionId, modelId: value }, opts)
-    r.config = { ...r.config, model: { ...sel, current: value } }
+    return {
+      model: next.model ?? (pick === 'model' ? { ...sel, current: value } : config.model),
+      thought: next.thought ?? (pick === 'thought' ? { ...sel, current: value } : null),
+    }
   }
+  await (conn.agent as unknown as { request: (m: string, p: unknown, o: unknown) => Promise<unknown> }).request('session/set_model', { sessionId, modelId: value }, opts)
+  return { ...config, model: { ...sel, current: value } }
+}
+
+async function applySavedPicks(
+  conn: acp.ClientConnection,
+  sessionId: string,
+  agentId: string,
+  label: string,
+  config: AgentConfig,
+  stderr: string[],
+): Promise<AgentConfig> {
+  let cur = config
+  for (const pick of ['model', 'thought'] as const) {
+    const want = getSettings()[prefKey(pick)][agentId]
+    const sel = cur[pick]
+    if (want && sel && sel.current !== want && sel.options.some((o) => o.id === want)) {
+      cur = await sendSessionPick(conn, sessionId, cur, pick, want, label).catch((e: Error) => {
+        stderr.push(`ตั้ง ${pick} เป็น ${want} ไม่ได้: ${e.message}`)
+        return cur
+      })
+    }
+  }
+  return cur
+}
+
+async function setPick(r: Running, pick: AgentPick, value: string) {
+  r.config = await sendSessionPick(r.conn, r.session.sessionId, r.config, pick, value, r.label)
   known.set(r.agentId, r.config)
 }
 
@@ -205,7 +240,199 @@ export function stopAgent(seriesId: string) {
   r.child.kill()
   for (const [id, x] of asks) if (x.ask.seriesId === seriesId) answerPermission(id, null)
 }
-export const stopAll = () => [...running.keys()].forEach(stopAgent)
+export const stopAll = () => {
+  ;[...running.keys()].forEach(stopAgent)
+  stopOneShot()
+}
+
+export type AcpPart = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+
+interface OneShotWorker {
+  agentId: string
+  commandKey: string
+  label: string
+  child: ChildProcess
+  conn: acp.ClientConnection
+  supportsImages: boolean
+  canCloseSession: boolean
+  stderr: string[]
+  idleTimer: ReturnType<typeof setTimeout> | null
+}
+
+let oneShot: OneShotWorker | null = null
+let oneShotChain: Promise<unknown> = Promise.resolve()
+
+function stopOneShot() {
+  const w = oneShot
+  if (!w) return
+  oneShot = null
+  if (w.idleTimer) clearTimeout(w.idleTimer)
+  w.conn.close()
+  w.child.kill()
+}
+
+function touchOneShot(w: OneShotWorker) {
+  if (w.idleTimer) clearTimeout(w.idleTimer)
+  w.idleTimer = setTimeout(() => {
+    if (oneShot === w) stopOneShot()
+  }, 600_000)
+  w.idleTimer.unref()
+}
+
+function captureStderr(child: ChildProcess, stderr: string[]) {
+  child.stderr!.on('data', (b: Buffer) => {
+    stderr.push(...b.toString().split('\n').filter(Boolean))
+    stderr.splice(0, Math.max(0, stderr.length - 20))
+  })
+}
+
+const acpTimeout = (ms: number) => ({ cancellationSignal: AbortSignal.timeout(ms), stopWaitingOnCancel: true })
+
+function oneShotWorkspace() {
+  const dir = join(D.DATA_DIR, 'agent-workspace', '_oneshot')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+async function ensureOneShot(agentId: string): Promise<OneShotWorker> {
+  const { label, command } = commandFor(agentId)
+  const commandKey = command.join('\0')
+  if (oneShot && oneShot.agentId === agentId && oneShot.commandKey === commandKey && oneShot.child.exitCode === null && !oneShot.child.killed) {
+    touchOneShot(oneShot)
+    return oneShot
+  }
+  stopOneShot()
+  const child = spawn(command[0], command.slice(1), {
+    cwd: oneShotWorkspace(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, NO_COLOR: '1' },
+  })
+  const stderr: string[] = []
+  captureStderr(child, stderr)
+  await new Promise<void>((resolve, reject) => {
+    child.once('spawn', resolve)
+    child.once('error', (e) => reject(new Error(`เปิด ${label} ไม่ได้: ${e.message}`)))
+  })
+  const stream = acp.ndJsonStream(Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>)
+  const app = acp
+    .client({ name: 'series-studio-oneshot' })
+    .onRequest(acp.methods.client.session.requestPermission, async () => ({ outcome: { outcome: 'cancelled' as const } }))
+  const conn = app.connect(stream)
+  let init: acp.InitializeResponse
+  try {
+    init = await conn.agent.request(
+      acp.methods.agent.initialize,
+      {
+        protocolVersion: acp.PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: 'series-studio', version: '1.0.0' },
+      },
+      acpTimeout(120_000),
+    )
+  } catch (e) {
+    conn.close()
+    child.kill()
+    throw new Error(`${label} ไม่ตอบ ACP: ${(e as Error).message}${stderr.length ? ` — ${stderr.slice(-3).join(' | ')}` : ''}`)
+  }
+  const w: OneShotWorker = {
+    agentId,
+    commandKey,
+    label,
+    child,
+    conn,
+    supportsImages: Boolean(init.agentCapabilities?.promptCapabilities?.image),
+    canCloseSession: Boolean(init.agentCapabilities?.sessionCapabilities?.close),
+    stderr,
+    idleTimer: null,
+  }
+  child.once('exit', () => {
+    if (oneShot === w) {
+      if (w.idleTimer) clearTimeout(w.idleTimer)
+      oneShot = null
+    }
+  })
+  oneShot = w
+  touchOneShot(w)
+  return w
+}
+
+/** Run one stateless prompt through the currently selected ACP agent (reusing the warm process, isolated from tools/files). */
+export function completeAcp(systemPrompt: string, parts: AcpPart[], signal?: AbortSignal): Promise<string> {
+  const run = oneShotChain.then(
+    () => runOneShot(systemPrompt, parts, signal),
+    () => runOneShot(systemPrompt, parts, signal),
+  )
+  oneShotChain = run.catch(() => undefined)
+  return run
+}
+
+async function runOneShot(systemPrompt: string, parts: AcpPart[], signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new Error('หยุดแล้ว')
+  const agentId = getSettings().chatAgent
+  let reused = !!(oneShot && oneShot.agentId === agentId)
+  let w = await ensureOneShot(agentId)
+  const needsImages = parts.some((p) => p.type === 'image')
+  if (needsImages && !w.supportsImages) {
+    throw new Error(`${w.label} ผ่าน ACP ไม่รองรับการส่งภาพโดยตรง — เปลี่ยนเป็น "ในตัว (ChatGPT)" หรือใช้ ACP agent ที่รองรับภาพในหน้าตั้งค่า`)
+  }
+  let session: acp.ActiveSession
+  try {
+    session = await w.conn.agent.buildSession(oneShotWorkspace()).start(acpTimeout(120_000))
+  } catch (e) {
+    if (!reused) {
+      stopOneShot()
+      throw new Error(`${w.label} เปิด session ไม่สำเร็จ: ${(e as Error).message}${w.stderr.length ? ` — ${w.stderr.slice(-2).join(' | ')}` : ''}`)
+    }
+    stopOneShot()
+    w = await ensureOneShot(agentId)
+    if (needsImages && !w.supportsImages) {
+      throw new Error(`${w.label} ผ่าน ACP ไม่รองรับการส่งภาพโดยตรง — เปลี่ยนเป็น "ในตัว (ChatGPT)" หรือใช้ ACP agent ที่รองรับภาพในหน้าตั้งค่า`)
+    }
+    session = await w.conn.agent.buildSession(oneShotWorkspace()).start(acpTimeout(120_000))
+  }
+
+  let reply = ''
+  const cancelSig = signal ? AbortSignal.any([signal, AbortSignal.timeout(180_000)]) : AbortSignal.timeout(180_000)
+  try {
+    const res = session.newSessionResponse as { configOptions?: ConfigOption[]; models?: unknown }
+    const cfg = await applySavedPicks(w.conn, session.sessionId, agentId, w.label, configFrom(res.configOptions, res.models), w.stderr)
+    known.set(agentId, cfg)
+
+    const promptBlocks: acp.ContentBlock[] = [
+      {
+        type: 'text',
+        text: `${systemPrompt}\n\nDo not call any tools, read files, or run shell commands. Reply directly with the requested output only.`,
+      },
+      ...parts.map((p): acp.ContentBlock =>
+        p.type === 'text' ? { type: 'text', text: p.text } : { type: 'image', data: p.data, mimeType: p.mimeType },
+      ),
+    ]
+    const done = session.prompt(promptBlocks, { cancellationSignal: cancelSig, stopWaitingOnCancel: true })
+    done.catch(() => undefined)
+    for (;;) {
+      const m = await session.nextUpdate()
+      if (m.kind === 'stop') break
+      const u = m.update
+      if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') reply += u.content.text
+    }
+    const promptRes = await done
+    if (promptRes.stopReason === 'cancelled') throw new Error('หยุดแล้ว')
+    if (promptRes.stopReason === 'refusal') throw new Error(`${w.label} ปฏิเสธคำขอนี้`)
+    return reply.trim()
+  } catch (e) {
+    if (w.child.exitCode !== null || w.child.killed || (e as Error).name === 'TimeoutError') stopOneShot()
+    const msg = (e as Error).message
+    if (msg === 'หยุดแล้ว' || msg.includes('ปฏิเสธคำขอนี้')) throw e
+    const tail = w.stderr.length ? ` — ${w.stderr.slice(-2).join(' | ')}` : ''
+    throw new Error(`${w.label} ตอบกลับไม่สำเร็จ: ${msg}${tail}`)
+  } finally {
+    session.dispose()
+    if (w.canCloseSession && w.child.exitCode === null && !w.child.killed) {
+      await w.conn.agent.request(acp.methods.agent.session.close, { sessionId: session.sessionId }, acpTimeout(5000)).catch(() => undefined)
+    }
+    if (oneShot === w) touchOneShot(w)
+  }
+}
 
 const tsxCli = join(D.ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs')
 
@@ -271,15 +498,10 @@ async function start(seriesId: string, agentId: string): Promise<Running> {
   const session = await conn.agent.buildSession(workspace(seriesId)).withMcpServer(mcp).start(timeout(120_000))
   const res = session.newSessionResponse as { configOptions?: ConfigOption[]; models?: unknown }
   const r: Running = { agentId, label, child, conn, session, stderr, primed: false, config: configFrom(res.configOptions, res.models) }
+  // the model and thought level picked in the chat box for this agent (model first: it can change the levels)
+  r.config = await applySavedPicks(conn, session.sessionId, agentId, label, r.config, stderr)
   known.set(agentId, r.config)
   running.set(seriesId, r)
-  // the model and thought level picked in the chat box for this agent (model first: it can change the levels)
-  for (const pick of ['model', 'thought'] as const) {
-    const want = getSettings()[prefKey(pick)][agentId]
-    const sel = r.config[pick]
-    if (want && sel && sel.current !== want && sel.options.some((o) => o.id === want))
-      await setPick(r, pick, want).catch((e: Error) => stderr.push(`ตั้ง ${pick} เป็น ${want} ไม่ได้: ${e.message}`))
-  }
   return r
 }
 
@@ -298,7 +520,7 @@ function primer(seriesId: string) {
     'propose_* to change anything (each call shows the user an approval card; nothing is saved until they approve — never claim it is saved).',
     'You may use your own web search / web fetch tools when you need external facts or references. Do not edit local files or run shell commands. You never start a paid generation yourself: propose_generate_image / propose_generate_video put a card the user confirms in the cost dialog.',
     'To write a scene\'s storyboard or video prompt: get_prompt_guide first, then propose_update_scene with storyboardPrompt / videoPrompt (not only in chat).',
-    'Use the series details and lore as the source of truth; read story_craft.md and shot_direction.md before planning episodes or scenes.',
+    'Use the series details and lore as the source of truth; follow the 5-stage workflow and Draft-first recommendation in pipeline_rules.md, read story_craft.md and shot_direction.md before planning episodes or scenes, and call read_knowledge on camera_and_lighting.md (22 camera moves, look-alike pairs, lighting setups, color palettes, pacing & cut review) or acting_and_staging.md (performance plans, acting repairs & spatial blocking) when designing or fixing scenes and shots.',
   ].join('\n')
 }
 

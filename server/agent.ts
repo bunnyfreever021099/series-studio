@@ -7,8 +7,8 @@ import { EventEmitter } from 'node:events'
 import type { AssistantMessage, Context, Message, Tool, ToolCall } from '@earendil-works/pi-ai'
 import * as D from './db.ts'
 import { streamChat } from './ai.ts'
-import { knowledgeFor } from './knowledge.ts'
-import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, type AssetKind } from '../shared/fields.ts'
+import { knowledgeFor, listKnowledge, readKnowledge } from './knowledge.ts'
+import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, sceneMood, type AssetKind } from '../shared/fields.ts'
 import type { Data, Scene } from '../shared/types.ts'
 import * as H from './history.ts'
 import { mainImage, landmarkImage, locationImageKind, outfitList, outfitImage } from '../shared/mainImage.ts'
@@ -82,6 +82,9 @@ export const TOOLS: Tool[] = [
         duration: { type: 'integer', description: 'whole seconds, 4–15 is typical' },
         characterIds: { type: 'array', items: { type: 'string' } },
         outfits: { type: 'object', additionalProperties: { type: 'string' }, description: 'which outfit each character wears in this scene: { "<character id>": "<outfit id>" } — "" = the main outfit. Outfit ids are in get_overview (characters[].outfits).' },
+        moodTags: { type: 'array', items: { type: 'string' }, description: 'optional mood/tone tags for this scene (overrides series default when moodTags or moodNote is set)' },
+        moodNote: str('optional atmosphere, lighting, color tone, pacing and ambient sound note for this scene'),
+        acting: { type: 'object', additionalProperties: { type: 'string' }, description: 'optional per-character emotion/acting cue in this scene: { "<character id>": "<cue>" }' },
         locationId: str('location id'),
         landmarks: { type: 'array', items: { type: 'string' }, description: 'landmark names of that location' },
         propIds: { type: 'array', items: { type: 'string' } },
@@ -97,6 +100,9 @@ export const TOOLS: Tool[] = [
       characterIds: { type: 'array', items: { type: 'string' } }, locationId: str(''), landmarks: { type: 'array', items: { type: 'string' } },
       propIds: { type: 'array', items: { type: 'string' } },
       outfits: { type: 'object', additionalProperties: { type: 'string' }, description: 'which outfit each character wears in this scene: { "<character id>": "<outfit id>" } — "" = the main outfit. Outfit ids are in get_overview (characters[].outfits).' },
+      moodTags: { type: 'array', items: { type: 'string' }, description: 'mood/tone tags for this scene ([] removes scene tags)' },
+      moodNote: str('atmosphere, lighting, color tone, pacing and ambient sound note for this scene ("" clears)'),
+      acting: { type: 'object', additionalProperties: { type: 'string' }, description: 'per-character emotion/acting cue in this scene: { "<character id>": "<cue>" } — "" removes that character\'s cue' },
       storyboardPrompt: str('English storyboard image prompt — call get_prompt_guide(kind "storyboard") first and follow its rules'),
       videoPrompt: str('video prompt for the video model in Settings — call get_prompt_guide(kind "video") first and follow its rules and reference numbering'),
     }, ['id']),
@@ -147,6 +153,16 @@ export const TOOLS: Tool[] = [
   },
 ]
 
+const BUILTIN_READ_TOOLS: Tool[] = [
+  {
+    name: 'read_knowledge',
+    description: 'Read a detailed reference guide from the app knowledge base (e.g. camera_and_lighting.md for 22 camera moves, lighting setups, color palettes, pacing & sequence review; acting_and_staging.md for performance plans, acting repairs & spatial blocking; character_sheet.md / location_sheet.md / prop_sheet.md for asset sheet rules).',
+    parameters: obj({ name: str('knowledge filename, e.g. camera_and_lighting.md or acting_and_staging.md') }, ['name']),
+  },
+]
+
+export const CHAT_TOOLS: Tool[] = [...TOOLS, ...BUILTIN_READ_TOOLS]
+
 /** What a prompt writer needs for one scene: rules + the exact attachments the app will send. */
 export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard' | 'video') {
   const sc = D.getScene(sceneId)
@@ -159,14 +175,30 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   const vm = getSettings().videoModel
   const st = sheetStyle(vm)
   const storyboardGrid = { panels: layout.panels, columns: layout.cols, rows: layout.rows, style: st.look, captionStrip: st.caption, firstSentence: gridLine(layout, aspect, vm), panelLine: panelFormat(vm) }
+  const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
+  const byId = Object.fromEntries(all.map((a) => [a.id, a]))
+  const mood = sceneMood(sc.data, s.data)
+  const actingByName = Object.fromEntries(
+    sc.characterIds
+      .filter((id) => mood.acting[id])
+      .map((id) => [byId[id]?.name ?? id, mood.acting[id]]),
+  )
+  const moodAndTone = {
+    ...(mood.tags.length ? { tags: mood.tags } : {}),
+    ...(mood.note ? { note: mood.note } : {}),
+    ...(mood.inherited ? { inheritedFromSeries: true } : {}),
+    ...(Object.keys(actingByName).length ? { acting: actingByName } : {}),
+  }
+  const hasMood = Object.keys(moodAndTone).length > 0
   if (kind === 'storyboard') {
     const plan = planImage('scene', sceneId)
     return {
       kind, scene: sc.title, duration: sc.duration, clipAspect: aspect,
       storyboardGrid,
+      ...(hasMood ? { moodAndTone } : {}),
       attachedImages: plan.refs.map((r, i) => `Image ${i + 1}: ${r.name}`),
       missingMainImages: plan.warnings,
-      note: `The app writes the numbered image legend above your prompt by itself: do not write image numbers. Write ONLY the English storyboard prompt: start with storyboardGrid.firstSentence word for word, then exactly ${layout.panels} lines written like storyboardGrid.panelLine, "Panel 1" to "Panel ${layout.panels}" (one key moment each, spread evenly over ${sc.duration} s). ${st.caption ? 'Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : 'Include NO text, letters, numbers or captions anywhere in the image.'}`,
+      note: `The app writes the numbered image legend above your prompt by itself: do not write image numbers. Write ONLY the English storyboard prompt: start with storyboardGrid.firstSentence word for word, then exactly ${layout.panels} lines written like storyboardGrid.panelLine, "Panel 1" to "Panel ${layout.panels}" (one key moment each, spread evenly over ${sc.duration} s). ${hasMood ? "Reflect moodAndTone in each character's facial expression, gaze, posture and shadow/mood framing. " : ''}${st.caption ? 'Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : 'Include NO text, letters, numbers or captions anywhere in the image.'}`,
       currentPrompt: String(sc.data.storyboardPrompt ?? ''),
       rules: knowledgeFor('storyboard.md'),
     }
@@ -174,24 +206,24 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   const model = getSettings().videoModel
   const style = promptStyle(model)
   const gemini = style === 'gemini'
-  const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
-  const byId = Object.fromEntries(all.map((a) => [a.id, a]))
   const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId)
   return {
     kind, scene: sc.title, duration: sc.duration, aspect, videoModel: model,
     ...(sc.data.useStoryboard === false ? {} : { storyboardGrid: { panels: layout.panels, columns: layout.cols, rows: layout.rows, note: 'each shot covers one or more consecutive panels — say which' } }),
+    ...(hasMood ? { moodAndTone } : {}),
     attachedReferences: refs.map((r) => ({
       ...(gemini ? { order: r.n } : { tag: refTag(model, r.n) }), kind: r.kind, name: r.name,
       ...(r.outfit ? { outfit: r.outfit, ...(r.outfitByText ? { outfitInWords: r.outfitByText } : {}) } : {}),
       ...(r.kind === 'location' && r.id && byId[r.id] ? { imageKind: locationImageKind(byId[r.id]) } : {}),
     })),
-    note: gemini
+    note: (gemini
       ? 'Gemini Omni: name each image in words, never @img or numbers. Lines go with the dialogue the user wrote, word for word.'
       : style === 'wan'
         ? 'Wan 3.0: cite each image as "Image N" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word; write "No dialogue." when nobody speaks.'
         : style === 'magi2'
           ? 'MAGI-2: cite each image as "@ImageN" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word.'
-          : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.',
+          : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.') +
+      (hasMood ? ' Translate moodAndTone (tags, note, per-character acting) into concrete expressions, posture, lighting, color temperature and ambient sound.' : ''),
     currentPrompt: String(sc.data.videoPrompt ?? ''),
     rules: gemini
       ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md')
@@ -200,6 +232,7 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
         : style === 'magi2'
           ? knowledgeFor('shot_direction.md', 'video_prompt_magi2.md')
           : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
+    extraGuides: ['camera_and_lighting.md', 'acting_and_staging.md'],
   }
 }
 
@@ -268,6 +301,9 @@ export function overview(seriesId: string) {
         takes: takeSummary(sc),
         // outfit per character in this scene (characters not listed wear their main outfit)
         outfits: (sc.data.outfits as Record<string, string> | undefined) ?? {},
+        moodTags: (sc.data.moodTags as string[] | undefined) ?? [],
+        moodNote: String(sc.data.moodNote ?? ''),
+        acting: (sc.data.acting as Record<string, string> | undefined) ?? {},
       })),
     })),
   }
@@ -388,15 +424,36 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
     const prompts: Record<string, string> = {}
     if (a.storyboardPrompt !== undefined) prompts.storyboardPrompt = String(a.storyboardPrompt).trim()
     if (a.videoPrompt !== undefined) prompts.videoPrompt = String(a.videoPrompt).trim()
+    const moodPatch: Record<string, unknown> = {}
+    if (a.moodTags !== undefined) moodPatch.moodTags = (Array.isArray(a.moodTags) ? a.moodTags : [a.moodTags]).map((x) => String(x).trim()).filter(Boolean)
+    if (a.moodNote !== undefined) moodPatch.moodNote = String(a.moodNote).trim()
+    if (a.acting !== undefined && a.acting !== null && typeof a.acting === 'object' && !Array.isArray(a.acting)) {
+      const act: Record<string, string> = {}
+      for (const [cid, cue] of Object.entries(a.acting as Record<string, unknown>)) {
+        const ch = assetIn(cid, 'characters')
+        if (!ch) { bad.push(cid); continue }
+        act[cid] = String(cue ?? '').trim()
+      }
+      moodPatch.acting = act
+    }
     if (bad.length) return { text: `error: unknown ids ${bad.join(', ')} — only existing items can be used; propose creating them first and wait for approval` }
-    args = isCreate ? { episodeId: ep.id, ...patch, ...prompts, ...(outfits ? { outfits } : {}) } : { id: sc!.id, ...patch, ...prompts, ...(outfits ? { outfits } : {}) }
+    args = isCreate ? { episodeId: ep.id, ...patch, ...prompts, ...moodPatch, ...(outfits ? { outfits } : {}) } : { id: sc!.id, ...patch, ...prompts, ...moodPatch, ...(outfits ? { outfits } : {}) }
     before = sc
       ? {
           ...Object.fromEntries(Object.keys(patch).map((k) => [k, (sc as unknown as Record<string, unknown>)[k] ?? null])),
           ...Object.fromEntries(Object.keys(prompts).map((k) => [k, sc.data[k] ?? ''])),
+          ...(moodPatch.moodTags !== undefined ? { moodTags: (sc.data.moodTags as string[] | undefined) ?? [] } : {}),
+          ...(moodPatch.moodNote !== undefined ? { moodNote: String(sc.data.moodNote ?? '') } : {}),
+          ...(moodPatch.acting !== undefined
+            ? {
+                acting: Object.fromEntries(
+                  Object.keys(moodPatch.acting as Record<string, string>).map((cid) => [cid, ((sc.data.acting as Record<string, string> | undefined) ?? {})[cid] ?? '']),
+                ),
+              }
+            : {}),
         }
       : null
-    const onlyPrompts = !isCreate && !Object.keys(patch).length && Object.keys(prompts).length
+    const onlyPrompts = !isCreate && !Object.keys(patch).length && !outfits && !Object.keys(moodPatch).length && Object.keys(prompts).length
     summary = isCreate
       ? `เพิ่มซีน "${patch.title}" ใน EP${String(ep.number).padStart(2, '0')}`
       : onlyPrompts
@@ -499,6 +556,23 @@ const outfitData = (sc: Scene, outfits: unknown): Data => {
   return { outfits: map }
 }
 
+/** Merge proposed moodTags, moodNote and per-character acting ({ characterId: cue | '' }) into the scene's data. */
+const moodData = (sc: Scene, moodTags: unknown, moodNote: unknown, acting: unknown): Data => {
+  const out: Data = {}
+  if (moodTags !== undefined) out.moodTags = moodTags
+  if (moodNote !== undefined) out.moodNote = moodNote
+  if (acting && typeof acting === 'object' && !Array.isArray(acting)) {
+    const map = { ...((sc.data.acting as Record<string, string> | undefined) ?? {}) }
+    for (const [cid, cue] of Object.entries(acting as Record<string, string>)) {
+      const clean = String(cue ?? '').trim()
+      if (clean) map[cid] = clean
+      else delete map[cid]
+    }
+    out.acting = map
+  }
+  return out
+}
+
 /**
  * Approve or reject a proposal. A generation proposal is approved only through the app's cost dialog: the dialog
  * starts the generation itself and passes its id here, so nothing is ever generated by approving a card alone.
@@ -546,14 +620,24 @@ function decide(id: string, approve: boolean, generationId?: string): Proposal {
       D.updateEpisode(String(a.id), { title: a.title as string | undefined, data: a.synopsis !== undefined ? { synopsis: a.synopsis } : undefined })
       result = String(a.id)
     } else if (p.tool === 'propose_create_scene') {
-      const { episodeId, storyboardPrompt, videoPrompt, outfits, ...rest } = a
+      const { episodeId, storyboardPrompt, videoPrompt, outfits, moodTags, moodNote, acting, ...rest } = a
       const sc = D.createScene(String(episodeId), String(rest.title ?? 'ซีนใหม่'))
-      D.updateScene(sc.id, { ...(rest as Partial<Scene>), data: { ...promptData(storyboardPrompt, videoPrompt), ...outfitData(sc, outfits) } })
+      D.updateScene(sc.id, {
+        ...(rest as Partial<Scene>),
+        data: { ...promptData(storyboardPrompt, videoPrompt), ...outfitData(sc, outfits), ...moodData(sc, moodTags, moodNote, acting) },
+      })
       result = sc.id
     } else if (p.tool === 'propose_update_scene') {
-      const { id: sid, storyboardPrompt, videoPrompt, outfits, ...rest } = a
+      const { id: sid, storyboardPrompt, videoPrompt, outfits, moodTags, moodNote, acting, ...rest } = a
       const cur = D.getScene(String(sid))
-      if (!cur || !D.updateScene(cur.id, { ...(rest as Partial<Scene>), data: { ...promptData(storyboardPrompt, videoPrompt), ...outfitData(cur, outfits) } })) throw new Error('ซีนถูกลบไปแล้ว')
+      if (
+        !cur ||
+        !D.updateScene(cur.id, {
+          ...(rest as Partial<Scene>),
+          data: { ...promptData(storyboardPrompt, videoPrompt), ...outfitData(cur, outfits), ...moodData(cur, moodTags, moodNote, acting) },
+        })
+      )
+        throw new Error('ซีนถูกลบไปแล้ว')
       result = String(sid)
     } else if (p.tool === 'propose_update_location_3d') {
       const { id: lid, scene3d } = a
@@ -672,6 +756,7 @@ function systemPrompt(seriesId: string, page: string) {
     `The user is currently looking at: ${page || 'the series'}.`,
     `Series details: ${JSON.stringify({ title: s.title, ...s.data })}`,
     knowledgeFor('story_craft.md', 'shot_direction.md', 'pipeline_rules.md'),
+    'When designing nuanced camera moves, lighting setups, color palettes, pacing, cut continuity, performance plans, acting repairs or spatial blocking, call read_knowledge on "camera_and_lighting.md" or "acting_and_staging.md" (or character_sheet.md / location_sheet.md / prop_sheet.md for asset sheet rules).',
     `Episode fields: ${fieldDoc(EPISODE_FIELDS)}`,
   ].join('\n\n')
 }
@@ -720,7 +805,7 @@ export async function runChat(seriesId: string, userText: string, page: string, 
     const attached = skillBlock(skills)
     saveMessage(seriesId, user)
     for (let round = 0; round < 8; round++) {
-      const context: Context = { systemPrompt: systemPrompt(seriesId, page) + (attached ? `\n\n${attached}` : ''), messages: await loadMessages(seriesId), tools: TOOLS }
+      const context: Context = { systemPrompt: systemPrompt(seriesId, page) + (attached ? `\n\n${attached}` : ''), messages: await loadMessages(seriesId), tools: CHAT_TOOLS }
       const stream = await streamChat(context, abort.signal)
       for await (const ev of stream) {
         if (ev.type === 'text_delta') emit({ type: 'text', delta: ev.delta })
@@ -755,6 +840,13 @@ export async function runChat(seriesId: string, userText: string, page: string, 
           const a = call.arguments as { episodeId?: string }
           const r = budgetReport(seriesId, a.episodeId ? String(a.episodeId) : undefined)
           text = 'error' in r ? `error: ${r.error}` : JSON.stringify(r)
+        } else if (call.name === 'read_knowledge') {
+          const name = String((call.arguments as { name?: string }).name ?? '')
+          try {
+            text = readKnowledge(name)
+          } catch {
+            text = `error: unknown knowledge file "${name}" — available: ${listKnowledge().map((k) => k.name).join(', ')}`
+          }
         } else {
           const r = propose(seriesId, call)
           text = r.text

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Dialog, Flash, IconButton, Label, Select, Text } from '@primer/react'
-import { ChevronDownIcon, ChevronRightIcon, DeviceCameraIcon, ImageIcon, SparklesFillIcon, TrashIcon, UploadIcon, XIcon } from '@primer/octicons-react'
+import { Button, Dialog, Flash, IconButton, Label, Select, Text, TextInput } from '@primer/react'
+import { ChevronDownIcon, ChevronRightIcon, DeviceCameraIcon, ImageIcon, PlusIcon, SparklesFillIcon, TrashIcon, UploadIcon, XIcon } from '@primer/octicons-react'
 import { Link } from 'react-router-dom'
 import { defaultLandmarkPrompt, landmarkImage, landmarkViews, type LandmarkView } from '../../../shared/mainImage.ts'
 import { viz3dAlbum } from '../../../shared/viz3d.ts'
@@ -14,14 +14,33 @@ import type { Asset } from '../../../shared/types.ts'
  * Pictures of each landmark of a location: upload a photo of the spot or generate one, and pick the main picture.
  * A scene that picks the landmark sends that picture with the storyboard and the video, so the spot looks exact.
  */
-export function LandmarkViews({ asset, onAsset, beforeGenerate }: { asset: Asset; onAsset: (a: Asset) => void; beforeGenerate: () => Promise<void> }) {
+export function LandmarkViews({
+  asset,
+  onAsset,
+  beforeGenerate,
+  onAddLandmark,
+}: {
+  asset: Asset
+  onAsset: (a: Asset) => void
+  beforeGenerate: () => Promise<void>
+  onAddLandmark?: (name: string) => void
+}) {
   const names = (asset.data.landmarks as string[] | undefined)?.filter((n) => n.trim()) ?? []
   const views = landmarkViews(asset)
   const orphans = Object.keys(views).filter((n) => !names.includes(n) && ((views[n].images ?? []).length || (views[n].versions ?? []).length))
   const [open, setOpen] = useState<string | null>(null)
+  const [newName, setNewName] = useState('')
+  const submitAdd = (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = newName.trim()
+    if (!clean || !onAddLandmark) return
+    if (!names.includes(clean)) onAddLandmark(clean)
+    setOpen(clean)
+    setNewName('')
+  }
 
   return (
-    <section className="box">
+    <section className="box" id="landmarks">
       <div className="box-header row-between">
         <span>ภาพ Landmark <span className="muted">(ไม่บังคับ)</span></span>
         <Text size="small" className="muted">{names.filter((n) => landmarkImage(asset, n)).length}/{names.length} จุดมีภาพ</Text>
@@ -34,7 +53,7 @@ export function LandmarkViews({ asset, onAsset, beforeGenerate }: { asset: Asset
           ถ้าซีนที่ใช้จุดนี้มี prompt วิดีโออยู่แล้ว ให้สร้าง prompt ใหม่หลังเพิ่มภาพ เพราะลำดับภาพที่แนบ (@img) จะเลื่อนไป
         </Text>
         {names.length === 0 ? (
-          <Text size="small" className="muted">ยังไม่มี landmark — เพิ่มชื่อจุดในช่อง "Landmark" ด้านบนก่อน</Text>
+          <Text size="small" className="muted">ยังไม่มี landmark — เพิ่มชื่อจุดด้านล่าง หรือจัดการรายการทั้งหมดในแท็บ "1. ข้อมูลสถานที่"</Text>
         ) : (
           <ul className="lm-list">
             {names.map((n) => (
@@ -50,6 +69,20 @@ export function LandmarkViews({ asset, onAsset, beforeGenerate }: { asset: Asset
               />
             ))}
           </ul>
+        )}
+        {onAddLandmark && (
+          <form className="lm-quick-add" onSubmit={submitAdd}>
+            <TextInput
+              size="small"
+              aria-label="เพิ่มชื่อจุด Landmark ใหม่"
+              value={newName}
+              placeholder="เพิ่มชื่อจุด Landmark ใหม่ เช่น โซฟาติดหน้าต่าง"
+              onChange={(e) => setNewName(e.target.value)}
+            />
+            <Button type="submit" size="small" leadingVisual={PlusIcon} disabled={!newName.trim()}>
+              เพิ่มจุด
+            </Button>
+          </form>
         )}
         {orphans.length > 0 && <Orphans asset={asset} orphans={orphans} names={names} onAsset={onAsset} />}
       </div>

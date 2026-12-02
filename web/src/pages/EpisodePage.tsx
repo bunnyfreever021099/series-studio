@@ -1,19 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import {
   Button, Checkbox, Flash, FormControl, Heading, Label, SegmentedControl, Select, Spinner, Text, TextInput, Textarea, UnderlineNav,
 } from '@primer/react'
 import {
   ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
   ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon, ChecklistIcon, AlertIcon,
+  CheckCircleFillIcon, StarFillIcon, StarIcon,
 } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
-import { SaveIndicator } from '../components/inputs.tsx'
+import { ChipsInput, SaveIndicator } from '../components/inputs.tsx'
 import { ProgressBoard } from '../components/ProgressBoard.tsx'
 import { EpisodePlayer } from '../components/EpisodePlayer.tsx'
 import { PromptHistoryButton } from '../components/PromptHistory.tsx'
 import { ContinueFromPrev } from '../components/ContinueFromPrev.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
+import { TakeReview } from '../components/TakeReview.tsx'
 import { api4, fileUrl, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
@@ -36,6 +38,7 @@ import { useAutosave, useLoad } from '../hooks.ts'
 import { useSortable } from '../components/sortable.ts'
 import { mainImage, landmarkImage, outfitList, outfitImage, sceneOutfit, castImage } from '../../../shared/mainImage.ts'
 import { sceneLayout, autoLayout, layoutsFor, layoutAdvice, maxPanels, sheetStyle, type Layout } from '../../../shared/storyboardLayout.ts'
+import { MOOD_OPTIONS, sceneMood } from '../../../shared/fields.ts'
 import type { Asset, Data, Episode, Scene } from '../../../shared/types.ts'
 
 export interface Pools {
@@ -82,42 +85,78 @@ function LayoutPicker({ scene, model, written, onPick }: { scene: Scene; model: 
   )
 }
 
-/** Which outfit each character in the scene wears (only characters that have outfits; the rest wear their main one). */
-function SceneOutfits({ scene, cast, onPick }: { scene: Scene; cast: Asset[]; onPick: (map: Record<string, string>) => void }) {
+/** Unified per-character row in a scene: avatar + name + optional outfit picker + acting/emotion input. */
+function SceneCastDetails({
+  scene, cast, onOutfit, onActing,
+}: {
+  scene: Scene
+  cast: Asset[]
+  onOutfit: (map: Record<string, string>) => void
+  onActing: (map: Record<string, string>) => void
+}) {
   const { sid } = useParams()
-  const withOutfits = cast.filter((c) => outfitList(c).length)
-  if (!withOutfits.length) return null
-  const map = (scene.data.outfits as Record<string, string> | undefined) ?? {}
+  const uid = useId()
+  if (!cast.length) return null
+  const outfits = (scene.data.outfits as Record<string, string> | undefined) ?? {}
+  const acting = (scene.data.acting as Record<string, string> | undefined) ?? {}
   return (
-    <div className="scene-outfits">
-      {withOutfits.map((c) => {
+    <div className="scene-cast-list">
+      <Text as="div" size="small" className="muted">
+        ปรับชุดและอารมณ์ / การแสดงของแต่ละตัวละคร (ไม่บังคับ — ส่งเข้า prompt storyboard, วิดีโอ และตรวจ take)
+      </Text>
+      {cast.map((c) => {
         const o = sceneOutfit(scene, c)
         const img = castImage(scene, c)
+        const hasOutfits = outfitList(c).length > 0
         return (
-          <div key={c.id} className="scene-outfit">
-            <span className="chip-thumb">{img ? <img {...thumbProps(img.path, 160)} alt="" /> : <ImageIcon size={14} />}</span>
-            <label className="small" htmlFor={`outfit-${c.id}`}>ชุดของ {c.name}</label>
-            <Select
-              id={`outfit-${c.id}`}
-              size="small"
-              value={o?.id ?? ''}
-              onChange={(e) => {
-                const next = { ...map }
-                if (e.target.value) next[c.id] = e.target.value
-                else delete next[c.id]
-                onPick(next)
-              }}
-            >
-              <Select.Option value="">ชุดหลัก</Select.Option>
-              {outfitList(c).map((x) => <Select.Option key={x.id} value={x.id}>{x.name}{outfitImage(c, x.id) ? '' : ' (ใช้ภาพหลัก)'}</Select.Option>)}
-            </Select>
-            {o && img?.byText && (
-              <Text size="small" className="muted">
-                ใช้ภาพหลักของ {c.name} และบอกชุดเป็นคำ · <Link to={`/series/${sid}/characters/${c.id}#outfits`}>เพิ่มภาพชุด</Link> ถ้าอยากให้ชุดตรงเป๊ะ
-              </Text>
-            )}
-            {!img && (
-              <Text size="small" className="attention"><AlertIcon size={12} /> {c.name} ยังไม่มีภาพหลัก</Text>
+          <div key={c.id} className="scene-cast-item">
+            <div className="scene-cast-row">
+              <span className="chip-thumb">{img ? <img {...thumbProps(img.path, 160)} alt="" /> : <ImageIcon size={14} />}</span>
+              <label className="scene-cast-name" htmlFor={`${uid}-${c.id}-act`}>{c.name}</label>
+              {hasOutfits && (
+                <Select
+                  size="small"
+                  aria-label={`ชุดของ ${c.name}`}
+                  value={o?.id ?? ''}
+                  onChange={(e) => {
+                    const next = { ...outfits }
+                    if (e.target.value) next[c.id] = e.target.value
+                    else delete next[c.id]
+                    onOutfit(next)
+                  }}
+                >
+                  <Select.Option value="">ชุดหลัก</Select.Option>
+                  {outfitList(c).map((x) => (
+                    <Select.Option key={x.id} value={x.id}>
+                      {x.name}{outfitImage(c, x.id) ? '' : ' (ใช้ภาพหลัก)'}
+                    </Select.Option>
+                  ))}
+                </Select>
+              )}
+              <TextInput
+                id={`${uid}-${c.id}-act`}
+                size="small"
+                className="scene-acting-input"
+                aria-label={`การแสดงของ ${c.name}`}
+                value={acting[c.id] ?? ''}
+                placeholder="อารมณ์ / การแสดงในซีน (ไม่บังคับ) เช่น พูดเสียงสั่น หลบตา"
+                onChange={(e) => {
+                  const next = { ...acting }
+                  if (e.target.value) next[c.id] = e.target.value
+                  else delete next[c.id]
+                  onActing(next)
+                }}
+              />
+            </div>
+            {(!img || (o && img.byText)) && (
+              <div className="scene-cast-note">
+                {!img && <Text size="small" className="attention"><AlertIcon size={12} /> {c.name} ยังไม่มีภาพหลัก</Text>}
+                {o && img?.byText && (
+                  <Text size="small" className="muted">
+                    ใช้ภาพหลักของ {c.name} และบอกชุดเป็นคำ · <Link to={`/series/${sid}/characters/${c.id}#outfits`}>เพิ่มภาพชุด</Link>
+                  </Text>
+                )}
+              </div>
             )}
           </div>
         )
@@ -209,7 +248,7 @@ export default function EpisodePage() {
   const ordered = sortable.order.map((id) => scenes.find((x) => x.id === id)).filter(Boolean) as Scene[]
 
   return (
-    <div className="page">
+    <div className="page scene-page-wrap">
       <div className="page-head ep-head">
         <div className="row-gap">
           <Label size="large" variant="accent">EP{String(ep.number).padStart(2, '0')}</Label>
@@ -220,7 +259,7 @@ export default function EpisodePage() {
         <SaveIndicator state={epSave.state} />
       </div>
 
-      <UnderlineNav aria-label="ส่วนของตอน" className="ep-tabs">
+      <UnderlineNav aria-label="ส่วนของตอน" className="ep-tabs" hideIconsBreakpoint={null}>
         <UnderlineNav.Item href="?" aria-current={tab === 'scenes' ? 'page' : undefined} icon={VideoIcon} counter={scenes.length}
           onSelect={(e) => { e.preventDefault(); setTab('scenes') }}>
           ซีน
@@ -429,6 +468,11 @@ function FlowBar({ scene, videoPrompt, onTake }: { scene: Scene; videoPrompt: st
   )
 }
 
+type SceneTab = 'setup' | 'storyboard' | 'video' | 'review'
+const SCENE_TABS: SceneTab[] = ['setup', 'storyboard', 'video', 'review']
+const tabFromHash = (h: string): SceneTab =>
+  h === '#sc-storyboard' ? 'storyboard' : h === '#sc-video' ? 'video' : h === '#sc-review' ? 'review' : 'setup'
+
 export function SceneCard({
   scene, index, pools, open, dragging, sortHandlers, onKeyMove, onToggle, onChange, onDelete, bare = false,
 }: {
@@ -445,6 +489,17 @@ export function SceneCard({
   onChange: (s: Scene) => void
   onDelete: () => Promise<void>
 }) {
+  const { series } = useSeries()
+  const { hash } = useLocation()
+  const tabUid = useId()
+  const [tab, setTab] = useState<SceneTab>(() => (open ? tabFromHash(hash) : 'setup'))
+  useEffect(() => {
+    if (open && hash) setTab(tabFromHash(hash))
+  }, [open, hash])
+  const tabRefs = useRef<Record<SceneTab, HTMLButtonElement | null>>({ setup: null, storyboard: null, video: null, review: null })
+  const [reviewTakePath, setReviewTakePath] = useState<string | null>(null)
+  const [reviewingPath, setReviewingPath] = useState<string | null>(null)
+  const [reviewErr, setReviewErr] = useState<{ path: string; message: string } | null>(null)
   const [del, setDel] = useState(false)
   const [suggesting, setSuggesting] = useState(false)
   const [generating, setGenerating] = useState(false)
@@ -493,6 +548,24 @@ export function SceneCard({
   // take its rewritten prompt unless this save was the prompt itself
   const latest = useRef({ scene, onChange })
   latest.current = { scene, onChange }
+  const runReview = async (path: string) => {
+    if (reviewingPath) return
+    const sid = scene.id
+    setReviewingPath(path)
+    setReviewErr(null)
+    try {
+      const r = await api4.reviewTake(sid, path)
+      const cur = latest.current.scene
+      if (cur.id === sid) {
+        const prevReviews = (cur.data.takeReviews as Record<string, TakeReviewResult> | undefined) ?? {}
+        latest.current.onChange({ ...cur, data: { ...cur.data, takeReviews: { ...prevReviews, [path]: r } } })
+      }
+    } catch (e) {
+      setReviewErr({ path, message: (e as Error).message })
+    } finally {
+      setReviewingPath(null)
+    }
+  }
   const save = useAutosave<Partial<Scene>>(async (p) => {
     const r = await api.updateScene(scene.id, p)
     const cur = latest.current.scene
@@ -549,6 +622,56 @@ export function SceneCard({
   }, [scene.duration])
 
   const castNames = useMemo(() => names(scene.characterIds, pools.characters), [scene.characterIds, pools.characters])
+  const castAssets = useMemo(
+    () => scene.characterIds.map((id) => pools.characters.find((c) => c.id === id)).filter((c): c is Asset => !!c),
+    [scene.characterIds, pools.characters],
+  )
+  const ownMoodTags = useMemo(
+    () => (Array.isArray(scene.data.moodTags) ? (scene.data.moodTags as unknown[]).map((x) => String(x).trim()).filter(Boolean) : []),
+    [scene.data.moodTags],
+  )
+  const ownMoodNote = String(scene.data.moodNote ?? '')
+  const resolvedMood = useMemo(() => sceneMood(scene.data, series.data), [scene.data, series.data])
+  const missingAssets = useMemo(() => {
+    let n = castAssets.filter((c) => !castImage(scene, c)).length
+    if (location && !mainImage(location)) n += 1
+    n += scene.propIds.filter((id) => {
+      const p = pools.props.find((x) => x.id === id)
+      return p && !mainImage(p)
+    }).length
+    return n
+  }, [castAssets, scene, location, pools.props])
+  const sbVersions = (scene.data.storyboards as VersionRef[] | undefined) ?? []
+  const activeSbPath = sceneThumb(scene)
+  const activeSb = (activeSbPath && sbVersions.find((v) => v.path === activeSbPath)) || sbVersions.at(-1)
+  const takes = (scene.data.takes as TakeRef[] | undefined) ?? []
+  const activeTakePath = scene.data.activeTake as string | undefined
+  const hasActiveTake = takes.some((t) => t.path === activeTakePath)
+  const currentTake = takes.find((t) => t.path === activeTakePath) ?? takes[takes.length - 1]
+  const takeReviews = (scene.data.takeReviews as Record<string, TakeReviewResult> | undefined) ?? {}
+  const activeTakeReview = currentTake ? takeReviews[currentTake.path] : undefined
+  const reviewedTakesCount = takes.filter((t) => !!takeReviews[t.path]).length
+  const selectedReviewTake = takes.find((t) => t.path === reviewTakePath) ?? currentTake
+  const switchTab = (next: SceneTab) => {
+    setTab(next)
+    tabRefs.current[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  const openReviewFor = (path: string) => {
+    setReviewTakePath(path)
+    switchTab('review')
+  }
+  const onTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const idx = SCENE_TABS.indexOf(tab)
+    let next: SceneTab | null = null
+    if (e.key === 'ArrowRight') next = SCENE_TABS[(idx + 1) % SCENE_TABS.length]
+    else if (e.key === 'ArrowLeft') next = SCENE_TABS[(idx - 1 + SCENE_TABS.length) % SCENE_TABS.length]
+    else if (e.key === 'Home') next = SCENE_TABS[0]
+    else if (e.key === 'End') next = SCENE_TABS[SCENE_TABS.length - 1]
+    if (!next) return
+    e.preventDefault()
+    switchTab(next)
+    requestAnimationFrame(() => tabRefs.current[next!]?.focus())
+  }
 
   return (
     <section className={bare ? 'scene-bare' : `box scene${open ? ' open' : ''}${dragging ? ' dragging' : ''}`} data-sort-id={bare ? undefined : scene.id}>
@@ -564,6 +687,12 @@ export function SceneCard({
         </button>
         <div className="scene-meta">
           <span className="muted"><ClockIcon size={12} /> {scene.duration} วิ</span>
+          {resolvedMood.tags.slice(0, 2).map((t) => (
+            <Label key={t} variant={resolvedMood.inherited ? 'secondary' : 'attention'} title={resolvedMood.inherited ? 'Mood พื้นฐานของซีรีส์' : 'Mood ของซีน'}>
+              {t}
+            </Label>
+          ))}
+          {resolvedMood.tags.length > 2 && <Label variant="secondary">+{resolvedMood.tags.length - 2}</Label>}
           {location && <Label>{location.name}</Label>}
           {castNames.slice(0, 3).map((n) => (
             <Label key={n} variant="accent">{n}</Label>
@@ -576,314 +705,524 @@ export function SceneCard({
 
       {open && (
         <div className={bare ? 'scene-body' : 'box-body scene-body'}>
-          {bare && <div className="scene-bare-status"><SaveIndicator state={save.state} /></div>}
-          <div className="scene-grid">
-            <FormControl>
-              <FormControl.Label>ชื่อซีน</FormControl.Label>
-              <TextInput block value={scene.title} onChange={(e) => patch({ title: e.target.value })} />
-            </FormControl>
-            <FormControl>
-              <FormControl.Label>ความยาว (วินาที)</FormControl.Label>
-              <TextInput
-                type="number"
-                min={1}
-                step={1}
-                value={durText}
-                onChange={(e) => setDurText(e.target.value)}
-                onBlur={() => {
-                  const n = Math.max(1, Math.floor(Number(durText) || 1)) // whole seconds, rounded down
-                  setDurText(String(n))
-                  if (n !== scene.duration) patch({ duration: n })
-                }}
-              />
-              <FormControl.Caption>วินาทีเต็ม ปัดลง</FormControl.Caption>
-            </FormControl>
+          <div className="scene-topbar">
+            <div className="scene-topbar-info">
+              {bare && <SaveIndicator state={save.state} />}
+              {resolvedMood.tags.slice(0, 2).map((t) => (
+                <Label key={t} variant={resolvedMood.inherited ? 'secondary' : 'attention'} title={resolvedMood.inherited ? 'Mood พื้นฐานของซีรีส์' : 'Mood ของซีน'}>
+                  {t}
+                </Label>
+              ))}
+              {!resolvedMood.tags.length && (resolvedMood.note ? <Label variant={resolvedMood.inherited ? 'secondary' : 'attention'}>Mood</Label> : <Text size="small" className="muted">ยังไม่ตั้ง Mood</Text>)}
+              <Label variant="accent">ตัวละคร {castAssets.length}</Label>
+              {location && <Label>{location.name}</Label>}
+            </div>
+            <div className="scene-topbar-actions">
+              <Button
+                size="small"
+                variant={videoPrompt ? 'default' : 'primary'}
+                leadingVisual={SparklesFillIcon}
+                title="ให้ AI ช่วยแนะนำ Mood/การแสดง และเขียน prompt storyboard + วิดีโอ"
+                onClick={async () => { await save.flush(); setSuggesting(true) }}
+              >
+                {videoPrompt ? 'ให้ AI เขียนใหม่' : 'ให้ AI ช่วยเขียน'}
+              </Button>
+            </div>
           </div>
 
-          <FormControl>
-            <FormControl.Label>รายละเอียดซีน</FormControl.Label>
-            <Textarea block rows={5} resize="vertical" value={scene.description} placeholder="เกิดอะไรขึ้น ใครทำอะไร อารมณ์ มุมกล้องที่อยากได้" onChange={(e) => patch({ description: e.target.value })} />
-          </FormControl>
-          <FormControl>
-            <FormControl.Label>บทพูด</FormControl.Label>
-            <Textarea block rows={4} resize="vertical" value={scene.dialogue} placeholder={'ชื่อ: บทพูดภาษาไทย (คำอ่าน)\nเช่น ดาว: ไม่เป็นไร (mai pen rai)'} onChange={(e) => patch({ dialogue: e.target.value })} />
-          </FormControl>
-
-          <div className="picker" id="sc-cast">
-            <Text as="div" weight="semibold" size="small" className="field-label">ตัวละครในซีน</Text>
-            {pools.characters.length === 0 ? (
-              <Text size="small" className="muted">ยังไม่มีตัวละคร — เพิ่มที่เมนู "ตัวละคร"</Text>
-            ) : (
-              <div className="check-row">
-                {pools.characters.map((c) => (
-                  <label key={c.id} className="check-chip">
-                    <Checkbox
-                      checked={scene.characterIds.includes(c.id)}
-                      onChange={(e) =>
-                        patch({ characterIds: e.target.checked ? [...scene.characterIds, c.id] : scene.characterIds.filter((x) => x !== c.id) })
-                      }
-                    />
-                    <ChipThumb a={c} />
-                    {c.name}
-                  </label>
-                ))}
-              </div>
-            )}
-            <SceneOutfits scene={scene} cast={scene.characterIds.map((id) => pools.characters.find((c) => c.id === id)).filter((c): c is Asset => !!c)} onPick={(map) => patch({ data: { outfits: map } })} />
+          <div className="scene-tablist" role="tablist" aria-label="ส่วนของซีน" onKeyDown={onTabKeyDown}>
+            <button
+              ref={(el) => { tabRefs.current.setup = el }}
+              type="button"
+              role="tab"
+              id={`${tabUid}-setup`}
+              className="scene-tab"
+              aria-selected={tab === 'setup'}
+              tabIndex={tab === 'setup' ? 0 : -1}
+              onClick={() => switchTab('setup')}
+            >
+              1. บทและองค์ประกอบ
+              {missingAssets > 0 ? (
+                <span className="scene-tab-badge warn">ขาดภาพ {missingAssets}</span>
+              ) : (castAssets.length > 0 || !!location) ? (
+                <span className="scene-tab-badge ok" aria-label="พร้อม"><CheckCircleFillIcon size={12} /></span>
+              ) : null}
+            </button>
+            <button
+              ref={(el) => { tabRefs.current.storyboard = el }}
+              type="button"
+              role="tab"
+              id={`${tabUid}-storyboard`}
+              className="scene-tab"
+              aria-selected={tab === 'storyboard'}
+              tabIndex={tab === 'storyboard' ? 0 : -1}
+              onClick={() => switchTab('storyboard')}
+            >
+              2. Storyboard
+              {!useSb ? (
+                <span className="scene-tab-badge">ปิด</span>
+              ) : sbVersions.length > 0 ? (
+                <span className="scene-tab-badge">{sbVersions.length} ภาพ</span>
+              ) : null}
+            </button>
+            <button
+              ref={(el) => { tabRefs.current.video = el }}
+              type="button"
+              role="tab"
+              id={`${tabUid}-video`}
+              className="scene-tab"
+              aria-selected={tab === 'video'}
+              tabIndex={tab === 'video' ? 0 : -1}
+              onClick={() => switchTab('video')}
+            >
+              3. วิดีโอ &amp; Take
+              {validation?.errors.length ? (
+                <span className="scene-tab-badge warn">ผิด {validation.errors.length}</span>
+              ) : takes.length > 0 ? (
+                <span className={`scene-tab-badge${hasActiveTake ? ' ok' : ''}`}>{takes.length} take{hasActiveTake ? ' ✓' : ''}</span>
+              ) : null}
+            </button>
+            <button
+              ref={(el) => { tabRefs.current.review = el }}
+              type="button"
+              role="tab"
+              id={`${tabUid}-review`}
+              className="scene-tab"
+              aria-selected={tab === 'review'}
+              tabIndex={tab === 'review' ? 0 : -1}
+              onClick={() => switchTab('review')}
+            >
+              4. ตรวจ Take
+              {reviewingPath ? (
+                <span className="scene-tab-badge">กำลังตรวจ…</span>
+              ) : activeTakeReview ? (
+                <span className={`scene-tab-badge ${activeTakeReview.score >= 8 ? 'ok' : activeTakeReview.score >= 5 ? 'warn' : 'danger'}`}>
+                  {activeTakeReview.score}/10
+                </span>
+              ) : reviewedTakesCount > 0 ? (
+                <span className="scene-tab-badge">{reviewedTakesCount}/{takes.length}</span>
+              ) : null}
+            </button>
           </div>
 
-          <fieldset className="picker loc-picker">
-            <legend className="field-label">สถานที่</legend>
-            {pools.locations.length === 0 ? (
-              <Text size="small" className="muted">ยังไม่มีสถานที่ — เพิ่มที่เมนู "สถานที่"</Text>
-            ) : (
-              <div className="check-row">
-                {[null, ...pools.locations].map((l) => (
-                  <label key={l?.id ?? 'none'} className="check-chip">
-                    <input
-                      type="radio"
-                      name={`loc-${scene.id}`}
-                      checked={(scene.locationId ?? null) === (l?.id ?? null)}
-                      onChange={() => patch({ locationId: l?.id ?? null, landmarks: [] })}
-                    />
-                    {l && <ChipThumb a={l} />}
-                    {l ? l.name : <span className="muted">ไม่ระบุ</span>}
-                  </label>
-                ))}
+          {tab === 'setup' && (
+            <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-setup`}>
+              <div className="scene-grid">
+                <FormControl>
+                  <FormControl.Label>ชื่อซีน</FormControl.Label>
+                  <TextInput block value={scene.title} onChange={(e) => patch({ title: e.target.value })} />
+                </FormControl>
+                <FormControl>
+                  <FormControl.Label>ความยาว (วินาที)</FormControl.Label>
+                  <TextInput
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={durText}
+                    onChange={(e) => setDurText(e.target.value)}
+                    onBlur={() => {
+                      const n = Math.max(1, Math.floor(Number(durText) || 1)) // whole seconds, rounded down
+                      setDurText(String(n))
+                      if (n !== scene.duration) patch({ duration: n })
+                    }}
+                  />
+                  <FormControl.Caption>วินาทีเต็ม ปัดลง</FormControl.Caption>
+                </FormControl>
               </div>
-            )}
-            {location && (
-              <div className="landmark-panel">
-                <Text as="div" size="small" weight="semibold">
-                  Landmark ใน{location.name} ที่เห็นในซีนนี้ <span className="muted">(ไม่บังคับ)</span>
-                  {landmarks.length > 0 && <span className="muted"> · เลือก {scene.landmarks.filter((m) => landmarks.includes(m)).length}/{landmarks.length}</span>}
-                </Text>
-                {landmarks.length === 0 ? (
-                  <Text size="small" className="muted">สถานที่นี้ไม่มี landmark — ไม่เป็นไร จะใช้ภาพสถานที่ทั้งภาพ และวางตัวละครตามสิ่งที่เห็นในภาพ (อยากระบุจุดให้ชัด เพิ่ม landmark ได้ในหน้าสถานที่)</Text>
+
+              <FormControl>
+                <FormControl.Label>รายละเอียดซีน</FormControl.Label>
+                <Textarea block rows={4} resize="vertical" value={scene.description} placeholder="เกิดอะไรขึ้น ใครทำอะไร อารมณ์ มุมกล้องที่อยากได้" onChange={(e) => patch({ description: e.target.value })} />
+              </FormControl>
+              <FormControl>
+                <FormControl.Label>บทพูด</FormControl.Label>
+                <Textarea block rows={3} resize="vertical" value={scene.dialogue} placeholder={'ชื่อ: บทพูดภาษาไทย (คำอ่าน)\nเช่น ดาว: ไม่เป็นไร (mai pen rai)'} onChange={(e) => patch({ dialogue: e.target.value })} />
+              </FormControl>
+
+              <div className="scene-mood">
+                <div className="row-between wrap">
+                  <Text as="div" weight="semibold" size="small" className="field-label">
+                    Mood &amp; Tone ของซีน <span className="muted">(ไม่บังคับ)</span>
+                  </Text>
+                  {resolvedMood.inherited && (
+                    <Text size="small" className="muted">
+                      ใช้ค่าพื้นฐานของซีรีส์: {[resolvedMood.tags.join(', '), resolvedMood.note].filter(Boolean).join(' · ')}
+                    </Text>
+                  )}
+                </div>
+                <ChipsInput
+                  collapsibleOptions
+                  value={ownMoodTags}
+                  options={MOOD_OPTIONS}
+                  label="Mood & Tone ของซีน"
+                  onChange={(moodTags) => patch({ data: { moodTags } })}
+                />
+                <FormControl>
+                  <FormControl.Label>บรรยากาศ แสง สี จังหวะ และเสียงในซีน</FormControl.Label>
+                  <Textarea
+                    block
+                    rows={2}
+                    resize="vertical"
+                    value={ownMoodNote}
+                    placeholder="เช่น แสงโทนอุ่นตัดเงาเข้ม ฝนตกปรอยๆ เสียงนาฬิกาเดินช้าๆ จังหวะอึดอัดก่อนความจริงเปิดเผย (เว้นว่างทั้งสองช่องเพื่อใช้ค่าพื้นฐานของซีรีส์)"
+                    onChange={(e) => patch({ data: { moodNote: e.target.value } })}
+                  />
+                </FormControl>
+              </div>
+
+              <div className="picker" id="sc-cast">
+                <Text as="div" weight="semibold" size="small" className="field-label">ตัวละครในซีน</Text>
+                {pools.characters.length === 0 ? (
+                  <Text size="small" className="muted">ยังไม่มีตัวละคร — เพิ่มที่เมนู "ตัวละคร"</Text>
                 ) : (
                   <div className="check-row">
-                    {landmarks.map((m) => (
-                      <label key={m} className="check-chip small-chip">
+                    {pools.characters.map((c) => (
+                      <label key={c.id} className="check-chip">
                         <Checkbox
-                          checked={scene.landmarks.includes(m)}
-                          onChange={(e) => patch({ landmarks: e.target.checked ? [...scene.landmarks, m] : scene.landmarks.filter((x) => x !== m) })}
+                          checked={scene.characterIds.includes(c.id)}
+                          onChange={(e) =>
+                            patch({ characterIds: e.target.checked ? [...scene.characterIds, c.id] : scene.characterIds.filter((x) => x !== c.id) })
+                          }
                         />
-                        {(() => {
-                          const img = landmarkImage(location, m)
-                          return img ? <img className="lm-chip-thumb" {...thumbProps(img.path, 160)} alt="" title="มีภาพของจุดนี้ — แนบไปกับ storyboard และวิดีโอ" /> : null
-                        })()}
-                        {m}
+                        <ChipThumb a={c} />
+                        {c.name}
                       </label>
                     ))}
                   </div>
                 )}
-                {landmarks.some((m) => landmarkImage(location, m)) && (
-                  <Text as="p" size="small" className="muted">จุดที่มีภาพ (รูปเล็กหน้าชื่อ) และถูกเลือก จะแนบภาพของจุดนั้นไปกับ storyboard และวิดีโอด้วย</Text>
+                <SceneCastDetails
+                  scene={scene}
+                  cast={castAssets}
+                  onOutfit={(map) => patch({ data: { outfits: map } })}
+                  onActing={(map) => patch({ data: { acting: map } })}
+                />
+              </div>
+
+              <fieldset className="picker loc-picker">
+                <legend className="field-label">สถานที่</legend>
+                {pools.locations.length === 0 ? (
+                  <Text size="small" className="muted">ยังไม่มีสถานที่ — เพิ่มที่เมนู "สถานที่"</Text>
+                ) : (
+                  <div className="check-row">
+                    {[null, ...pools.locations].map((l) => (
+                      <label key={l?.id ?? 'none'} className="check-chip">
+                        <input
+                          type="radio"
+                          name={`loc-${scene.id}`}
+                          checked={(scene.locationId ?? null) === (l?.id ?? null)}
+                          onChange={() => patch({ locationId: l?.id ?? null, landmarks: [] })}
+                        />
+                        {l && <ChipThumb a={l} />}
+                        {l ? l.name : <span className="muted">ไม่ระบุ</span>}
+                      </label>
+                    ))}
+                  </div>
+                )}
+                {location && (
+                  <div className="landmark-panel">
+                    <Text as="div" size="small" weight="semibold">
+                      Landmark ใน{location.name} ที่เห็นในซีนนี้ <span className="muted">(ไม่บังคับ)</span>
+                      {landmarks.length > 0 && <span className="muted"> · เลือก {scene.landmarks.filter((m) => landmarks.includes(m)).length}/{landmarks.length}</span>}
+                    </Text>
+                    {landmarks.length === 0 ? (
+                      <Text size="small" className="muted">สถานที่นี้ไม่มี landmark — ไม่เป็นไร จะใช้ภาพสถานที่ทั้งภาพ และวางตัวละครตามสิ่งที่เห็นในภาพ (อยากระบุจุดให้ชัด เพิ่ม landmark ได้ในหน้าสถานที่)</Text>
+                    ) : (
+                      <div className="check-row">
+                        {landmarks.map((m) => (
+                          <label key={m} className="check-chip small-chip">
+                            <Checkbox
+                              checked={scene.landmarks.includes(m)}
+                              onChange={(e) => patch({ landmarks: e.target.checked ? [...scene.landmarks, m] : scene.landmarks.filter((x) => x !== m) })}
+                            />
+                            {(() => {
+                              const img = landmarkImage(location, m)
+                              return img ? <img className="lm-chip-thumb" {...thumbProps(img.path, 160)} alt="" title="มีภาพของจุดนี้ — แนบไปกับ storyboard และวิดีโอ" /> : null
+                            })()}
+                            {m}
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                    {landmarks.some((m) => landmarkImage(location, m)) && (
+                      <Text as="p" size="small" className="muted">จุดที่มีภาพ (รูปเล็กหน้าชื่อ) และถูกเลือก จะแนบภาพของจุดนั้นไปกับ storyboard และวิดีโอด้วย</Text>
+                    )}
+                  </div>
+                )}
+              </fieldset>
+
+              <div className="picker">
+                <Text as="div" weight="semibold" size="small" className="field-label">พร็อพในซีน</Text>
+                {pools.props.length === 0 ? (
+                  <Text size="small" className="muted">ยังไม่มีพร็อพ — เพิ่มที่เมนู "พร็อพ"</Text>
+                ) : (
+                  <div className="check-row">
+                    {pools.props.map((p) => (
+                      <label key={p.id} className="check-chip">
+                        <Checkbox
+                          checked={scene.propIds.includes(p.id)}
+                          onChange={(e) => patch({ propIds: e.target.checked ? [...scene.propIds, p.id] : scene.propIds.filter((x) => x !== p.id) })}
+                        />
+                        <ChipThumb a={p} />
+                        {p.name}
+                      </label>
+                    ))}
+                  </div>
                 )}
               </div>
-            )}
-          </fieldset>
 
-          <div className="picker">
-            <Text as="div" weight="semibold" size="small" className="field-label">พร็อพในซีน</Text>
-            {pools.props.length === 0 ? (
-              <Text size="small" className="muted">ยังไม่มีพร็อพ — เพิ่มที่เมนู "พร็อพ"</Text>
-            ) : (
-              <div className="check-row">
-                {pools.props.map((p) => (
-                  <label key={p.id} className="check-chip">
-                    <Checkbox
-                      checked={scene.propIds.includes(p.id)}
-                      onChange={(e) => patch({ propIds: e.target.checked ? [...scene.propIds, p.id] : scene.propIds.filter((x) => x !== p.id) })}
-                    />
-                    <ChipThumb a={p} />
-                    {p.name}
-                  </label>
-                ))}
+              <details className="scene-notes-fold" open={Boolean(scene.notes.trim())}>
+                <summary>หมายเหตุเพิ่มเติม</summary>
+                <Textarea
+                  block
+                  rows={2}
+                  resize="vertical"
+                  aria-label="หมายเหตุเพิ่มเติม"
+                  value={scene.notes}
+                  placeholder="โน้ตช่วยจำสำหรับซีนนี้ (ไม่ส่งเข้า prompt โดยตรง)"
+                  onChange={(e) => patch({ notes: e.target.value })}
+                />
+              </details>
+
+              <div className="action-bar">
+                <span className="spacer" />
+                <Button variant="danger" size="small" leadingVisual={TrashIcon} onClick={() => setDel(true)}>
+                  ลบซีน
+                </Button>
               </div>
-            )}
-          </div>
-
-          <FormControl>
-            <FormControl.Label>หมายเหตุ</FormControl.Label>
-            <Textarea block rows={2} resize="vertical" value={scene.notes} onChange={(e) => patch({ notes: e.target.value })} />
-          </FormControl>
-
-          <section className="box stage" id="sc-storyboard">
-            <div className="box-header row-between">
-              <span><ImageIcon /> Storyboard</span>
-              {useSb && (
-                <span className="row-gap">
-                  <Button size="small" leadingVisual={UploadIcon} disabled={sbBusy} onClick={() => sbFileInput.current?.click()}>
-                    {sbBusy ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
-                  </Button>
-                  <Button size="small" leadingVisual={SparklesFillIcon} disabled={sbBusy} onClick={async () => { await save.flush(); setGenerating(true) }}>
-                    สร้าง storyboard
-                  </Button>
-                  <input ref={sbFileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { uploadSb([...(e.target.files ?? [])]); e.target.value = '' }} />
-                </span>
-              )}
             </div>
-            <div
-              className={`box-body${useSb ? ` dropzone${sbDrag ? ' over' : ''}` : ''}`}
-              onDragOver={useSb ? (e) => { e.preventDefault(); setSbDrag(true) } : undefined}
-              onDragLeave={useSb ? () => setSbDrag(false) : undefined}
-              onDrop={useSb ? (e) => { e.preventDefault(); setSbDrag(false); uploadSb([...e.dataTransfer.files]) } : undefined}
-              onPaste={useSb ? (e) => {
-                const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
-                if (!imgs.length) return
-                e.preventDefault()
-                uploadSb(imgs)
-              } : undefined}
-            >
-              {sbErr && <Flash variant="danger">{sbErr}</Flash>}
-              <label className="check-chip fit">
-                <Checkbox checked={useSb} onChange={(e) => patch({ data: { useStoryboard: e.target.checked } })} />
-                ใช้ภาพ storyboard (ปิดได้สำหรับคลิปช็อตเดียว — @img จะเลื่อนลำดับ ต้องแก้เลข @img ใน prompt วิดีโอ)
-              </label>
+          )}
+
+          {tab === 'storyboard' && (
+            <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-storyboard`} id="sc-storyboard">
+              <div className="scene-stage-bar">
+                <label className="check-chip fit">
+                  <Checkbox checked={useSb} onChange={(e) => patch({ data: { useStoryboard: e.target.checked } })} />
+                  ใช้ภาพ storyboard (ปิดได้สำหรับคลิปช็อตเดียว — @img จะเลื่อนลำดับ ต้องแก้เลข @img ใน prompt วิดีโอ)
+                </label>
+                {useSb && (
+                  <span className="row-gap wrap">
+                    <Button size="small" leadingVisual={UploadIcon} disabled={sbBusy} onClick={() => sbFileInput.current?.click()}>
+                      {sbBusy ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
+                    </Button>
+                    <Button size="small" variant="primary" leadingVisual={SparklesFillIcon} disabled={sbBusy} onClick={async () => { await save.flush(); setGenerating(true) }}>
+                      สร้าง storyboard
+                    </Button>
+                    <input ref={sbFileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { uploadSb([...(e.target.files ?? [])]); e.target.value = '' }} />
+                  </span>
+                )}
+              </div>
+
               {useSb ? (
-                <>
-                  <LayoutPicker scene={scene} model={videoModel} written={panelCount} onPick={(id) => patch({ data: { storyboardLayout: id } })} />
-                  <PromptBox
-                    label={`Prompt storyboard${panelCount ? ` (${panelCount} ช่อง)` : ''}`}
-                    value={String(scene.data.storyboardPrompt ?? '')}
-                    rows={6}
-                    placeholder="ภาพลายเส้นหลายช่องตามตารางด้านบน หนึ่งช่องต่อหนึ่งจังหวะสำคัญ (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
-                    onChange={(v) => patch({ data: { storyboardPrompt: v } })}
-                    actions={<PromptHistoryButton sceneId={scene.id} field="storyboardPrompt" label="prompt storyboard" beforeOpen={() => save.flush()} onRestored={restored('storyboardPrompt')} />}
-                  />
-                  <VersionGallery
-                    versions={(scene.data.storyboards as VersionRef[] | undefined) ?? []}
-                    active={sceneThumb(scene)}
-                    emptyText='ยังไม่มีภาพ storyboard — กด "อัปโหลดภาพ", ลากรูปมาวาง, วางภาพจากคลิปบอร์ด หรือสร้างจาก prompt ด้านบน'
-                    onSetActive={async (path) => {
-                      await api3.setActive('scene', scene.id, path)
-                      onChange({ ...scene, data: { ...scene.data, activeStoryboard: path } })
+                <div className="scene-split">
+                  <div className="scene-col">
+                    <LayoutPicker scene={scene} model={videoModel} written={panelCount} onPick={(id) => patch({ data: { storyboardLayout: id } })} />
+                    <PromptBox
+                      label={`Prompt storyboard${panelCount ? ` (${panelCount} ช่อง)` : ''}`}
+                      value={String(scene.data.storyboardPrompt ?? '')}
+                      rows={8}
+                      placeholder="ภาพลายเส้นหลายช่องตามตารางด้านบน หนึ่งช่องต่อหนึ่งจังหวะสำคัญ (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
+                      onChange={(v) => patch({ data: { storyboardPrompt: v } })}
+                      actions={<PromptHistoryButton sceneId={scene.id} field="storyboardPrompt" label="prompt storyboard" beforeOpen={() => save.flush()} onRestored={restored('storyboardPrompt')} />}
+                    />
+                  </div>
+                  <section
+                    className={`scene-col box dropzone${sbDrag ? ' over' : ''}`}
+                    onDragOver={(e) => { e.preventDefault(); setSbDrag(true) }}
+                    onDragLeave={() => setSbDrag(false)}
+                    onDrop={(e) => { e.preventDefault(); setSbDrag(false); uploadSb([...e.dataTransfer.files]) }}
+                    onPaste={(e) => {
+                      const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
+                      if (!imgs.length) return
+                      e.preventDefault()
+                      uploadSb(imgs)
                     }}
-                    activeNote="ภาพนี้คือ storyboard ที่ใช้อยู่ — หลังลบจะใช้เวอร์ชันล่าสุดที่เหลือแทน"
-                    onDelete={async (path) => {
-                      const fresh = await api3.deleteVersion('scene', scene.id, path)
-                      onChange({ ...scene, data: fresh.data })
-                    }}
-                  />
-                  {(() => {
-                    const sbs = (scene.data.storyboards as VersionRef[] | undefined) ?? []
-                    const pick = sceneThumb(scene)
-                    const activeSb = (pick && sbs.find((v) => v.path === pick)) || sbs.at(-1)
-                    if (!activeSb) return null
-                    if (activeSb.clean)
-                      return (
-                        <div className="row-gap wrap">
-                          <Text size="small" className="muted">
-                            ตัดแถบข้อความเตรียมไว้ส่งให้โมเดลวิดีโอแล้ว · <a href={fileUrl(activeSb.clean)} target="_blank" rel="noreferrer">ดูภาพที่ตัดแล้ว</a>
-                          </Text>
-                          <Button size="small" variant="invisible" disabled={sbBusy} onClick={() => void runSb(() => api3.clearStoryboardClean(scene.id, activeSb.path))}>
-                            ใช้ภาพต้นฉบับแทน
-                          </Button>
-                        </div>
-                      )
-                    if (activeSb.cleanFailed)
-                      return (
-                        <div className="row-gap wrap">
-                          <Text size="small" className="attention">
-                            <AlertIcon size={12} /> ตัดแถบข้อความใต้ช่องของเวอร์ชันนี้อัตโนมัติไม่สำเร็จ — ตอนสร้างวิดีโอจะส่งภาพต้นฉบับที่มีข้อความ (แนะนำให้สร้างใหม่)
-                          </Text>
-                          <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
-                            ลองตัดแถบข้อความอีกครั้ง
-                          </Button>
-                        </div>
-                      )
-                    return (
-                      <div className="row-gap wrap">
-                        <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
-                          ตัดแถบข้อความใต้ช่อง
-                        </Button>
-                        <Text size="small" className="muted">ถ้าภาพนี้มีแถบข้อความใต้ช่อง กดตัดออกก่อนส่งให้โมเดลวิดีโอได้</Text>
-                      </div>
-                    )
-                  })()}
-                </>
+                  >
+                    <div className="box-body">
+                      {sbErr && <Flash variant="danger">{sbErr}</Flash>}
+                      <VersionGallery
+                        versions={sbVersions}
+                        active={activeSbPath}
+                        emptyText='ยังไม่มีภาพ storyboard — กด "อัปโหลดภาพ", ลากรูปมาวาง, วางภาพจากคลิปบอร์ด หรือสร้างจาก prompt ด้านซ้าย'
+                        onSetActive={async (path) => {
+                          await api3.setActive('scene', scene.id, path)
+                          onChange({ ...scene, data: { ...scene.data, activeStoryboard: path } })
+                        }}
+                        activeNote="ภาพนี้คือ storyboard ที่ใช้อยู่ — หลังลบจะใช้เวอร์ชันล่าสุดที่เหลือแทน"
+                        onDelete={async (path) => {
+                          const fresh = await api3.deleteVersion('scene', scene.id, path)
+                          onChange({ ...scene, data: fresh.data })
+                        }}
+                      />
+                      {activeSb && (
+                        activeSb.clean ? (
+                          <div className="row-gap wrap">
+                            <Text size="small" className="muted">
+                              ตัดแถบข้อความเตรียมไว้ส่งให้โมเดลวิดีโอแล้ว · <a href={fileUrl(activeSb.clean)} target="_blank" rel="noreferrer">ดูภาพที่ตัดแล้ว</a>
+                            </Text>
+                            <Button size="small" variant="invisible" disabled={sbBusy} onClick={() => void runSb(() => api3.clearStoryboardClean(scene.id, activeSb.path))}>
+                              ใช้ภาพต้นฉบับแทน
+                            </Button>
+                          </div>
+                        ) : activeSb.cleanFailed ? (
+                          <div className="row-gap wrap">
+                            <Text size="small" className="attention">
+                              <AlertIcon size={12} /> ตัดแถบข้อความใต้ช่องของเวอร์ชันนี้อัตโนมัติไม่สำเร็จ — ตอนสร้างวิดีโอจะส่งภาพต้นฉบับที่มีข้อความ (แนะนำให้สร้างใหม่)
+                            </Text>
+                            <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
+                              ลองตัดแถบข้อความอีกครั้ง
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="row-gap wrap">
+                            <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
+                              ตัดแถบข้อความใต้ช่อง
+                            </Button>
+                            <Text size="small" className="muted">ถ้าภาพนี้มีแถบข้อความใต้ช่อง กดตัดออกก่อนส่งให้โมเดลวิดีโอได้</Text>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  </section>
+                </div>
               ) : (
                 <Text size="small" className="muted">ซีนนี้ไม่ใช้ storyboard — วิดีโอจะใช้แค่ภาพหลักของตัวละคร สถานที่ และพร็อพ</Text>
               )}
             </div>
-          </section>
+          )}
 
-          <section className="box stage" id="sc-video">
-            <div className="box-header row-between">
-              <span><VideoIcon /> วิดีโอ</span>
-              <Button
-                size="small"
-                variant="primary"
-                leadingVisual={SparklesFillIcon}
-                disabled={!!running}
-                onClick={async () => { await save.flush(); setVideoOpen(true) }}
-              >
-                สร้างวิดีโอ
-              </Button>
-            </div>
-            <div className="box-body">
-              <ContinueFromPrev scene={scene} onChange={onChange} />
-              <RefList refs={refs} model={videoModel} />
-              <PromptBox
-                label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'})`}
-                value={videoPrompt}
-                rows={14}
-                placeholder={wan ? 'ภาษาอังกฤษ ตามสูตร Wan: ภาพรวม → ภาพไหนใช้ทำอะไร (Image 1, Image 2 …) → Shot 1 [0-3s] … → บทพูด หรือ No dialogue. → เสียง → สไตล์ → สิ่งที่ไม่ต้องการ (No subtitles …) (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : magi2 ? '【Generation Goal】 … ใช้ @Image1, @Image2 … (โครงสร้างหัวข้อแบบ Seedance สำหรับ MAGI-2)' : gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)' : '【Generation Goal】 … (พิมพ์เอง หรือให้ AI ช่วยเขียนจากกล่องท้ายซีน)'}
-                onChange={(v) => patch({ data: { videoPrompt: v } })}
-                actions={<PromptHistoryButton sceneId={scene.id} field="videoPrompt" label="prompt วิดีโอ" beforeOpen={() => save.flush()} onRestored={restored('videoPrompt')} />}
-              />
-              {validation && <ValidationView v={validation} />}
+          {tab === 'video' && (
+            <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-video`} id="sc-video">
+              <div className="scene-stage-bar">
+                <ContinueFromPrev scene={scene} onChange={onChange} />
+                <Button
+                  size="small"
+                  variant="primary"
+                  leadingVisual={SparklesFillIcon}
+                  disabled={!!running}
+                  onClick={async () => { await save.flush(); setVideoOpen(true) }}
+                >
+                  สร้างวิดีโอ
+                </Button>
+              </div>
               {running && (
                 <Text size="small">
                   <Spinner size="small" /> กำลังสร้างวิดีโอ… {running.remote ? `(${running.remote})` : ''} · เริ่ม {new Date(running.since).toLocaleTimeString('th-TH')} — ปิดหน้านี้ได้ งานยังเดินต่อ
                 </Text>
               )}
               {lastError && !running && <Flash variant="danger">ครั้งล่าสุดไม่สำเร็จ: {lastError}</Flash>}
-              <FlowBar scene={scene} videoPrompt={videoPrompt} onTake={async () => {
-                const fresh = (await api.listScenes(scene.episodeId)).find((x) => x.id === scene.id)
-                if (fresh) onChange(fresh)
-              }} />
-              <TakesGallery
-                takes={(scene.data.takes as TakeRef[] | undefined) ?? []}
-                active={scene.data.activeTake as string | undefined}
-                onSetActive={async (path) => {
-                  await api4.setActiveTake(scene.id, path)
-                  onChange({ ...scene, data: { ...scene.data, activeTake: path } })
-                }}
-                sceneId={scene.id}
-                reviews={(scene.data.takeReviews as Record<string, TakeReviewResult> | undefined) ?? {}}
-                onReviewed={(path, r) =>
-                  onChange({ ...scene, data: { ...scene.data, takeReviews: { ...((scene.data.takeReviews as Record<string, TakeReviewResult> | undefined) ?? {}), [path]: r } } })
-                }
-                notes={(scene.data.takeNotes as Record<string, TakeNote> | undefined) ?? {}}
-                onNoted={(path, n) => {
-                  const all = { ...((scene.data.takeNotes as Record<string, TakeNote> | undefined) ?? {}) }
-                  if (n) all[path] = n
-                  else delete all[path]
-                  onChange({ ...scene, data: { ...scene.data, takeNotes: all } })
-                }}
-                storyboard={scene.data.useStoryboard === false ? null : ((scene.data.activeStoryboard as string | undefined) ?? ((scene.data.storyboards as VersionRef[] | undefined) ?? []).at(-1)?.path ?? null)}
-              />
+              <div className="scene-split">
+                <div className="scene-col">
+                  <RefList refs={refs} model={videoModel} />
+                  <PromptBox
+                    label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'})`}
+                    value={videoPrompt}
+                    rows={12}
+                    placeholder={wan ? 'ภาษาอังกฤษ ตามสูตร Wan: ภาพรวม → ภาพไหนใช้ทำอะไร (Image 1, Image 2 …) → Shot 1 [0-3s] … → บทพูด หรือ No dialogue. → เสียง → สไตล์ → สิ่งที่ไม่ต้องการ (No subtitles …) (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)' : magi2 ? '【Generation Goal】 … ใช้ @Image1, @Image2 … (โครงสร้างหัวข้อแบบ Seedance สำหรับ MAGI-2)' : gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)' : '【Generation Goal】 … (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)'}
+                    onChange={(v) => patch({ data: { videoPrompt: v } })}
+                    actions={<PromptHistoryButton sceneId={scene.id} field="videoPrompt" label="prompt วิดีโอ" beforeOpen={() => save.flush()} onRestored={restored('videoPrompt')} />}
+                  />
+                  {validation && <ValidationView v={validation} />}
+                </div>
+                <div className="scene-col">
+                  <TakesGallery
+                    takes={takes}
+                    active={activeTakePath}
+                    onSetActive={async (path) => {
+                      await api4.setActiveTake(scene.id, path)
+                      setReviewTakePath(null)
+                      onChange({ ...scene, data: { ...scene.data, activeTake: path } })
+                    }}
+                    sceneId={scene.id}
+                    reviews={takeReviews}
+                    reviewingPath={reviewingPath}
+                    reviewError={reviewErr}
+                    onRunReview={(path) => void runReview(path)}
+                    onOpenReview={openReviewFor}
+                    notes={(scene.data.takeNotes as Record<string, TakeNote> | undefined) ?? {}}
+                    onNoted={(path, n) => {
+                      const all = { ...((scene.data.takeNotes as Record<string, TakeNote> | undefined) ?? {}) }
+                      if (n) all[path] = n
+                      else delete all[path]
+                      onChange({ ...scene, data: { ...scene.data, takeNotes: all } })
+                    }}
+                    storyboard={scene.data.useStoryboard === false ? null : (activeSbPath ?? null)}
+                  />
+                  <FlowBar scene={scene} videoPrompt={videoPrompt} onTake={async () => {
+                    const fresh = (await api.listScenes(scene.episodeId)).find((x) => x.id === scene.id)
+                    if (fresh) onChange(fresh)
+                  }} />
+                </div>
+              </div>
             </div>
-          </section>
+          )}
 
-          <div className="ai-assist">
-            <div className="ai-assist-text">
-              <Text as="div" weight="semibold"><SparklesFillIcon /> ให้ AI ช่วย <span className="muted">(ไม่บังคับ)</span></Text>
-              <Text as="p" size="small" className="muted">เขียน prompt storyboard และ prompt วิดีโอจากรายละเอียด บทพูด ตัวละคร สถานที่ และพร็อพที่เลือกไว้ — ดูผลตรวจก่อนแล้วค่อยกดใช้</Text>
+          {tab === 'review' && (
+            <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-review`} id="sc-review">
+              {!selectedReviewTake ? (
+                <div className="blank">
+                  <Text className="muted">ยังไม่มี take วิดีโอสำหรับซีนนี้</Text>
+                  <Button size="small" onClick={() => switchTab('video')}>ไปที่ วิดีโอ &amp; Take</Button>
+                </div>
+              ) : (
+                <>
+                  <div className="scene-stage-bar">
+                    <div className="review-take-strip" role="group" aria-label="เลือก take ที่ต้องการตรวจ">
+                      {[...takes].reverse().map((t) => {
+                        const isSelected = t.path === selectedReviewTake.path
+                        const isActive = t.path === currentTake?.path
+                        const r = takeReviews[t.path]
+                        return (
+                          <button
+                            key={t.path}
+                            type="button"
+                            className={`review-take-pill${isSelected ? ' on' : ''}`}
+                            aria-pressed={isSelected}
+                            onClick={() => setReviewTakePath(t.path)}
+                            title={isActive ? 'take ที่ใช้' : undefined}
+                          >
+                            {isActive ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
+                            <span>{t.name}</span>
+                            {r && (
+                              <span className={`review-pill-score s${r.score >= 8 ? 'hi' : r.score >= 5 ? 'mid' : 'lo'}`}>
+                                {r.score}/10
+                              </span>
+                            )}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <div className="row-gap wrap">
+                      {selectedReviewTake.path !== currentTake?.path && (
+                        <Button
+                          size="small"
+                          onClick={async () => {
+                            await api4.setActiveTake(scene.id, selectedReviewTake.path)
+                            onChange({ ...scene, data: { ...scene.data, activeTake: selectedReviewTake.path } })
+                          }}
+                        >
+                          ตั้งเป็น take ที่ใช้
+                        </Button>
+                      )}
+                      <Button size="small" onClick={() => switchTab('video')}>กลับไป วิดีโอ &amp; Prompt</Button>
+                    </div>
+                  </div>
+                  <TakeReview
+                    key={`tab-r-${selectedReviewTake.path}`}
+                    sceneId={scene.id}
+                    takePath={selectedReviewTake.path}
+                    takeName={selectedReviewTake.name}
+                    storyboard={useSb ? (activeSbPath ?? null) : null}
+                    review={takeReviews[selectedReviewTake.path]}
+                    busy={reviewingPath === selectedReviewTake.path}
+                    disabled={!!reviewingPath && reviewingPath !== selectedReviewTake.path}
+                    error={reviewErr?.path === selectedReviewTake.path ? reviewErr.message : null}
+                    onRun={() => void runReview(selectedReviewTake.path)}
+                    onGoPrompt={() => switchTab('video')}
+                  />
+                </>
+              )}
             </div>
-            <Button size="small" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setSuggesting(true) }}>
-              {videoPrompt ? 'ให้ AI เขียนใหม่' : 'ให้ AI เขียน prompt'}
-            </Button>
-          </div>
-
-          <div className="action-bar">
-            <span className="spacer" />
-            <Button variant="danger" size="small" leadingVisual={TrashIcon} onClick={() => setDel(true)}>
-              ลบซีน
-            </Button>
-          </div>
+          )}
         </div>
       )}
 
@@ -904,6 +1243,8 @@ export function SceneCard({
       {suggesting && (
         <SuggestSceneDialog
           sceneId={scene.id}
+          current={scene.data}
+          cast={castAssets}
           onClose={() => setSuggesting(false)}
           onApply={async (d) => {
             await save.flush() // make sure the latest scene text is on the server first

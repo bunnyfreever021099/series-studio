@@ -295,15 +295,6 @@ export default function SeriesLayout() {
                 onClick={() => setChatFull(!chatFull)}
               />
             )}
-            <IconButton
-              size="small"
-              variant="invisible"
-              icon={phone ? XIcon : SidebarExpandIcon}
-              aria-label="ซ่อนแชต"
-              unsafeDisableTooltip
-              title="ซ่อนแชต"
-              onClick={closeChat}
-            />
           </div>
           {chatOpen && <ChatPanel seriesId={sid} names={{ ...names, ...Object.fromEntries(episodes.map((e) => [e.id, `EP${String(e.number).padStart(2, '0')} ${e.title}`])) }} />}
         </aside>

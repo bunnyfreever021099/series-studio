@@ -19,6 +19,61 @@ export interface FieldGroup {
   fields: FieldDef[]
 }
 
+export const MOOD_OPTIONS = [
+  'อบอุ่น (Warm)',
+  'โรแมนติก (Romantic)',
+  'ตึงเครียด (Tense)',
+  'ดราม่า (Dramatic)',
+  'เศร้า/หม่น (Melancholic)',
+  'คอมเมดี้ (Comedic)',
+  'ลึกลับ (Mysterious)',
+  'ระทึกขวัญ (Suspenseful)',
+  'ความหวัง (Hopeful)',
+  'กดดัน (Oppressive)',
+]
+
+export interface ResolvedMood {
+  tags: string[]
+  note: string
+  acting: Record<string, string>
+  inherited: boolean
+}
+
+const cleanTags = (v: unknown): string[] =>
+  Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : []
+
+const cleanNote = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+/** Resolve a scene's effective mood/tone and acting cues, falling back to series defaults when both scene mood fields are empty. */
+export function sceneMood(
+  sceneData?: Record<string, unknown>,
+  seriesData?: Record<string, unknown>,
+): ResolvedMood {
+  const ownTags = cleanTags(sceneData?.moodTags)
+  const ownNote = cleanNote(sceneData?.moodNote)
+  const hasOwn = ownTags.length > 0 || ownNote.length > 0
+
+  const seriesTags = cleanTags(seriesData?.moodTags)
+  const seriesNote = cleanNote(seriesData?.moodNote)
+  const inherited = !hasOwn && (seriesTags.length > 0 || seriesNote.length > 0)
+
+  const acting: Record<string, string> = {}
+  const rawActing = sceneData?.acting
+  if (rawActing && typeof rawActing === 'object' && !Array.isArray(rawActing)) {
+    for (const [k, v] of Object.entries(rawActing as Record<string, unknown>)) {
+      const s = typeof v === 'string' ? v.trim() : String(v ?? '').trim()
+      if (s) acting[k] = s
+    }
+  }
+
+  return {
+    tags: hasOwn ? ownTags : seriesTags,
+    note: hasOwn ? ownNote : seriesNote,
+    acting,
+    inherited,
+  }
+}
+
 export const SERIES_FIELDS: FieldGroup[] = [
   {
     title: 'เรื่องโดยรวม',
@@ -55,6 +110,21 @@ export const SERIES_FIELDS: FieldGroup[] = [
         hint: 'ภาษาอังกฤษ เช่น "Photorealistic live-action drama, 35mm lens feel, soft natural light, gentle film grain."',
       },
       { key: 'aspect', label: 'สัดส่วนภาพ', type: 'select', options: ['16:9', '9:16', '1:1', '21:9'] },
+      {
+        key: 'moodTags',
+        label: 'อารมณ์ / โทนเรื่องพื้นฐาน (Mood & Tone)',
+        type: 'chips',
+        options: MOOD_OPTIONS,
+        hint: 'เลือกได้หลายแท็ก หรือพิมพ์เพิ่มเองแล้วกด Enter — ซีนที่ไม่ได้ตั้งค่า Mood เองจะใช้ค่านี้โดยอัตโนมัติ',
+      },
+      {
+        key: 'moodNote',
+        label: 'บรรยากาศ แสง สี และเสียงพื้นฐานของซีรีส์',
+        type: 'textarea',
+        rows: 3,
+        placeholder: 'เช่น แสงอบอุ่นยามบ่าย คอนทราสต์นุ่มนวล เสียงเมืองเบาๆ จังหวะเล่าเรื่องละมุน ไม่เร่งรีบ',
+        hint: 'กำหนดบรรยากาศ แสง โทนสี จังหวะอารมณ์ และซาวด์เริ่มต้น สำหรับซีนที่ไม่ได้ระบุเอง',
+      },
     ],
   },
   { title: 'อื่นๆ', fields: [{ key: 'notes', label: 'หมายเหตุ', type: 'textarea', rows: 4 }] },
@@ -86,8 +156,8 @@ export const CHARACTER_FIELDS: FieldGroup[] = [
     title: 'รูปร่างและการแต่งกาย',
     fields: [
       { key: 'body', label: 'รูปร่าง / ส่วนสูง', type: 'text' },
-      { key: 'outfit', label: 'ชุดหลัก', type: 'textarea', rows: 3 },
       { key: 'accessories', label: 'เครื่องประดับ', type: 'text' },
+      { key: 'outfit', label: 'ชุดหลัก', type: 'textarea', rows: 3 },
       { key: 'uniqueMarks', label: 'เอกลักษณ์ (ไฝ แผลเป็น รอยสัก ท่าทางประจำตัว)', type: 'textarea', rows: 2 },
     ],
   },

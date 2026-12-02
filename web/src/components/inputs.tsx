@@ -6,7 +6,15 @@ import type { Data } from '../../../shared/types.ts'
 import type { SaveState } from '../hooks.ts'
 
 /** Tag-style multi value: pick suggestions or type your own + Enter. */
-export function ChipsInput({ value, onChange, options = [], label = 'รายการ' }: { value: string[]; onChange: (v: string[]) => void; options?: string[]; label?: string }) {
+export function ChipsInput({
+  value, onChange, options = [], label = 'รายการ', collapsibleOptions = false,
+}: {
+  value: string[]
+  onChange: (v: string[]) => void
+  options?: string[]
+  label?: string
+  collapsibleOptions?: boolean
+}) {
   const [text, setText] = useState('')
   const add = (v: string) => {
     const t = v.trim()
@@ -14,6 +22,15 @@ export function ChipsInput({ value, onChange, options = [], label = 'ราย�
     setText('')
   }
   const rest = options.filter((o) => !value.includes(o))
+  const chipsRow = (
+    <div className="chips-row">
+      {rest.map((o) => (
+        <button key={o} type="button" className="chip-suggest" aria-label={`เพิ่ม ${o}`} onClick={() => add(o)}>
+          + {o}
+        </button>
+      ))}
+    </div>
+  )
   return (
     <div className="chips">
       <div className="chips-row">
@@ -35,13 +52,14 @@ export function ChipsInput({ value, onChange, options = [], label = 'ราย�
         />
       </div>
       {rest.length > 0 && (
-        <div className="chips-row">
-          {rest.map((o) => (
-            <button key={o} type="button" className="chip-suggest" aria-label={`เพิ่ม ${o}`} onClick={() => add(o)}>
-              + {o}
-            </button>
-          ))}
-        </div>
+        collapsibleOptions ? (
+          <details className="chips-more">
+            <summary>เลือกแท็กแนะนำ ({rest.length})</summary>
+            {chipsRow}
+          </details>
+        ) : (
+          chipsRow
+        )
       )}
     </div>
   )
@@ -90,9 +108,11 @@ export function ListInput({ value, onChange, placeholder, label = 'รายก�
   )
 }
 
-export function Field({ def, value, onChange }: { def: FieldDef; value: unknown; onChange: (v: unknown) => void }) {
+export function Field({ def, value, onChange, collapsibleChips = false }: { def: FieldDef; value: unknown; onChange: (v: unknown) => void; collapsibleChips?: boolean }) {
   const groupId = useId()
   const short = def.label.replace(/\s*\(.*\)\s*$/, '')
+  const wide = def.type === 'textarea' || def.type === 'chips' || def.type === 'list'
+  const fieldClass = wide ? 'field field-wide' : 'field'
   let input: React.ReactNode
   switch (def.type) {
     case 'textarea':
@@ -111,7 +131,7 @@ export function Field({ def, value, onChange }: { def: FieldDef; value: unknown;
       )
       break
     case 'chips':
-      input = <ChipsInput value={(value as string[]) ?? []} onChange={onChange} options={def.options} label={short} />
+      input = <ChipsInput value={(value as string[]) ?? []} onChange={onChange} options={def.options} label={short} collapsibleOptions={collapsibleChips} />
       break
     case 'list':
       input = <ListInput value={(value as string[]) ?? []} onChange={onChange} placeholder={def.placeholder} label={short} />
@@ -125,7 +145,7 @@ export function Field({ def, value, onChange }: { def: FieldDef; value: unknown;
   // chips/list contain their own inputs; FormControl needs exactly one input child, so label them manually
   if (def.type === 'chips' || def.type === 'list') {
     return (
-      <div className="field" role="group" aria-labelledby={`${groupId}-l`} aria-describedby={def.hint ? `${groupId}-h` : undefined}>
+      <div className={fieldClass} role="group" aria-labelledby={`${groupId}-l`} aria-describedby={def.hint ? `${groupId}-h` : undefined}>
         <Text as="div" weight="semibold" size="small" className="field-label" id={`${groupId}-l`}>
           {def.label}
         </Text>
@@ -135,7 +155,7 @@ export function Field({ def, value, onChange }: { def: FieldDef; value: unknown;
     )
   }
   return (
-    <FormControl className="field">
+    <FormControl className={fieldClass}>
       <FormControl.Label>{def.label}</FormControl.Label>
       {input}
       {def.hint && <FormControl.Caption>{def.hint}</FormControl.Caption>}
@@ -144,15 +164,28 @@ export function Field({ def, value, onChange }: { def: FieldDef; value: unknown;
 }
 
 /** Renders grouped fields for a `data` object; calls onChange with a partial patch. */
-export function FieldForm({ groups, data, onChange }: { groups: FieldGroup[]; data: Data; onChange: (patch: Data) => void }) {
+export function FieldForm({
+  groups,
+  data,
+  onChange,
+  compact = false,
+  firstGroupPrefix,
+}: {
+  groups: FieldGroup[]
+  data: Data
+  onChange: (patch: Data) => void
+  compact?: boolean
+  firstGroupPrefix?: React.ReactNode
+}) {
   return (
     <div className="field-form">
-      {groups.map((g) => (
+      {groups.map((g, gi) => (
         <section key={g.title} className="box">
           <div className="box-header">{g.title}</div>
-          <div className="box-body">
+          <div className={compact ? 'box-body field-grid' : 'box-body'}>
+            {gi === 0 && firstGroupPrefix}
             {g.fields.map((f) => (
-              <Field key={f.key} def={f} value={data[f.key]} onChange={(v) => onChange({ [f.key]: v })} />
+              <Field key={f.key} def={f} value={data[f.key]} collapsibleChips={compact} onChange={(v) => onChange({ [f.key]: v })} />
             ))}
           </div>
         </section>

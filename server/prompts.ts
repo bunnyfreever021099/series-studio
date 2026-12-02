@@ -3,7 +3,7 @@
 import * as D from './db.ts'
 import { completeJson } from './ai.ts'
 import { knowledgeFor } from './knowledge.ts'
-import { ASSET_META, SERIES_FIELDS } from '../shared/fields.ts'
+import { ASSET_META, MOOD_OPTIONS, SERIES_FIELDS, sceneMood } from '../shared/fields.ts'
 import { sceneRefs, validateForModel, promptStyle, refTag, type RefItem, type ValidationResult } from '../shared/validate.ts'
 import { getSettings } from './settings.ts'
 import { locationImageKind, sceneOutfit } from '../shared/mainImage.ts'
@@ -16,16 +16,19 @@ const KNOWLEDGE_BY_KIND = {
   props: 'prop_sheet.md',
 } as const
 
-function seriesBrief(s: Series): string {
+function seriesBrief(s: Series, skip?: Set<string>): string {
   const lines = [`Series title: ${s.title}`]
   for (const g of SERIES_FIELDS)
     for (const f of g.fields) {
+      if (skip?.has(f.key)) continue
       const v = s.data[f.key]
       if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) continue
       lines.push(`${f.key} (${f.label}): ${Array.isArray(v) ? v.join(', ') : String(v)}`)
     }
   return lines.join('\n')
 }
+
+const SCENE_MOOD_KEYS = new Set(['moodTags', 'moodNote'])
 
 function assetBrief(a: Asset): string {
   const meta = ASSET_META[a.kind]
@@ -122,6 +125,9 @@ export interface SceneSuggestion {
   refs: RefItem[]
   validation: ValidationResult
   notes?: string
+  moodTags?: string[]
+  moodNote?: string
+  acting?: Record<string, string>
 }
 
 /** What the user (stars + notes) and the take check said about earlier takes of this scene, for the rewrite to fix. */
@@ -151,7 +157,7 @@ export function takeLessons(sc: Scene): string {
   ].join('\n')
 }
 
-export async function suggestScene(sceneId: string, userNote?: string): Promise<SceneSuggestion> {
+export function buildScenePrompt(sceneId: string, userNote?: string, mode: SuggestMode = 'follow') {
   const sc = D.getScene(sceneId)
   if (!sc) throw new Error('ไม่พบซีน')
   const ep = D.getEpisode(sc.episodeId)!
@@ -178,11 +184,32 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
   const { layout } = sceneLayout(sc, model)
   const grid = `${layout.panels} panels, ${layout.cols} columns × ${layout.rows} rows`
 
+  // Check the scene's own mood/acting fields (not series fallback) so AI suggests filling empty scene fields too
+  const ownMoodTags = Array.isArray(sc.data.moodTags) ? sc.data.moodTags.map((x) => String(x).trim()).filter(Boolean) : []
+  const ownMoodNote = typeof sc.data.moodNote === 'string' ? sc.data.moodNote.trim() : ''
+  const ownActing: Record<string, string> = {}
+  if (sc.data.acting && typeof sc.data.acting === 'object' && !Array.isArray(sc.data.acting)) {
+    for (const [k, v] of Object.entries(sc.data.acting as Record<string, unknown>)) {
+      const cue = typeof v === 'string' ? v.trim() : String(v ?? '').trim()
+      if (cue) ownActing[k] = cue
+    }
+  }
+  const castById = Object.fromEntries(sc.characterIds.filter((id) => byId[id]).map((id) => [id, byId[id].name]))
+  const suggestMoodTags = mode === 'fresh' || ownMoodTags.length === 0
+  const suggestMoodNote = mode === 'fresh' || !ownMoodNote
+  const suggestActingIds = sc.characterIds.filter((id) => byId[id] && (mode === 'fresh' || !ownActing[id]))
+
+  const mood = sceneMood(sc.data, s.data)
+  const hasMood = !!(mood.tags.length || mood.note || sc.characterIds.some((id) => mood.acting[id]) || suggestMoodTags || suggestMoodNote || suggestActingIds.length)
+
   const system = [
     `You are a film director and ${modelName} prompt writer for a Thai creator. Reply in JSON.`,
-    `You write two things for ONE scene (= one video clip): a storyboard sheet image prompt and the ${modelName} video prompt.`,
+    `You suggest empty/requested directing fields ("moodTags", "moodNote", per-character "acting" in Thai) and write two English prompts for ONE scene (= one video clip): a storyboard sheet image prompt and the ${modelName} video prompt.`,
     'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue. If there is no dialogue, the characters do not speak.',
     'Story facts come only from the series, episode and scene text. Do not add characters that are not in the scene.',
+    mode === 'follow'
+      ? 'In follow mode, any scene Mood & Tone or character acting cues already filled in by the user are FINAL — keep them faithfully, suggest only the empty directing fields requested below, and match storyboardPrompt + videoPrompt to all of them.'
+      : 'In fresh mode, propose a cohesive new scene Mood & Tone, atmosphere/lighting/sound note, and per-character acting cues that elevate the scene, and align storyboardPrompt + videoPrompt with them.',
     gemini || wan || magi2
       ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile)
       : knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile, 'video_prompt_examples.md'),
@@ -216,21 +243,56 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     return `${tag(r.n)} = prop sheet of ${r.name}`
   })
 
+  const moodTasks = [
+    suggestMoodTags
+      ? `"moodTags": 1–3 mood tags for this scene (array of strings — prefer fitting tags from [${MOOD_OPTIONS.join(', ')}], or add a concise Thai+English tag if needed).`
+      : '',
+    suggestMoodNote
+      ? `"moodNote": 1–2 concise Thai sentences describing this scene's atmosphere, lighting temperature/direction, color palette, pacing, and ambient sound.`
+      : '',
+    suggestActingIds.length
+      ? `"acting": JSON object mapping EACH listed character id to a short observable Thai acting/emotion cue (intention, gaze, posture, listening reaction): ${suggestActingIds.map((id) => `${id} (${castById[id]})`).join(', ')}.`
+      : '',
+  ].filter(Boolean)
+
+  const returnFields = [
+    ...(suggestMoodTags ? ['"moodTags": ["..."]'] : []),
+    ...(suggestMoodNote ? ['"moodNote": "..."'] : []),
+    ...(suggestActingIds.length ? [`"acting": {${suggestActingIds.map((id) => `"${id}": "..."`).join(', ')}}`] : []),
+    `"panels": ${sc.data.useStoryboard === false ? 0 : layout.panels}`,
+    '"storyboardPrompt": "..."',
+    '"videoPrompt": "..."',
+    '"notes": "..."',
+  ]
+
   const user = [
-    '## Series', seriesBrief(s),
+    '## Series', seriesBrief(s, SCENE_MOOD_KEYS),
     `## Episode ${ep.number}: ${ep.title}`, String(ep.data.synopsis ?? ''),
     `## Scene: ${sc.title}`,
     `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (do NOT write these in the video prompt).`,
     `What happens:\n${sc.description || '(not written)'}`,
     `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
     sc.notes ? `Notes: ${sc.notes}` : '',
+    (mode === 'follow' && (mood.tags.length || mood.note))
+      ? [
+          `## Mood, Tone & Emotional Direction (${mood.inherited ? 'from series default — use as baseline, and propose scene-tailored suggestions for empty scene fields below' : 'scene override — use this instead of series default mood'})`,
+          mood.tags.length ? `Mood tags: ${mood.tags.join(', ')}` : '',
+          mood.note ? `Atmosphere / Lighting / Color / Sound note: ${mood.note}` : '',
+          'Translate this mood concretely across the scene: character expressions, gaze, posture, pacing, light temperature, color palette, and ambient audio cues (never leave the cast or place flat/detached).',
+        ].filter(Boolean).join('\n')
+      : '',
     '## Cast in this scene',
     sc.characterIds
       .map((id) => {
         const a = byId[id]
         if (!a) return ''
         const o = sceneOutfit(sc, a)
-        return assetBrief(a) + (o ? `\n  IN THIS SCENE wears the outfit "${o.name}"${o.description ? `: ${o.description}` : ''} (replaces the main outfit and accessories above; describe these clothes)` : '')
+        const act = mode === 'follow' ? mood.acting[a.id] : ''
+        return (
+          assetBrief(a) +
+          (o ? `\n  IN THIS SCENE wears the outfit "${o.name}"${o.description ? `: ${o.description}` : ''} (replaces the main outfit and accessories above; describe these clothes)` : '') +
+          (act ? `\n  ACTING / EMOTION IN THIS SCENE: ${act}` : '')
+        )
       })
       .join('\n\n') || '(none)',
     '## Location',
@@ -255,6 +317,9 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     takeLessons(sc),
     userNote ? `## User's extra request\n${userNote}` : '',
     '## Task',
+    moodTasks.length
+      ? `0. Suggest these empty directing fields in Thai, then use those exact Mood & Tone and acting cues when writing storyboardPrompt and videoPrompt so fields and prompts match:\n   - ${moodTasks.join('\n   - ')}`
+      : '',
     gemini
       ? `1. Decide the shots: either one continuous shot, or up to 4 shots with whole-second timecodes covering 0-${sc.duration}s.`
       : wan
@@ -264,21 +329,82 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
           : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
     sc.data.useStoryboard === false
       ? '2. This scene uses NO storyboard image (single continuous shot is fine). Return "storyboardPrompt": "" and do not mention a storyboard in the video prompt.'
-      : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — one key moment each, spread evenly over the ${sc.duration} seconds.${sheetStyle(model).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.`,
+      : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — one key moment each, spread evenly over the ${sc.duration} seconds.${hasMood ? " Convey the scene Mood & Tone and each character's emotional expression, gaze, posture, and atmospheric shadow/composition in the panels." : ''}${sheetStyle(model).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.`,
     wan
-      ? `3. "videoPrompt": the Wan 3.0 prompt following video_prompt_wan.md exactly (overall description; what each "Image N" is for; "Shot N [a-bs]" lines ending at ${sc.duration}s or "Generate single shot."; dialogue lines or "No dialogue."; sound; style and mood from the series Visual Style; negative list ending with no subtitles).`
+      ? `3. "videoPrompt": the Wan 3.0 prompt following video_prompt_wan.md exactly (overall description; what each "Image N" is for; "Shot N [a-bs]" lines ending at ${sc.duration}s or "Generate single shot."; dialogue lines or "No dialogue."; sound matching the scene mood; style, atmosphere, lighting, color and mood from the series Visual Style and the scene's Mood & Tone, with specific facial expressions and body language for every character's acting cue; negative list ending with no subtitles).`
       : magi2
-        ? `3. "videoPrompt": the MAGI-2 Reference-to-Video prompt following video_prompt_magi2.md exactly (Seedance-style 【heading】 sections in order: 【Generation Goal】, 【Visual Style】, 【Reference Asset Roles】 with one "@ImageN" per line, 【Subjects and Relationships】, 【Event Script】 ending at ${sc.duration}s, 【Emotion】, 【Sound】, 【Maintain Consistency】 ending with "No subtitles. No on-screen text.", 【Final Tone】; no camera brand names).`
+        ? `3. "videoPrompt": the MAGI-2 Reference-to-Video prompt following video_prompt_magi2.md exactly (Seedance-style 【heading】 sections in order: 【Generation Goal】, 【Visual Style】 infused with the scene's Mood & Tone lighting and color, 【Reference Asset Roles】 with one "@ImageN" per line, 【Subjects and Relationships】 reflecting emotional tension/warmth between characters and props/place, 【Event Script】 ending at ${sc.duration}s with specific micro-expressions and acting beats, 【Emotion】 synthesizing the scene's Mood & Tone and each character's acting cue, 【Sound】 matching the mood's ambient atmosphere, 【Maintain Consistency】 ending with "No subtitles. No on-screen text.", 【Final Tone】; no camera brand names).`
         : gemini
-          ? `3. "videoPrompt": the Gemini Omni prompt following video_prompt_gemini_omni.md exactly (plain prose: one reference sentence per attached image, then subject, action, setting, camera, lighting, audio, exclusions; timecode lines [a-bs] ending at ${sc.duration}s if there are several shots). The look must follow the series Visual Style, written in words without brand names.`
-          : `3. "videoPrompt": the Seedance prompt following video_prompt_rules.md exactly (headings each on their own line, one asset per line, one time range per line, Event Script ends at ${sc.duration}s). Visual Style must use the series Visual Style line when given.`,
+          ? `3. "videoPrompt": the Gemini Omni prompt following video_prompt_gemini_omni.md exactly (plain prose: one reference sentence per attached image, then subject with emotional expression/posture matching any acting cue, action, setting, camera, atmospheric lighting and color tone matching Mood & Tone, audio matching the mood, exclusions; timecode lines [a-bs] ending at ${sc.duration}s if there are several shots). The look must follow the series Visual Style, written in words without brand names.`
+          : `3. "videoPrompt": the Seedance prompt following video_prompt_rules.md exactly (headings each on their own line, one asset per line, one time range per line, Event Script ends at ${sc.duration}s). Visual Style must use the series Visual Style line when given. Infuse Event Script with each character's acting/micro-expressions and infuse Emotion, Sound, and Visual Style atmosphere/lighting/color from the scene's Mood & Tone so characters and environment feel emotionally connected.`,
     '4. "notes": one short Thai sentence.',
-    `Return: {"panels": ${sc.data.useStoryboard === false ? 0 : layout.panels}, "storyboardPrompt": "...", "videoPrompt": "...", "notes": "..."}`,
+    `Return: {${returnFields.join(', ')}}`,
   ]
     .filter(Boolean)
     .join('\n\n')
 
-  let out = await completeJson<{ panels: number; storyboardPrompt: string; videoPrompt: string; notes?: string }>(system, user)
+  return { system, user, sc, refs, model, layout, suggestMoodTags, suggestMoodNote, suggestActingIds, castById }
+}
+
+/** Normalize LLM-suggested moodTags, moodNote and acting cues (accepting exact id or character-name keys). */
+export function normalizeSceneMoodSuggestion(
+  raw: { moodTags?: unknown; moodNote?: unknown; acting?: unknown },
+  opts: { suggestMoodTags: boolean; suggestMoodNote: boolean; suggestActingIds: string[]; castById: Record<string, string> },
+): { moodTags?: string[]; moodNote?: string; acting?: Record<string, string> } {
+  const out: { moodTags?: string[]; moodNote?: string; acting?: Record<string, string> } = {}
+  if (opts.suggestMoodTags) {
+    const rawTags = Array.isArray(raw.moodTags)
+      ? raw.moodTags
+      : typeof raw.moodTags === 'string'
+        ? raw.moodTags.split(/[,;\n]+/)
+        : []
+    const seen = new Set<string>()
+    const tags: string[] = []
+    for (const x of rawTags) {
+      const t = String(x ?? '').trim()
+      if (!t || seen.has(t)) continue
+      seen.add(t)
+      tags.push(t)
+      if (tags.length >= 6) break
+    }
+    if (tags.length) out.moodTags = tags
+  }
+  if (opts.suggestMoodNote && typeof raw.moodNote === 'string') {
+    const note = raw.moodNote.trim()
+    if (note) out.moodNote = note
+  }
+  if (opts.suggestActingIds.length && raw.acting && typeof raw.acting === 'object' && !Array.isArray(raw.acting)) {
+    const allowed = new Set(opts.suggestActingIds)
+    const byLowerName = new Map<string, string>()
+    for (const id of opts.suggestActingIds) {
+      const n = opts.castById[id]?.trim().toLowerCase()
+      if (n && !byLowerName.has(n)) byLowerName.set(n, id)
+    }
+    const acting: Record<string, string> = {}
+    for (const [k, v] of Object.entries(raw.acting as Record<string, unknown>)) {
+      const val = typeof v === 'string' ? v.trim() : String(v ?? '').trim()
+      if (!val) continue
+      const id = allowed.has(k) ? k : byLowerName.get(k.trim().toLowerCase())
+      if (id) acting[id] = val
+    }
+    if (Object.keys(acting).length) out.acting = acting
+  }
+  return out
+}
+
+export async function suggestScene(sceneId: string, userNote?: string, mode: SuggestMode = 'follow'): Promise<SceneSuggestion> {
+  const { system, user, sc, refs, model, suggestMoodTags, suggestMoodNote, suggestActingIds, castById } = buildScenePrompt(sceneId, userNote, mode)
+
+  type RawSceneOut = {
+    panels: number
+    storyboardPrompt: string
+    videoPrompt: string
+    notes?: string
+    moodTags?: unknown
+    moodNote?: unknown
+    acting?: unknown
+  }
+  let out = await completeJson<RawSceneOut>(system, user)
   let validation = validateForModel(model, out.videoPrompt ?? '', refs, sc.duration)
 
   // one repair round when the code checker finds hard errors
@@ -290,10 +416,17 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
       '## The checker found these errors — fix them and return the full JSON again',
       validation.errors.join('\n'),
     ].join('\n\n')
-    out = await completeJson(system, fix)
+    const repaired = await completeJson<RawSceneOut>(system, fix)
+    out = {
+      ...repaired,
+      ...(repaired.moodTags === undefined ? { moodTags: out.moodTags } : {}),
+      ...(repaired.moodNote === undefined ? { moodNote: out.moodNote } : {}),
+      ...(repaired.acting === undefined ? { acting: out.acting } : {}),
+    }
     validation = validateForModel(model, out.videoPrompt ?? '', refs, sc.duration)
   }
   if (!out.videoPrompt || (sc.data.useStoryboard !== false && !out.storyboardPrompt)) throw new Error('AI ตอบกลับไม่ครบ')
+  const suggestedMood = normalizeSceneMoodSuggestion(out, { suggestMoodTags, suggestMoodNote, suggestActingIds, castById })
   return {
     storyboardPrompt: (out.storyboardPrompt ?? '').trim(),
     videoPrompt: out.videoPrompt.trim(),
@@ -301,5 +434,6 @@ export async function suggestScene(sceneId: string, userNote?: string): Promise<
     refs,
     validation,
     notes: out.notes,
+    ...suggestedMood,
   }
 }
