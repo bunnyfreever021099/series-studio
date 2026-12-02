@@ -25,6 +25,12 @@ export const api = {
   getSeries: (id: string) => req<Series>('GET', `/api/series/${id}`),
   updateSeries: (id: string, patch: Partial<Pick<Series, 'title' | 'cover' | 'data'>>) => req<Series>('PATCH', `/api/series/${id}`, patch),
   deleteSeries: (id: string) => req<{ ok: boolean }>('DELETE', `/api/series/${id}`),
+  uploadSeriesCover: (id: string, file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return req<Series>('POST', `/api/series/${id}/cover`, fd)
+  },
+  deleteSeriesCover: (id: string) => req<Series>('DELETE', `/api/series/${id}/cover`),
 
   listAssets: (sid: string, kind: AssetKind) => req<Asset[]>('GET', `/api/series/${sid}/assets/${kind}`),
   createAsset: (sid: string, kind: AssetKind, name: string) => req<Asset>('POST', `/api/series/${sid}/assets/${kind}`, { name }),

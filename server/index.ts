@@ -2,8 +2,7 @@ import { Hono } from 'hono'
 import { serve } from '@hono/node-server'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { mkdirSync, writeFileSync, rmSync, existsSync, copyFileSync } from 'node:fs'
-import { basename } from 'node:path'
-import { join, extname, relative, resolve } from 'node:path'
+import { basename, dirname, join, extname, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import * as D from './db.ts'
 import { ASSET_KINDS, type AssetKind } from '../shared/fields.ts'
@@ -49,6 +48,8 @@ const PORT = Number(process.env.SERIES_STUDIO_API_PORT ?? 5181)
 const isKind = (k: string): k is AssetKind => (ASSET_KINDS as string[]).includes(k)
 const notFound = { error: 'ไม่พบข้อมูล' }
 const tooLong = (v?: string) => (v?.trim().length ?? 0) > 200
+const IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+const IMG_MIME: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }
 
 app.onError((err, c) => {
   console.error(err)
@@ -76,6 +77,42 @@ app.delete('/api/series/:id', (c) => {
   const ok = D.deleteSeries(id)
   if (ok) rmSync(join(D.DATA_DIR, 'series', id), { recursive: true, force: true })
   return ok ? c.json({ ok }) : c.json(notFound, 404)
+})
+
+const removeOldCover = (seriesId: string, oldCover: string | null, keepAbs?: string) => {
+  if (!oldCover) return
+  const seriesRoot = resolve(D.DATA_DIR, 'series', seriesId)
+  const old = resolve(D.DATA_DIR, oldCover)
+  if (old === keepAbs) return
+  if (dirname(old) === seriesRoot && basename(old).startsWith('cover_') && existsSync(old)) rmSync(old, { force: true })
+}
+
+// Display-only cover image for a series (Home card & Details page only; never sent to AI)
+app.post('/api/series/:id/cover', async (c) => {
+  const s = D.getSeries(c.req.param('id'))
+  if (!s) return c.json(notFound, 404)
+  const form = await c.req.formData()
+  const raw = form.get('file') ?? form.getAll('files')[0]
+  if (!(raw instanceof File)) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const ext = extname(raw.name).toLowerCase() || IMG_MIME[raw.type] || ''
+  if (!IMG_EXT.has(ext)) return c.json({ error: `ไฟล์ ${raw.name || '(ไม่มีชื่อ)'} ไม่ใช่รูปภาพ` }, 400)
+  if (raw.size > 25 * 1024 * 1024) return c.json({ error: `ไฟล์ ${raw.name || 'รูปปก'} ใหญ่เกิน 25 MB` }, 400)
+  const dir = join(D.DATA_DIR, 'series', s.id)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, `cover_${Date.now()}_${randomUUID().slice(0, 8)}${ext}`)
+  writeFileSync(file, Buffer.from(await raw.arrayBuffer()))
+  const rel = relative(D.DATA_DIR, file).split(sep).join('/')
+  const updated = D.updateSeries(s.id, { cover: rel })
+  removeOldCover(s.id, s.cover, resolve(file))
+  return c.json(updated)
+})
+
+app.delete('/api/series/:id/cover', (c) => {
+  const s = D.getSeries(c.req.param('id'))
+  if (!s) return c.json(notFound, 404)
+  const updated = D.updateSeries(s.id, { cover: null })
+  removeOldCover(s.id, s.cover)
+  return c.json(updated)
 })
 
 // ---------- backup / move a series as one .zip (see backup.ts) ----------
@@ -212,8 +249,6 @@ app.post('/api/assets/:id/duplicate', async (c) => {
 })
 
 // Upload reference images to an asset: multipart field "files"
-const IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
-const IMG_MIME: Record<string, string> = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' }
 app.post('/api/assets/:id/images', async (c) => {
   const a = D.getAsset(c.req.param('id'))
   if (!a) return c.json(notFound, 404)
