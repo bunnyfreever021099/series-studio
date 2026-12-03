@@ -6,7 +6,7 @@ import {
 import {
   ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
   ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon, ChecklistIcon, AlertIcon,
-  CheckCircleFillIcon, StarFillIcon, StarIcon, WorkflowIcon,
+  CheckCircleFillIcon, StarFillIcon, StarIcon, WorkflowIcon, XIcon,
 } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { ChipsInput, SaveIndicator } from '../components/inputs.tsx'
@@ -16,7 +16,7 @@ import { PromptHistoryButton } from '../components/PromptHistory.tsx'
 import { ContinueFromPrev } from '../components/ContinueFromPrev.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
 import { TakeReview } from '../components/TakeReview.tsx'
-import { api4, fileUrl, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
+import { api4, fileUrl, frameTarget, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
 import { api2, api3, type VersionRef } from '../api.ts'
@@ -32,7 +32,7 @@ function useVideoModel() {
   return m
 }
 import { SuggestSceneDialog, PromptBox, ValidationView, RefList } from '../components/suggest.tsx'
-import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30, MAGI_2 } from '../../../shared/validate.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, GEMINI_OMNI, WAN_30, MAGI_2, type VideoMode } from '../../../shared/validate.ts'
 import { api } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
 import { useSortable } from '../components/sortable.ts'
@@ -45,6 +45,7 @@ export interface Pools {
   characters: Asset[]
   locations: Asset[]
   props: Asset[]
+  audios: Asset[]
 }
 
 type View = 'list' | 'grid'
@@ -182,10 +183,13 @@ export default function EpisodePage() {
   const [poolsKey, setPoolsKey] = useState(0)
   const { data: pools, error: poolsError } = useLoad<Pools>(
     async () => {
-      const [characters, locations, props] = await Promise.all([
-        api.listAssets(series.id, 'characters'), api.listAssets(series.id, 'locations'), api.listAssets(series.id, 'props'),
+      const [characters, locations, props, audios] = await Promise.all([
+        api.listAssets(series.id, 'characters'),
+        api.listAssets(series.id, 'locations'),
+        api.listAssets(series.id, 'props'),
+        api.listAssets(series.id, 'audios'),
       ])
-      return { characters, locations, props }
+      return { characters, locations, props, audios }
     },
     [series.id, eid, poolsKey],
   )
@@ -503,7 +507,7 @@ export function SceneCard({
   const [reviewErr, setReviewErr] = useState<{ path: string; message: string } | null>(null)
   const [del, setDel] = useState(false)
   const [suggesting, setSuggesting] = useState(false)
-  const [generating, setGenerating] = useState(false)
+  const [generating, setGenerating] = useState<{ kind: 'scene' | 'frame'; id: string } | null>(null)
   const [videoOpen, setVideoOpen] = useState(false)
   const [running, setRunning] = useState<{ id: string; remote?: string; since: string } | null>(null)
   const [lastError, setLastError] = useState<string | null>(null)
@@ -611,7 +615,54 @@ export function SceneCard({
   const gemini = videoModel === GEMINI_OMNI
   const wan = videoModel === WAN_30
   const magi2 = videoModel === MAGI_2
-  const validation = useMemo(() => (videoPrompt && videoModel ? validateForModel(videoModel, videoPrompt, refs, scene.duration) : null), [videoModel, videoPrompt, refs, scene.duration])
+  const firstFrame = (scene.data.firstFrame as { path?: string; name?: string } | null | undefined) ?? null
+  const lastFrame = (scene.data.lastFrame as { path?: string; name?: string } | null | undefined) ?? null
+  const videoMode: VideoMode = normalizeVideoMode(scene.data.videoMode, !!lastFrame?.path)
+  const frameReadyCount = videoMode === 'image' ? (firstFrame?.path ? 1 : 0) : (firstFrame?.path ? 1 : 0) + (lastFrame?.path ? 1 : 0)
+  const prevFrame = (scene.data.prevFrame as { path?: string; fromTitle?: string } | null | undefined) ?? null
+  const [frameBusy, setFrameBusy] = useState<'first' | 'last' | null>(null)
+  const [frameErr, setFrameErr] = useState<string | null>(null)
+  const firstFrameInput = useRef<HTMLInputElement>(null)
+  const lastFrameInput = useRef<HTMLInputElement>(null)
+  const uploadFrame = async (slot: 'first' | 'last', files: File[]) => {
+    const f = files.find((x) => x.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(x.name))
+    if (!f) return
+    setFrameBusy(slot)
+    setFrameErr(null)
+    try {
+      await save.flush()
+      const fresh = await api4.uploadSceneFrame(scene.id, slot, f)
+      latest.current.onChange({ ...latest.current.scene, data: fresh.data })
+    } catch (e) {
+      setFrameErr((e as Error).message)
+    } finally {
+      setFrameBusy(null)
+    }
+  }
+  const clearFrame = async (slot: 'first' | 'last') => {
+    setFrameBusy(slot)
+    setFrameErr(null)
+    try {
+      await save.flush()
+      const fresh = await api4.clearSceneFrame(scene.id, slot)
+      latest.current.onChange({ ...latest.current.scene, data: fresh.data })
+    } catch (e) {
+      setFrameErr((e as Error).message)
+    } finally {
+      setFrameBusy(null)
+    }
+  }
+  const validation = useMemo(
+    () =>
+      videoPrompt && videoModel
+        ? videoMode === 'image'
+          ? validateI2VPrompt(videoPrompt, scene.duration, false)
+          : videoMode === 'start-end'
+            ? validateI2VPrompt(videoPrompt, scene.duration, true)
+            : validateForModel(videoModel, videoPrompt, refs, scene.duration, (scene.audioIds ?? []).length)
+        : null,
+    [videoMode, videoModel, videoPrompt, refs, scene.duration, scene.audioIds],
+  )
   const location = pools.locations.find((l) => l.id === scene.locationId)
   const landmarks = (location?.data.landmarks as string[] | undefined) ?? []
   const names = (ids: string[], pool: Asset[]) => ids.map((id) => pool.find((a) => a.id === id)?.name).filter(Boolean) as string[]
@@ -719,6 +770,18 @@ export function SceneCard({
               {location && <Label>{location.name}</Label>}
             </div>
             <div className="scene-topbar-actions">
+              <SegmentedControl
+                size="small"
+                aria-label="โหมดสร้างวิดีโอ"
+                onChange={(idx) => {
+                  const next: VideoMode = idx === 1 ? 'image' : idx === 2 ? 'start-end' : 'reference'
+                  patch({ data: { videoMode: next } })
+                }}
+              >
+                <SegmentedControl.Button selected={videoMode === 'reference'}>Reference</SegmentedControl.Button>
+                <SegmentedControl.Button selected={videoMode === 'image'}>Image</SegmentedControl.Button>
+                <SegmentedControl.Button selected={videoMode === 'start-end'}>Start → End</SegmentedControl.Button>
+              </SegmentedControl>
               {!bare && (
                 <Button
                   size="small"
@@ -772,12 +835,34 @@ export function SceneCard({
               tabIndex={tab === 'storyboard' ? 0 : -1}
               onClick={() => switchTab('storyboard')}
             >
-              2. Storyboard
-              {!useSb ? (
-                <span className="scene-tab-badge">ปิด</span>
-              ) : sbVersions.length > 0 ? (
-                <span className="scene-tab-badge">{sbVersions.length} ภาพ</span>
-              ) : null}
+              {videoMode === 'reference' ? (
+                <>
+                  2. Storyboard
+                  {sbVersions.length > 0 ? (
+                    <span className="scene-tab-badge">{sbVersions.length} ภาพ</span>
+                  ) : (
+                    <span className="scene-tab-badge warn">ขาดภาพ</span>
+                  )}
+                </>
+              ) : videoMode === 'image' ? (
+                <>
+                  2. ภาพตั้งต้น (Image)
+                  {firstFrame?.path ? (
+                    <span className="scene-tab-badge ok">พร้อม</span>
+                  ) : (
+                    <span className="scene-tab-badge warn">ขาดภาพ</span>
+                  )}
+                </>
+              ) : (
+                <>
+                  2. ภาพ Start → End
+                  {frameReadyCount === 2 ? (
+                    <span className="scene-tab-badge ok">2/2</span>
+                  ) : (
+                    <span className="scene-tab-badge warn">{frameReadyCount}/2</span>
+                  )}
+                </>
+              )}
             </button>
             <button
               ref={(el) => { tabRefs.current.video = el }}
@@ -984,6 +1069,33 @@ export function SceneCard({
                 )}
               </div>
 
+              <div className="picker">
+                <Text as="div" weight="semibold" size="small" className="field-label">เสียงในซีน (Audio)</Text>
+                {pools.audios.length === 0 ? (
+                  <Text size="small" className="muted">ยังไม่มีเสียง — เพิ่มที่เมนู "เสียง" (ใช้เป็นไกด์ใน prompt และส่งไฟล์ให้ MAGI-2)</Text>
+                ) : (
+                  <div className="check-row">
+                    {pools.audios.map((au) => {
+                      const sel = scene.audioIds ?? []
+                      const idx = sel.indexOf(au.id)
+                      const checked = idx >= 0
+                      const hasFile = Array.isArray(au.data.audioFiles) && au.data.audioFiles.length > 0
+                      return (
+                        <label key={au.id} className="check-chip">
+                          <Checkbox
+                            checked={checked}
+                            onChange={(e) => patch({ audioIds: e.target.checked ? [...sel, au.id] : sel.filter((x) => x !== au.id) })}
+                          />
+                          {checked && magi2 && <Label size="small" variant="accent">@Audio{idx + 1}</Label>}
+                          <span>{au.name}</span>
+                          {!hasFile && <span className="muted small">(ยังไม่มีไฟล์)</span>}
+                        </label>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
               <details className="scene-notes-fold" open={Boolean(scene.notes.trim())}>
                 <summary>หมายเหตุเพิ่มเติม</summary>
                 <Textarea
@@ -1008,98 +1120,197 @@ export function SceneCard({
 
           {tab === 'storyboard' && (
             <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-storyboard`} id="sc-storyboard">
-              <div className="scene-stage-bar">
-                <label className="check-chip fit">
-                  <Checkbox checked={useSb} onChange={(e) => patch({ data: { useStoryboard: e.target.checked } })} />
-                  ใช้ภาพ storyboard (ปิดได้สำหรับคลิปช็อตเดียว — @img จะเลื่อนลำดับ ต้องแก้เลข @img ใน prompt วิดีโอ)
-                </label>
-                {useSb && (
-                  <span className="row-gap wrap">
-                    <Button size="small" leadingVisual={UploadIcon} disabled={sbBusy} onClick={() => sbFileInput.current?.click()}>
-                      {sbBusy ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
-                    </Button>
-                    <Button size="small" variant="primary" leadingVisual={SparklesFillIcon} disabled={sbBusy} onClick={async () => { await save.flush(); setGenerating(true) }}>
-                      สร้าง storyboard
-                    </Button>
-                    <input ref={sbFileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { uploadSb([...(e.target.files ?? [])]); e.target.value = '' }} />
-                  </span>
-                )}
-              </div>
-
-              {useSb ? (
-                <div className="scene-split">
-                  <div className="scene-col">
-                    <LayoutPicker scene={scene} model={videoModel} written={panelCount} onPick={(id) => patch({ data: { storyboardLayout: id } })} />
-                    <PromptBox
-                      label={`Prompt storyboard${panelCount ? ` (${panelCount} ช่อง)` : ''}`}
-                      value={String(scene.data.storyboardPrompt ?? '')}
-                      rows={8}
-                      placeholder="ภาพลายเส้นหลายช่องตามตารางด้านบน หนึ่งช่องต่อหนึ่งจังหวะสำคัญ (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
-                      onChange={(v) => patch({ data: { storyboardPrompt: v } })}
-                      actions={<PromptHistoryButton sceneId={scene.id} field="storyboardPrompt" label="prompt storyboard" beforeOpen={() => save.flush()} onRestored={restored('storyboardPrompt')} />}
-                    />
+              {videoMode === 'reference' ? (
+                <>
+                  <div className="scene-stage-bar">
+                    <Text size="small" className="muted">
+                      โหมด Reference: ใช้ภาพหลายภาพ (ตัวละคร สถานที่ พร็อพ) ร่วมกับ Storyboard ในการสร้างวิดีโอ
+                    </Text>
+                    <span className="row-gap wrap">
+                      <Button size="small" leadingVisual={UploadIcon} disabled={sbBusy} onClick={() => sbFileInput.current?.click()}>
+                        {sbBusy ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
+                      </Button>
+                      <Button size="small" variant="primary" leadingVisual={SparklesFillIcon} disabled={sbBusy} onClick={async () => { await save.flush(); setGenerating({ kind: 'scene', id: scene.id }) }}>
+                        สร้าง storyboard
+                      </Button>
+                      <input ref={sbFileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { uploadSb([...(e.target.files ?? [])]); e.target.value = '' }} />
+                    </span>
                   </div>
-                  <section
-                    className={`scene-col box dropzone${sbDrag ? ' over' : ''}`}
-                    onDragOver={(e) => { e.preventDefault(); setSbDrag(true) }}
-                    onDragLeave={() => setSbDrag(false)}
-                    onDrop={(e) => { e.preventDefault(); setSbDrag(false); uploadSb([...e.dataTransfer.files]) }}
-                    onPaste={(e) => {
-                      const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
-                      if (!imgs.length) return
-                      e.preventDefault()
-                      uploadSb(imgs)
-                    }}
-                  >
-                    <div className="box-body">
-                      {sbErr && <Flash variant="danger">{sbErr}</Flash>}
-                      <VersionGallery
-                        versions={sbVersions}
-                        active={activeSbPath}
-                        emptyText='ยังไม่มีภาพ storyboard — กด "อัปโหลดภาพ", ลากรูปมาวาง, วางภาพจากคลิปบอร์ด หรือสร้างจาก prompt ด้านซ้าย'
-                        onSetActive={async (path) => {
-                          await api3.setActive('scene', scene.id, path)
-                          onChange({ ...scene, data: { ...scene.data, activeStoryboard: path } })
-                        }}
-                        activeNote="ภาพนี้คือ storyboard ที่ใช้อยู่ — หลังลบจะใช้เวอร์ชันล่าสุดที่เหลือแทน"
-                        onDelete={async (path) => {
-                          const fresh = await api3.deleteVersion('scene', scene.id, path)
-                          onChange({ ...scene, data: fresh.data })
-                        }}
+                  <div className="scene-split">
+                    <div className="scene-col">
+                      <LayoutPicker scene={scene} model={videoModel} written={panelCount} onPick={(id) => patch({ data: { storyboardLayout: id } })} />
+                      <PromptBox
+                        label={`Prompt storyboard${panelCount ? ` (${panelCount} ช่อง)` : ''}`}
+                        value={String(scene.data.storyboardPrompt ?? '')}
+                        rows={8}
+                        placeholder="ภาพลายเส้นหลายช่องตามตารางด้านบน หนึ่งช่องต่อหนึ่งจังหวะสำคัญ (ภาษาอังกฤษ) — ตอนสร้างจะแนบภาพหลักของตัวละคร สถานที่ และพร็อพในซีนให้เอง"
+                        onChange={(v) => patch({ data: { storyboardPrompt: v } })}
+                        actions={<PromptHistoryButton sceneId={scene.id} field="storyboardPrompt" label="prompt storyboard" beforeOpen={() => save.flush()} onRestored={restored('storyboardPrompt')} />}
                       />
-                      {activeSb && (
-                        activeSb.clean ? (
-                          <div className="row-gap wrap">
-                            <Text size="small" className="muted">
-                              ตัดแถบข้อความเตรียมไว้ส่งให้โมเดลวิดีโอแล้ว · <a href={fileUrl(activeSb.clean)} target="_blank" rel="noreferrer">ดูภาพที่ตัดแล้ว</a>
-                            </Text>
-                            <Button size="small" variant="invisible" disabled={sbBusy} onClick={() => void runSb(() => api3.clearStoryboardClean(scene.id, activeSb.path))}>
-                              ใช้ภาพต้นฉบับแทน
-                            </Button>
-                          </div>
-                        ) : activeSb.cleanFailed ? (
-                          <div className="row-gap wrap">
-                            <Text size="small" className="attention">
-                              <AlertIcon size={12} /> ตัดแถบข้อความใต้ช่องของเวอร์ชันนี้อัตโนมัติไม่สำเร็จ — ตอนสร้างวิดีโอจะส่งภาพต้นฉบับที่มีข้อความ (แนะนำให้สร้างใหม่)
-                            </Text>
-                            <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
-                              ลองตัดแถบข้อความอีกครั้ง
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="row-gap wrap">
-                            <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
-                              ตัดแถบข้อความใต้ช่อง
-                            </Button>
-                            <Text size="small" className="muted">ถ้าภาพนี้มีแถบข้อความใต้ช่อง กดตัดออกก่อนส่งให้โมเดลวิดีโอได้</Text>
-                          </div>
-                        )
-                      )}
                     </div>
-                  </section>
-                </div>
+                    <section
+                      className={`scene-col box dropzone${sbDrag ? ' over' : ''}`}
+                      onDragOver={(e) => { e.preventDefault(); setSbDrag(true) }}
+                      onDragLeave={() => setSbDrag(false)}
+                      onDrop={(e) => { e.preventDefault(); setSbDrag(false); uploadSb([...e.dataTransfer.files]) }}
+                      onPaste={(e) => {
+                        const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(f.name))
+                        if (!imgs.length) return
+                        e.preventDefault()
+                        uploadSb(imgs)
+                      }}
+                    >
+                      <div className="box-body">
+                        {sbErr && <Flash variant="danger">{sbErr}</Flash>}
+                        <VersionGallery
+                          versions={sbVersions}
+                          active={activeSbPath}
+                          emptyText='ยังไม่มีภาพ storyboard — กด "อัปโหลดภาพ", ลากรูปมาวาง, วางภาพจากคลิปบอร์ด หรือสร้างจาก prompt ด้านซ้าย'
+                          onSetActive={async (path) => {
+                            await api3.setActive('scene', scene.id, path)
+                            onChange({ ...scene, data: { ...scene.data, activeStoryboard: path } })
+                          }}
+                          activeNote="ภาพนี้คือ storyboard ที่ใช้อยู่ — หลังลบจะใช้เวอร์ชันล่าสุดที่เหลือแทน"
+                          onDelete={async (path) => {
+                            const fresh = await api3.deleteVersion('scene', scene.id, path)
+                            onChange({ ...scene, data: fresh.data })
+                          }}
+                        />
+                        {activeSb && (
+                          activeSb.clean ? (
+                            <div className="row-gap wrap">
+                              <Text size="small" className="muted">
+                                ตัดแถบข้อความเตรียมไว้ส่งให้โมเดลวิดีโอแล้ว · <a href={fileUrl(activeSb.clean)} target="_blank" rel="noreferrer">ดูภาพที่ตัดแล้ว</a>
+                              </Text>
+                              <Button size="small" variant="invisible" disabled={sbBusy} onClick={() => void runSb(() => api3.clearStoryboardClean(scene.id, activeSb.path))}>
+                                ใช้ภาพต้นฉบับแทน
+                              </Button>
+                            </div>
+                          ) : activeSb.cleanFailed ? (
+                            <div className="row-gap wrap">
+                              <Text size="small" className="attention">
+                                <AlertIcon size={12} /> ตัดแถบข้อความใต้ช่องของเวอร์ชันนี้อัตโนมัติไม่สำเร็จ — ตอนสร้างวิดีโอจะส่งภาพต้นฉบับที่มีข้อความ (แนะนำให้สร้างใหม่)
+                              </Text>
+                              <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
+                                ลองตัดแถบข้อความอีกครั้ง
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="row-gap wrap">
+                              <Button size="small" disabled={sbBusy} onClick={() => void runSb(() => api3.stripStoryboard(scene.id, activeSb.path))}>
+                                ตัดแถบข้อความใต้ช่อง
+                              </Button>
+                              <Text size="small" className="muted">ถ้าภาพนี้มีแถบข้อความใต้ช่อง กดตัดออกก่อนส่งให้โมเดลวิดีโอได้</Text>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    </section>
+                  </div>
+                </>
               ) : (
-                <Text size="small" className="muted">ซีนนี้ไม่ใช้ storyboard — วิดีโอจะใช้แค่ภาพหลักของตัวละคร สถานที่ และพร็อพ</Text>
+                <div className="frame-stage">
+                  <Text size="small" className="muted">
+                    {videoMode === 'image'
+                      ? 'โหมด Image: อัปโหลดภาพ 1 ภาพ หรือให้ระบบสร้างภาพเดียวจากองค์ประกอบซีน (ตัวละคร + สถานที่ + พร็อพ) เพื่อใช้สร้างวิดีโอ'
+                      : 'โหมด Start → End: เตรียมภาพ 2 ภาพ (เริ่มต้นและสิ้นสุด) โดยอัปโหลดหรือให้ระบบสร้างจากองค์ประกอบซีน'}
+                  </Text>
+                  {frameErr && <Flash variant="danger">{frameErr}</Flash>}
+                  {([
+                    {
+                      slot: 'first' as const,
+                      label: videoMode === 'image' ? 'ภาพตั้งต้น (Image)' : 'เฟรมเริ่มต้น (Start Frame)',
+                      promptKey: 'firstFramePrompt' as const,
+                      frame: firstFrame,
+                      ref: firstFrameInput,
+                    },
+                    ...(videoMode === 'start-end'
+                      ? [{
+                          slot: 'last' as const,
+                          label: 'เฟรมสิ้นสุด (End Frame)',
+                          promptKey: 'lastFramePrompt' as const,
+                          frame: lastFrame,
+                          ref: lastFrameInput,
+                        }]
+                      : []),
+                  ]).map(({ slot, label, promptKey, frame, ref }) => (
+                    <div key={slot} className="scene-split frame-card">
+                      <div className="scene-col">
+                        <PromptBox
+                          label={`Prompt ${label}`}
+                          value={String(scene.data[promptKey] ?? '')}
+                          rows={6}
+                          placeholder={
+                            slot === 'first'
+                              ? 'บรรยายภาพนิ่งเฟรมเปิดซีน (ภาษาอังกฤษ) — ตอนกดสร้างภาพ ระบบจะแนบภาพตัวละคร สถานที่ และพร็อพในซีนให้เอง'
+                              : 'บรรยายภาพนิ่งเฟรมปิดซีน (ภาษาอังกฤษ) — ระบบจะแนบภาพตัวละคร สถานที่ พร็อพ และ Start Frame เพื่อคุมความต่อเนื่อง'
+                          }
+                          onChange={(v) => patch({ data: { [promptKey]: v } })}
+                          actions={
+                            <Button
+                              size="small"
+                              variant="primary"
+                              leadingVisual={SparklesFillIcon}
+                              disabled={frameBusy === slot}
+                              onClick={async () => {
+                                await save.flush()
+                                setGenerating({ kind: 'frame', id: frameTarget(scene.id, slot) })
+                              }}
+                            >
+                              สร้างภาพจากองค์ประกอบซีน
+                            </Button>
+                          }
+                        />
+                      </div>
+                      <div
+                        className="scene-col i2v-slot dropzone"
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => { e.preventDefault(); void uploadFrame(slot, [...e.dataTransfer.files]) }}
+                      >
+                        <div className="row-between">
+                          <Text size="small" weight="semibold">{label}</Text>
+                          <div className="row-gap">
+                            <Button size="small" leadingVisual={UploadIcon} disabled={frameBusy === slot} onClick={() => ref.current?.click()}>
+                              {frameBusy === slot ? 'กำลังอัปโหลด…' : frame?.path ? 'เปลี่ยนภาพ' : 'อัปโหลดภาพ'}
+                            </Button>
+                            {frame?.path && (
+                              <Button size="small" variant="invisible" disabled={frameBusy === slot} onClick={() => void clearFrame(slot)}>
+                                <XIcon size={12} />
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                        {slot === 'first' && !frame?.path && prevFrame?.path && (
+                          <Button
+                            size="small"
+                            onClick={() => patch({ data: { firstFrame: { path: prevFrame.path, name: `เฟรมสุดท้ายของ ${prevFrame.fromTitle ?? 'ซีนก่อน'}`, source: 'prevframe' } } })}
+                          >
+                            ใช้เฟรมสุดท้ายซีนก่อน
+                          </Button>
+                        )}
+                        <div className="i2v-slot-thumb large">
+                          {frame?.path ? (
+                            <a href={fileUrl(frame.path)} target="_blank" rel="noreferrer">
+                              <img {...thumbProps(frame.path, 640)} alt={frame.name ?? label} />
+                            </a>
+                          ) : (
+                            <Text size="small" className="muted">ลากภาพมาวาง, กด "อัปโหลดภาพ", หรือกด "สร้างภาพจากองค์ประกอบซีน" ด้านซ้าย</Text>
+                          )}
+                        </div>
+                        <input
+                          ref={ref}
+                          type="file"
+                          accept="image/*"
+                          hidden
+                          onChange={(e) => {
+                            void uploadFrame(slot, [...(e.target.files ?? [])])
+                            e.target.value = ''
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           )}
@@ -1107,7 +1318,15 @@ export function SceneCard({
           {tab === 'video' && (
             <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-video`} id="sc-video">
               <div className="scene-stage-bar">
-                <ContinueFromPrev scene={scene} onChange={onChange} />
+                <div className="row-gap wrap">
+                  {videoMode === 'reference' ? (
+                    <ContinueFromPrev scene={scene} onChange={onChange} />
+                  ) : (
+                    <Text size="small" className="muted">
+                      {videoMode === 'image' ? 'โหมด Image: ส่งภาพตั้งต้น 1 ภาพไปสร้างวิดีโอ' : 'โหมด Start → End: ส่งภาพเริ่มต้นและสิ้นสุด 2 ภาพไปสร้างวิดีโอ'}
+                    </Text>
+                  )}
+                </div>
                 <Button
                   size="small"
                   variant="primary"
@@ -1126,12 +1345,49 @@ export function SceneCard({
               {lastError && !running && <Flash variant="danger">ครั้งล่าสุดไม่สำเร็จ: {lastError}</Flash>}
               <div className="scene-split">
                 <div className="scene-col">
-                  <RefList refs={refs} model={videoModel} />
+                  {videoMode === 'reference' ? (
+                    <RefList refs={refs} model={videoModel} />
+                  ) : (
+                    <div className="i2v-locked-bar">
+                      <div className="row-between wrap">
+                        <Text size="small" weight="semibold">
+                          {videoMode === 'image' ? 'ภาพตั้งต้นที่จะส่งให้โมเดลวิดีโอ' : 'ภาพ Start → End ที่จะส่งให้โมเดลวิดีโอ'}
+                        </Text>
+                        <Button size="small" onClick={() => switchTab('storyboard')}>
+                          จัดการภาพในแท็บ 2
+                        </Button>
+                      </div>
+                      <div className="ref-grid">
+                        <figure className={`ref-fig${firstFrame?.path ? '' : ' missing'}`}>
+                          {firstFrame?.path ? <img {...thumbProps(firstFrame.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
+                          <figcaption><b>{videoMode === 'image' ? 'Image' : 'Start Frame'}</b></figcaption>
+                        </figure>
+                        {videoMode === 'start-end' && (
+                          <figure className={`ref-fig${lastFrame?.path ? '' : ' missing'}`}>
+                            {lastFrame?.path ? <img {...thumbProps(lastFrame.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
+                            <figcaption><b>End Frame</b></figcaption>
+                          </figure>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <PromptBox
-                    label={`Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'})`}
+                    label={
+                      videoMode === 'image'
+                        ? 'Prompt วิดีโอ (Image · 1 ภาพตั้งต้น)'
+                        : videoMode === 'start-end'
+                          ? 'Prompt วิดีโอ (Start → End · 2 ภาพ)'
+                          : `Prompt วิดีโอ (${gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'})`
+                    }
                     value={videoPrompt}
                     rows={12}
-                    placeholder={wan ? 'ภาษาอังกฤษ ตามสูตร Wan: ภาพรวม → ภาพไหนใช้ทำอะไร (Image 1, Image 2 …) → Shot 1 [0-3s] … → บทพูด หรือ No dialogue. → เสียง → สไตล์ → สิ่งที่ไม่ต้องการ (No subtitles …) (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)' : magi2 ? '【Generation Goal】 … ใช้ @Image1, @Image2 … (โครงสร้างหัวข้อแบบ Seedance สำหรับ MAGI-2)' : gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)' : '【Generation Goal】 … (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)'}
+                    placeholder={
+                      videoMode === 'image'
+                        ? 'ภาษาอังกฤษบรรยายการเคลื่อนไหว มุมกล้อง แสง สี บทพูด และเสียงต่อจากภาพตั้งต้น (ไม่ต้องใส่ @img หรือ @Image)'
+                        : videoMode === 'start-end'
+                          ? 'ภาษาอังกฤษบรรยายการเคลื่อนไหวและจังหวะเปลี่ยนผ่านจาก Start Frame ไปยัง End Frame (ไม่ต้องใส่ @img หรือ @Image)'
+                          : wan ? 'ภาษาอังกฤษ ตามสูตร Wan: ภาพรวม → ภาพไหนใช้ทำอะไร (Image 1, Image 2 …) → Shot 1 [0-3s] … → บทพูด หรือ No dialogue. → เสียง → สไตล์ → สิ่งที่ไม่ต้องการ (No subtitles …) (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)' : magi2 ? '【Generation Goal】 … ใช้ @Image1, @Image2 … (โครงสร้างหัวข้อแบบ Seedance สำหรับ MAGI-2)' : gemini ? 'ประโยคภาษาอังกฤษ: บอกว่าภาพแนบแต่ละภาพคืออะไร แล้วเล่าคน การกระทำ ที่ กล้อง แสง เสียง ปิดท้ายด้วย No subtitles. No on-screen text. (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)' : '【Generation Goal】 … (พิมพ์เอง หรือกด "ให้ AI ช่วยเขียน" ด้านบน)'
+                    }
                     onChange={(v) => patch({ data: { videoPrompt: v } })}
                     actions={<PromptHistoryButton sceneId={scene.id} field="videoPrompt" label="prompt วิดีโอ" beforeOpen={() => save.flush()} onRestored={restored('videoPrompt')} />}
                   />
@@ -1245,9 +1501,9 @@ export function SceneCard({
       )}
       {generating && (
         <GenerateImageDialog
-          kind="scene"
-          id={scene.id}
-          onClose={() => setGenerating(false)}
+          kind={generating.kind}
+          id={generating.id}
+          onClose={() => setGenerating(null)}
           onDone={async () => {
             const fresh = (await api.listScenes(scene.episodeId)).find((x) => x.id === scene.id)
             if (fresh) onChange(fresh)

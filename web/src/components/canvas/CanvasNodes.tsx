@@ -1,6 +1,6 @@
-import { createContext, memo, useContext, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
+import { Handle, Position, useUpdateNodeInternals, type Node, type NodeProps } from '@xyflow/react'
 import { Button, IconButton, Label, Spinner, Text } from '@primer/react'
 import {
   AlertIcon,
@@ -20,6 +20,7 @@ import {
   resolveImageNodeRef,
   resolveNodeOutput,
   resolveNodeRefs,
+  resolveVideoFrames,
   toRefItems,
   type CanvasImageNode,
   type CanvasImageSource,
@@ -33,7 +34,7 @@ import {
 import { layoutsFor, sceneLayout } from '../../../../shared/storyboardLayout.ts'
 import { outfitList } from '../../../../shared/mainImage.ts'
 import { viz3dAlbum } from '../../../../shared/viz3d.ts'
-import { refTag, validateForModel } from '../../../../shared/validate.ts'
+import { normalizeVideoMode, refTag, validateForModel, validateI2VPrompt, type VideoMode } from '../../../../shared/validate.ts'
 import type { Scene } from '../../../../shared/types.ts'
 
 export type FlowImageNode = Node<ImageNodeData, 'image'>
@@ -349,12 +350,14 @@ const StoryboardNodeInner = ({ id, data, selected }: NodeProps<FlowStoryboardNod
   } = useCanvasActions()
   const [busyStar, setBusyStar] = useState(false)
 
+  const nodeKind = data.kind === 'frame' ? 'frame' : 'storyboard'
+  const isFrame = nodeKind === 'frame'
   const nodeObj = canvas.nodes.find((n) => n.id === id) ?? { id, type: 'storyboard' as const, position: { x: 0, y: 0 }, data }
   const { refs, edges } = resolveNodeRefs(canvas, id, scene, pools)
   const outPath = resolveNodeOutput(nodeObj, scene)
   const activeSb = scene.data.activeStoryboard as string | undefined
-  const isActive = !!outPath && activeSb === outPath
-  const sbEntry = outPath ? ((scene.data.storyboards as VersionRef[] | undefined) ?? []).find((v) => v.path === outPath) : undefined
+  const isActive = !isFrame && !!outPath && activeSb === outPath
+  const sbEntry = !isFrame && outPath ? ((scene.data.storyboards as VersionRef[] | undefined) ?? []).find((v) => v.path === outPath) : undefined
   const isRunning = runningGens.some((g) => g.media === 'image' && g.params?.canvasNodeId === id)
   const auto = sceneLayout({ duration: scene.duration, data: {} }, videoModel).layout
   const layouts = layoutsFor(videoModel)
@@ -366,7 +369,7 @@ const StoryboardNodeInner = ({ id, data, selected }: NodeProps<FlowStoryboardNod
       <div className="cn-head">
         <span className="cn-head-title">
           <ImageIcon size={14} />
-          <Text weight="semibold" size="small">{data.label?.trim() || 'Storyboard'}</Text>
+          <Text weight="semibold" size="small">{data.label?.trim() || (isFrame ? 'ภาพเฟรม (1 ภาพ)' : 'Storyboard')}</Text>
           {isActive && <Label variant="accent" size="small">ใช้อยู่ ★</Label>}
         </span>
         <IconButton
@@ -375,7 +378,7 @@ const StoryboardNodeInner = ({ id, data, selected }: NodeProps<FlowStoryboardNod
           size="small"
           variant="invisible"
           icon={TrashIcon}
-          aria-label="ลบ Node Storyboard"
+          aria-label={isFrame ? 'ลบ Node ภาพเฟรม' : 'ลบ Node Storyboard'}
           onClick={() => onDeleteNode(id)}
         />
       </div>
@@ -405,24 +408,38 @@ const StoryboardNodeInner = ({ id, data, selected }: NodeProps<FlowStoryboardNod
           )}
         </div>
 
-        <select
-          className="cn-select nodrag nowheel"
-          aria-label="ตาราง storyboard"
-          value={data.layout ?? ''}
-          onChange={(e) =>
-            onUpdateNode(id, (cur) => (cur.type === 'storyboard' ? { ...cur, data: { ...cur.data, layout: e.target.value } } : cur))
-          }
-        >
-          <option value="">ตารางอัตโนมัติ ({auto.cols}×{auto.rows} · {auto.panels} ช่อง)</option>
-          {layouts.map((l) => (
-            <option key={l.id} value={l.id}>{l.cols}×{l.rows} ({l.panels} ช่อง)</option>
-          ))}
-        </select>
+        {isFrame ? (
+          <select
+            className="cn-select nodrag nowheel"
+            aria-label="บทบาทของภาพเฟรม"
+            value={data.frameRole ?? 'first'}
+            onChange={(e) =>
+              onUpdateNode(id, (cur) => (cur.type === 'storyboard' ? { ...cur, data: { ...cur.data, frameRole: e.target.value as 'first' | 'last' } } : cur))
+            }
+          >
+            <option value="first">เฟรมเริ่มต้น / ภาพตั้งต้น (Start / Image)</option>
+            <option value="last">เฟรมสิ้นสุด (End Frame)</option>
+          </select>
+        ) : (
+          <select
+            className="cn-select nodrag nowheel"
+            aria-label="ตาราง storyboard"
+            value={data.layout ?? ''}
+            onChange={(e) =>
+              onUpdateNode(id, (cur) => (cur.type === 'storyboard' ? { ...cur, data: { ...cur.data, layout: e.target.value } } : cur))
+            }
+          >
+            <option value="">ตารางอัตโนมัติ ({auto.cols}×{auto.rows} · {auto.panels} ช่อง)</option>
+            {layouts.map((l) => (
+              <option key={l.id} value={l.id}>{l.cols}×{l.rows} ({l.panels} ช่อง)</option>
+            ))}
+          </select>
+        )}
 
         <textarea
           className="cn-prompt nodrag nowheel"
           rows={5}
-          placeholder="Prompt สำหรับสร้าง Storyboard…"
+          placeholder={isFrame ? 'Prompt สำหรับสร้างภาพนิ่ง 1 เฟรม…' : 'Prompt สำหรับสร้าง Storyboard…'}
           value={data.prompt}
           onChange={(e) =>
             onUpdateNode(id, (cur) => (cur.type === 'storyboard' ? { ...cur, data: { ...cur.data, prompt: e.target.value } } : cur))
@@ -436,7 +453,7 @@ const StoryboardNodeInner = ({ id, data, selected }: NodeProps<FlowStoryboardNod
           <Button type="button" size="small" variant="primary" disabled={isRunning} onClick={() => onOpenGenImage(id)}>
             {isRunning ? 'กำลังสร้าง…' : 'เจนภาพ'}
           </Button>
-          {outPath && (
+          {outPath && !isFrame && (
             <IconButton
               type="button"
               size="small"
@@ -460,7 +477,7 @@ const StoryboardNodeInner = ({ id, data, selected }: NodeProps<FlowStoryboardNod
         {isRunning && (
           <div className="cn-status">
             <Spinner size="small" />
-            <Text size="small">กำลังสร้าง Storyboard…</Text>
+            <Text size="small">{isFrame ? 'กำลังสร้างภาพเฟรม…' : 'กำลังสร้าง Storyboard…'}</Text>
           </div>
         )}
 
@@ -495,11 +512,20 @@ const VideoNodeInner = ({ id, data, selected }: NodeProps<FlowVideoNode>) => {
     onSetActiveTake,
   } = useCanvasActions()
   const [busyStar, setBusyStar] = useState(false)
+  const updateNodeInternals = useUpdateNodeInternals()
+  const videoMode = normalizeVideoMode(data.videoMode)
+  useEffect(() => {
+    updateNodeInternals(id)
+  }, [id, videoMode, updateNodeInternals])
 
   const nodeObj = canvas.nodes.find((n) => n.id === id) ?? { id, type: 'video' as const, position: { x: 0, y: 0 }, data }
   const { refs, edges } = resolveNodeRefs(canvas, id, scene, pools)
+  const frames = videoMode !== 'reference' ? resolveVideoFrames(canvas, id, scene, pools) : null
   const refItems = toRefItems(refs)
-  const validation = validateForModel(videoModel, data.prompt, refItems, scene.duration)
+  const validation =
+    videoMode === 'reference'
+      ? validateForModel(videoModel, data.prompt, refItems, scene.duration)
+      : validateI2VPrompt(data.prompt, scene.duration, videoMode === 'start-end')
   const outPath = resolveNodeOutput(nodeObj, scene)
   const activeTake = scene.data.activeTake as string | undefined
   const isActive = !!outPath && activeTake === outPath
@@ -508,9 +534,24 @@ const VideoNodeInner = ({ id, data, selected }: NodeProps<FlowVideoNode>) => {
   const reviewLink = `/series/${seriesId}/episodes/${scene.episodeId}/scenes/${scene.id}#sc-review`
   const shortModel = videoModel.split('/').pop() ?? videoModel
 
+  const setMode = (next: VideoMode) => {
+    onUpdateNode(id, (cur) => (cur.type === 'video' ? { ...cur, data: { ...cur.data, videoMode: next } } : cur))
+  }
+
   return (
     <div className={`cn-node cn-video-node${selected ? ' selected' : ''}`}>
-      <Handle type="target" position={Position.Left} className="cn-handle cn-handle-in" title="รับสายจาก Storyboard หรือ รูปภาพ" />
+      {videoMode === 'reference' && (
+        <Handle type="target" position={Position.Left} className="cn-handle cn-handle-in" title="รับสายจาก Storyboard หรือ รูปภาพ" />
+      )}
+      {videoMode === 'image' && (
+        <Handle id="first" type="target" position={Position.Left} className="cn-handle cn-handle-in" title="รับภาพตั้งต้น (Image)" />
+      )}
+      {videoMode === 'start-end' && (
+        <>
+          <Handle id="first" type="target" position={Position.Left} style={{ top: '36%' }} className="cn-handle cn-handle-in cn-handle-start" title="รับเฟรมเริ่มต้น (Start Frame)" />
+          <Handle id="last" type="target" position={Position.Left} style={{ top: '64%' }} className="cn-handle cn-handle-in cn-handle-end" title="รับเฟรมสิ้นสุด (End Frame)" />
+        </>
+      )}
 
       <div className="cn-head">
         <span className="cn-head-title">
@@ -531,27 +572,56 @@ const VideoNodeInner = ({ id, data, selected }: NodeProps<FlowVideoNode>) => {
       </div>
 
       <div className="cn-body">
+        <div className="cn-mode-bar nodrag" role="group" aria-label="โหมดวิดีโอ">
+          {([
+            ['reference', 'Ref'],
+            ['image', 'Image'],
+            ['start-end', 'Start→End'],
+          ] as const).map(([m, label]) => (
+            <button key={m} type="button" className={`cn-mode-btn${videoMode === m ? ' on' : ''}`} onClick={() => setMode(m)}>
+              {label}
+            </button>
+          ))}
+        </div>
+
         <div className="cn-refs">
-          {refs.length === 0 ? (
-            <span className="muted small">ลากสาย Storyboard หรือ รูปภาพมาต่อเข้าด้านซ้าย</span>
+          {videoMode === 'reference' ? (
+            refs.length === 0 ? (
+              <span className="muted small">ลากสาย Storyboard หรือ รูปภาพมาต่อเข้าด้านซ้าย</span>
+            ) : (
+              refs.map((r, idx) => (
+                <div key={edges[idx]?.id ?? idx} className={`cn-ref-chip${!r.path ? ' missing' : ''}`}>
+                  <span className="cn-ref-tag">{refTag(videoModel, idx + 1) ?? `ภาพ ${idx + 1}`}</span>
+                  <span className="cn-ref-name" title={r.name}>{kindShort[r.kind]} · {r.name}</span>
+                  {!r.path && <AlertIcon size={12} />}
+                  {refs.length > 1 && (
+                    <span className="cn-ref-arrows nodrag">
+                      <button type="button" disabled={idx === 0} aria-label="เลื่อนขึ้น" onClick={() => onReorderEdge(id, edges[idx].id, -1)}>
+                        <ArrowUpIcon size={10} />
+                      </button>
+                      <button type="button" disabled={idx === refs.length - 1} aria-label="เลื่อนลง" onClick={() => onReorderEdge(id, edges[idx].id, 1)}>
+                        <ArrowDownIcon size={10} />
+                      </button>
+                    </span>
+                  )}
+                </div>
+              ))
+            )
           ) : (
-            refs.map((r, idx) => (
-              <div key={edges[idx]?.id ?? idx} className={`cn-ref-chip${!r.path ? ' missing' : ''}`}>
-                <span className="cn-ref-tag">{refTag(videoModel, idx + 1) ?? `ภาพ ${idx + 1}`}</span>
-                <span className="cn-ref-name" title={r.name}>{kindShort[r.kind]} · {r.name}</span>
-                {!r.path && <AlertIcon size={12} />}
-                {refs.length > 1 && (
-                  <span className="cn-ref-arrows nodrag">
-                    <button type="button" disabled={idx === 0} aria-label="เลื่อนขึ้น" onClick={() => onReorderEdge(id, edges[idx].id, -1)}>
-                      <ArrowUpIcon size={10} />
-                    </button>
-                    <button type="button" disabled={idx === refs.length - 1} aria-label="เลื่อนลง" onClick={() => onReorderEdge(id, edges[idx].id, 1)}>
-                      <ArrowDownIcon size={10} />
-                    </button>
-                  </span>
-                )}
+            <>
+              <div className={`cn-ref-chip${!frames?.first?.path ? ' missing' : ''}`}>
+                <span className="cn-ref-tag">{videoMode === 'image' ? 'Image' : 'Start'}</span>
+                <span className="cn-ref-name">{frames?.first?.name ?? 'ยังไม่ต่อสาย (จุดบน)'}</span>
+                {!frames?.first?.path && <AlertIcon size={12} />}
               </div>
-            ))
+              {videoMode === 'start-end' && (
+                <div className={`cn-ref-chip${!frames?.last?.path ? ' missing' : ''}`}>
+                  <span className="cn-ref-tag">End</span>
+                  <span className="cn-ref-name">{frames?.last?.name ?? 'ยังไม่ต่อสาย (จุดล่าง)'}</span>
+                  {!frames?.last?.path && <AlertIcon size={12} />}
+                </div>
+              )}
+            </>
           )}
         </div>
 

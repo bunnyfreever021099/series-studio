@@ -6,11 +6,12 @@ import { basename, dirname, join, extname, relative, resolve, sep } from 'node:p
 import { randomUUID } from 'node:crypto'
 import * as D from './db.ts'
 import { ASSET_KINDS, type AssetKind } from '../shared/fields.ts'
-import type { ImageRef } from '../shared/types.ts'
+import type { AudioRef, ImageRef } from '../shared/types.ts'
 import { getSettings, updateSettings, IMAGE_MODELS, VIDEO_MODELS, IMAGE_PROVIDERS, VIDEO_PROVIDERS } from './settings.ts'
 import { secrets, mask } from './secrets.ts'
 import * as OR from './openrouter.ts'
 import * as WS from './wavespeed.ts'
+import * as AUD from './audios.ts'
 import * as AI from './ai.ts'
 import * as K from './knowledge.ts'
 import * as P from './prompts.ts'
@@ -246,6 +247,12 @@ app.post('/api/assets/:id/duplicate', async (c) => {
     }
     data.viz3dAlbum = album.flatMap((sh) => { const p = copyV(sh.path); return p ? [{ ...sh, path: p }] : [] })
   }
+  const auds = (a.data.audioFiles as AudioRef[] | undefined) ?? []
+  if (auds.length) {
+    data.audioFiles = auds.flatMap((au) => { const p = copy(au.path); return p ? [{ ...au, path: p }] : [] })
+    const pickA = a.data.activeAudio as string | undefined
+    data.activeAudio = pickA && moved[pickA] ? moved[pickA] : null
+  }
   return c.json(D.updateAsset(b.id, { data, images }), 201)
 })
 
@@ -275,6 +282,53 @@ app.delete('/api/assets/:id/images', async (c) => {
   const abs = resolve(D.DATA_DIR, path)
   if (a.images.some((i) => i.path === path) && abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
   return c.json(D.updateAsset(a.id, { images: a.images.filter((i) => i.path !== path) }))
+})
+
+// ---------- audio asset files (upload / pick active / delete) ----------
+app.post('/api/assets/:id/audio-files', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a || a.kind !== 'audios') return c.json(notFound, 404)
+  const form = await c.req.formData()
+  const files = form.getAll('files').filter((f): f is File => f instanceof File)
+  if (!files.length) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const dir = join(D.DATA_DIR, 'series', a.seriesId, 'audios', a.id)
+  mkdirSync(dir, { recursive: true })
+  const list = ((a.data.audioFiles as AudioRef[] | undefined) ?? []).slice()
+  for (const f of files) {
+    const ext = extname(f.name).toLowerCase()
+    if (!ATT.AUDIO_EXT.has(ext)) return c.json({ error: `ไฟล์ ${f.name} ไม่ใช่ไฟล์เสียงที่รองรับ` }, 400)
+    const file = join(dir, `${Date.now()}_${randomUUID().slice(0, 8)}${ext}`)
+    writeFileSync(file, Buffer.from(await f.arrayBuffer()))
+    const meta = await ATT.audioMeta(file)
+    list.push({
+      path: relative(D.DATA_DIR, file),
+      name: f.name,
+      addedAt: new Date().toISOString(),
+      duration: meta.duration,
+      size: meta.size,
+    })
+  }
+  const activeAudio = (a.data.activeAudio as string | undefined) || list[0]?.path || null
+  return c.json(D.updateAsset(a.id, { data: { audioFiles: list, activeAudio } }))
+})
+app.put('/api/assets/:id/audio-files/active', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a || a.kind !== 'audios') return c.json(notFound, 404)
+  const { path } = await c.req.json<{ path: string }>()
+  const list = (a.data.audioFiles as AudioRef[] | undefined) ?? []
+  if (!list.some((x) => x.path === path)) return c.json({ error: 'ไม่พบไฟล์เสียงนี้' }, 404)
+  return c.json(D.updateAsset(a.id, { data: { activeAudio: path } }))
+})
+app.delete('/api/assets/:id/audio-files', async (c) => {
+  const a = D.getAsset(c.req.param('id'))
+  if (!a || a.kind !== 'audios') return c.json(notFound, 404)
+  const { path } = await c.req.json<{ path: string }>()
+  const list = (a.data.audioFiles as AudioRef[] | undefined) ?? []
+  const abs = resolve(D.DATA_DIR, path)
+  if (list.some((x) => x.path === path) && abs.startsWith(resolve(D.DATA_DIR)) && existsSync(abs)) rmSync(abs)
+  const next = list.filter((x) => x.path !== path)
+  const activeAudio = a.data.activeAudio === path ? (next[next.length - 1]?.path ?? null) : (a.data.activeAudio ?? null)
+  return c.json(D.updateAsset(a.id, { data: { audioFiles: next, activeAudio } }))
 })
 
 // ---------- landmark pictures (one spot of a location; see landmarks.ts) ----------
@@ -457,6 +511,41 @@ app.patch('/api/scenes/:id', async (c) => {
   return s ? c.json(s) : c.json(notFound, 404)
 })
 app.delete('/api/scenes/:id', (c) => (D.deleteScene(c.req.param('id')) ? c.json({ ok: true }) : c.json(notFound, 404)))
+app.post('/api/scenes/:id/frames', async (c) => {
+  const sc = D.getScene(c.req.param('id'))
+  if (!sc) return c.json(notFound, 404)
+  const ep = D.getEpisode(sc.episodeId)!
+  const form = await c.req.formData()
+  const slot = String(form.get('slot') ?? '')
+  if (slot !== 'first' && slot !== 'last') return c.json({ error: 'slot ต้องเป็น first หรือ last' }, 400)
+  const file = form.get('file')
+  if (!(file instanceof File)) return c.json({ error: 'ไม่มีไฟล์' }, 400)
+  const ext = extname(file.name).toLowerCase() || IMG_MIME[file.type] || ''
+  if (!IMG_EXT.has(ext)) return c.json({ error: `ไฟล์ ${file.name || '(ไม่มีชื่อ)'} ไม่ใช่รูปภาพ` }, 400)
+  if (file.size > 25 * 1024 * 1024) return c.json({ error: `ไฟล์ ${file.name} ใหญ่เกิน 25 MB` }, 400)
+  const dir = join(D.DATA_DIR, 'series', ep.seriesId, 'scenes', sc.id, 'frames')
+  mkdirSync(dir, { recursive: true })
+  const dst = join(dir, `${slot}_${Date.now()}_${randomUUID().slice(0, 8)}${ext}`)
+  writeFileSync(dst, Buffer.from(await file.arrayBuffer()))
+  const key = slot === 'first' ? 'firstFrame' : 'lastFrame'
+  const rel = relative(D.DATA_DIR, dst)
+  return c.json(D.updateScene(sc.id, { data: { [key]: { path: rel, name: file.name || `${slot}${ext}`, source: 'upload' } } }), 201)
+})
+app.delete('/api/scenes/:id/frames', async (c) => {
+  const sc = D.getScene(c.req.param('id'))
+  if (!sc) return c.json(notFound, 404)
+  const ep = D.getEpisode(sc.episodeId)!
+  const { slot } = await c.req.json<{ slot?: string }>()
+  if (slot !== 'first' && slot !== 'last') return c.json({ error: 'slot ต้องเป็น first หรือ last' }, 400)
+  const key = slot === 'first' ? 'firstFrame' : 'lastFrame'
+  const cur = sc.data[key] as { path?: string } | null | undefined
+  if (cur?.path) {
+    const ownDir = resolve(D.DATA_DIR, 'series', ep.seriesId, 'scenes', sc.id, 'frames')
+    const abs = resolve(D.DATA_DIR, cur.path)
+    if (abs.startsWith(ownDir + '/') && existsSync(abs)) rmSync(abs)
+  }
+  return c.json(D.updateScene(sc.id, { data: { [key]: null } }))
+})
 app.post('/api/scenes/:id/storyboards', async (c) => {
   const form = await c.req.formData()
   const files = form.getAll('files').filter((f): f is File => f instanceof File)
@@ -575,6 +664,24 @@ app.post('/api/settings/wavespeed-key/test', async (c) => {
     return c.json({ ok: false, error: (e as Error).message })
   }
 })
+app.get('/api/audio-models', (c) => c.json(AUD.AUDIO_MODELS))
+app.post('/api/generate/audio/:id/plan', async (c) => {
+  try {
+    return c.json(AUD.planAudio(c.req.param('id'), await c.req.json<AUD.AudioGenInput>()))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.post('/api/generate/audio/:id', async (c) => {
+  const b = await c.req.json<AUD.AudioGenInput & { confirm?: boolean }>()
+  if (b.confirm !== true) return c.json({ error: 'ต้องกดยืนยันก่อนสร้างเสียง' }, 400)
+  try {
+    return c.json(AUD.startAudio(c.req.param('id'), b), 202)
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+
 app.get('/api/catalog', async (c) => {
   try {
     return c.json(await OR.modelCatalog())
@@ -675,7 +782,7 @@ app.post('/api/scenes/:id/suggest', async (c) => {
 })
 
 // ---------- image generation (phase 3) ----------
-const isTarget = (k: string): k is IMG.Target => k === 'asset' || k === 'scene' || k === 'landmark' || k === 'outfit'
+const isTarget = (k: string): k is IMG.Target => k === 'asset' || k === 'scene' || k === 'landmark' || k === 'outfit' || k === 'frame'
 app.get('/api/generate/image/:kind/:id/plan', (c) => {
   const k = c.req.param('kind')
   if (!isTarget(k)) return c.json(notFound, 404)

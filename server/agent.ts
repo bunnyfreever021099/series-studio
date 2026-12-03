@@ -1,8 +1,8 @@
 // AI assistant in the right-hand chat. It can read the whole series and PROPOSE changes;
 // every write becomes a proposal card that the user approves or rejects. It cannot generate images or videos.
+import { mkdirSync, copyFileSync, existsSync, statSync, rmSync } from 'node:fs'
+import { join, relative, extname, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { rmSync } from 'node:fs'
-import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { AssistantMessage, Context, Message, Tool, ToolCall } from '@earendil-works/pi-ai'
 import * as D from './db.ts'
@@ -11,8 +11,8 @@ import { knowledgeFor, listKnowledge, readKnowledge } from './knowledge.ts'
 import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, sceneMood, type AssetKind } from '../shared/fields.ts'
 import type { Data, Scene } from '../shared/types.ts'
 import * as H from './history.ts'
-import { mainImage, landmarkImage, locationImageKind, outfitList, outfitImage } from '../shared/mainImage.ts'
-import { sceneRefs, validateForModel, promptStyle, refTag } from '../shared/validate.ts'
+import { mainImage, landmarkImage, locationImageKind, outfitList, outfitImage, audioFiles, mainAudio } from '../shared/mainImage.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, promptStyle, refTag } from '../shared/validate.ts'
 import { sceneLayout, gridLine, panelFormat, sheetStyle } from '../shared/storyboardLayout.ts'
 import { getSettings } from './settings.ts'
 import { withSkills, type FileRef } from '../shared/skills.ts'
@@ -44,7 +44,7 @@ export const seriesEvents = new EventEmitter()
 seriesEvents.setMaxListeners(100)
 
 // ---------------------------------------------------------------- tools
-const KIND_OF: Record<string, AssetKind> = { character: 'characters', location: 'locations', prop: 'props' }
+const KIND_OF: Record<string, AssetKind> = { character: 'characters', location: 'locations', prop: 'props', audio: 'audios' }
 const fieldKeys = (groups: { fields: { key: string }[] }[]) => groups.flatMap((g) => g.fields.map((f) => f.key))
 const fieldDoc = (groups: { fields: { key: string; label: string; type: string }[] }[]) =>
   groups.flatMap((g) => g.fields.map((f) => `${f.key} (${f.label}${f.type === 'chips' || f.type === 'list' ? ', array of strings' : ''})`)).join('; ')
@@ -56,16 +56,29 @@ const fieldsParam = (doc: string) => ({ type: 'object', description: `Field valu
 export const TOOLS: Tool[] = [
   { name: 'get_overview', description: 'Read the whole series: details, every character/location/prop with all fields, episodes and scenes with ids.', parameters: obj({}) },
   { name: 'propose_update_series', description: 'Propose changes to the series title or details (logline, synopsis, genres, lore, visual style…).', parameters: obj({ title: str('New title (optional)'), fields: fieldsParam(fieldDoc(SERIES_FIELDS)) }) },
-  ...(['character', 'location', 'prop'] as const).flatMap((k) => [
+  ...(['character', 'location', 'prop', 'audio'] as const).flatMap((k) => [
     {
       name: `propose_create_${k}`,
       description: `Propose a new ${k} for the series.`,
-      parameters: obj({ name: str(`${k} name`), fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)), sheetPrompt: str('English image prompt for its sheet (optional; read_knowledge-style rules: get_prompt_guide is for scenes only)') }, ['name']),
+      parameters: obj({
+        name: str(`${k} name`),
+        fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)),
+        ...(k === 'audio'
+          ? { attachFromChat: str('optional path of an audio file attached in chat to save into this audio asset') }
+          : { sheetPrompt: str('English image prompt for its sheet (optional; read_knowledge-style rules: get_prompt_guide is for scenes only)') }),
+      }, ['name']),
     },
     {
       name: `propose_update_${k}`,
       description: `Propose changes to an existing ${k} (use its id from get_overview). Only include fields that change.`,
-      parameters: obj({ id: str(`${k} id`), name: str('new name (optional)'), fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)), sheetPrompt: str('new English image prompt for its sheet (optional)') }, ['id']),
+      parameters: obj({
+        id: str(`${k} id`),
+        name: str('new name (optional)'),
+        fields: fieldsParam(fieldDoc(ASSET_META[KIND_OF[k]].fields)),
+        ...(k === 'audio'
+          ? { attachFromChat: str('optional path of an audio file attached in chat to save into this audio asset') }
+          : { sheetPrompt: str('new English image prompt for its sheet (optional)') }),
+      }, ['id']),
     },
   ]),
   { name: 'propose_create_episode', description: 'Propose a new episode.', parameters: obj({ title: str('episode title (Thai)'), synopsis: str('episode synopsis (Thai)') }, ['title']) },
@@ -88,6 +101,7 @@ export const TOOLS: Tool[] = [
         locationId: str('location id'),
         landmarks: { type: 'array', items: { type: 'string' }, description: 'landmark names of that location' },
         propIds: { type: 'array', items: { type: 'string' } },
+        audioIds: { type: 'array', items: { type: 'string' }, description: 'audio asset ids used in this scene' },
       },
       ['episodeId', 'title', 'description'],
     ),
@@ -99,6 +113,7 @@ export const TOOLS: Tool[] = [
       id: str('scene id'), title: str(''), description: str(''), dialogue: str(''), duration: { type: 'integer' },
       characterIds: { type: 'array', items: { type: 'string' } }, locationId: str(''), landmarks: { type: 'array', items: { type: 'string' } },
       propIds: { type: 'array', items: { type: 'string' } },
+      audioIds: { type: 'array', items: { type: 'string' }, description: 'audio asset ids used in this scene' },
       outfits: { type: 'object', additionalProperties: { type: 'string' }, description: 'which outfit each character wears in this scene: { "<character id>": "<outfit id>" } — "" = the main outfit. Outfit ids are in get_overview (characters[].outfits).' },
       moodTags: { type: 'array', items: { type: 'string' }, description: 'mood/tone tags for this scene ([] removes scene tags)' },
       moodNote: str('atmosphere, lighting, color tone, pacing and ambient sound note for this scene ("" clears)'),
@@ -207,22 +222,51 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   const style = promptStyle(model)
   const gemini = style === 'gemini'
   const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId)
+  const audioById = Object.fromEntries(D.listAssets(seriesId, 'audios').map((a) => [a.id, a]))
+  const attachedAudios = (sc.audioIds ?? []).map((id, i) => {
+    const a = audioById[id]
+    const f = a ? mainAudio(a) : null
+    return {
+      ...(style === 'magi2' ? { tag: `@Audio${i + 1}` } : { order: i + 1 }),
+      name: a?.name ?? id,
+      category: typeof a?.data.category === 'string' ? a.data.category : undefined,
+      description: typeof a?.data.description === 'string' ? a.data.description : undefined,
+      duration: f?.duration ?? null,
+    }
+  })
+  const hasFirstFrame = !!(sc.data.firstFrame as { path?: string } | null | undefined)?.path
+  const hasLastFrame = !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path
+  const videoMode = normalizeVideoMode(sc.data.videoMode, hasLastFrame)
   return {
-    kind, scene: sc.title, duration: sc.duration, aspect, videoModel: model,
-    ...(sc.data.useStoryboard === false ? {} : { storyboardGrid: { panels: layout.panels, columns: layout.cols, rows: layout.rows, note: 'each shot covers one or more consecutive panels — say which' } }),
+    kind, scene: sc.title, duration: sc.duration, aspect, videoModel: model, videoMode,
+    ...(videoMode !== 'reference' ? {} : { storyboardGrid: { panels: layout.panels, columns: layout.cols, rows: layout.rows, note: 'each shot covers one or more consecutive panels — say which' } }),
     ...(hasMood ? { moodAndTone } : {}),
-    attachedReferences: refs.map((r) => ({
-      ...(gemini ? { order: r.n } : { tag: refTag(model, r.n) }), kind: r.kind, name: r.name,
-      ...(r.outfit ? { outfit: r.outfit, ...(r.outfitByText ? { outfitInWords: r.outfitByText } : {}) } : {}),
-      ...(r.kind === 'location' && r.id && byId[r.id] ? { imageKind: locationImageKind(byId[r.id]) } : {}),
-    })),
-    note: (gemini
-      ? 'Gemini Omni: name each image in words, never @img or numbers. Lines go with the dialogue the user wrote, word for word.'
-      : style === 'wan'
-        ? 'Wan 3.0: cite each image as "Image N" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word; write "No dialogue." when nobody speaks.'
-        : style === 'magi2'
-          ? 'MAGI-2: cite each image as "@ImageN" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word.'
-          : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.') +
+    ...(videoMode !== 'reference'
+      ? {
+          i2vFrames: {
+            firstFrame: hasFirstFrame,
+            ...(videoMode === 'start-end' ? { lastFrame: hasLastFrame } : {}),
+          },
+        }
+      : {
+          attachedReferences: refs.map((r) => ({
+            ...(gemini ? { order: r.n } : { tag: refTag(model, r.n) }), kind: r.kind, name: r.name,
+            ...(r.outfit ? { outfit: r.outfit, ...(r.outfitByText ? { outfitInWords: r.outfitByText } : {}) } : {}),
+            ...(r.kind === 'location' && r.id && byId[r.id] ? { imageKind: locationImageKind(byId[r.id]) } : {}),
+          })),
+          ...(attachedAudios.length ? { attachedAudios } : {}),
+        }),
+    note: (videoMode === 'image'
+      ? 'Image mode (1 locked starting image): do NOT write @img or @Image tags; describe motion, camera, acting, dialogue and sound starting from that single locked image.'
+      : videoMode === 'start-end'
+        ? 'Start → End mode (2 locked frames): do NOT write @img or @Image tags; describe the smooth motion, camera, acting, dialogue and sound transitioning from the Start Frame to the End Frame.'
+        : gemini
+          ? 'Gemini Omni: name each image in words, never @img or numbers. Lines go with the dialogue the user wrote, word for word.'
+          : style === 'wan'
+            ? 'Wan 3.0: cite each image as "Image N" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word; write "No dialogue." when nobody speaks.'
+            : style === 'magi2'
+              ? 'MAGI-2: cite each image as "@ImageN" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word.'
+              : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.') +
       (hasMood ? ' Translate moodAndTone (tags, note, per-character acting) into concrete expressions, posture, lighting, color temperature and ambient sound.' : ''),
     currentPrompt: String(sc.data.videoPrompt ?? ''),
     rules: gemini
@@ -264,9 +308,17 @@ function takeSummary(sc: Scene) {
 export function overview(seriesId: string) {
   const s = D.getSeries(seriesId)!
   const pick = (d: Data) =>
-    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|outfits|mainImageKind|useStoryboard|scene3d|viz3dAlbum|canvas)$/.test(k) && v !== '' && v != null))
+    Object.fromEntries(Object.entries(d).filter(([k, v]) => !/(Prompt|sheets|activeSheet|storyboards|activeStoryboard|takes|activeTake|landmarkViews|outfits|mainImageKind|useStoryboard|scene3d|viz3dAlbum|canvas|audioFiles|activeAudio)$/.test(k) && v !== '' && v != null))
   const assets = (k: AssetKind) =>
     D.listAssets(seriesId, k).map((a) => {
+      if (k === 'audios') {
+        const ma = mainAudio(a)
+        return {
+          id: a.id, name: a.name, fields: pick(a.data),
+          hasAudioFile: !!ma,
+          audioDuration: ma?.duration ?? null,
+        }
+      }
       const m = mainImage(a)
       return {
         id: a.id, name: a.name, fields: pick(a.data),
@@ -291,13 +343,15 @@ export function overview(seriesId: string) {
     characters: assets('characters'),
     locations: assets('locations'),
     props: assets('props'),
+    audios: assets('audios'),
     episodes: D.listEpisodes(seriesId).map((e) => ({
       id: e.id, number: e.number, title: e.title, synopsis: e.data.synopsis ?? '',
       scenes: D.listScenes(e.id).map((sc) => ({
         id: sc.id, order: sc.sort, title: sc.title, description: sc.description, dialogue: sc.dialogue, duration: sc.duration,
-        characterIds: sc.characterIds, locationId: sc.locationId, landmarks: sc.landmarks, propIds: sc.propIds,
+        characterIds: sc.characterIds, locationId: sc.locationId, landmarks: sc.landmarks, propIds: sc.propIds, audioIds: sc.audioIds,
         hasStoryboardPrompt: !!sc.data.storyboardPrompt, hasStoryboard: !!((sc.data.storyboards as unknown[] | undefined) ?? []).length,
         hasVideoPrompt: !!sc.data.videoPrompt,
+        videoMode: normalizeVideoMode(sc.data.videoMode, !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path),
         takes: takeSummary(sc),
         // outfit per character in this scene (characters not listed wear their main outfit)
         outfits: (sc.data.outfits as Record<string, string> | undefined) ?? {},
@@ -354,7 +408,7 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
     const x = D.getAsset(String(id))
     return x && x.seriesId === seriesId && x.kind === kind ? x : null
   }
-  const m = call.name.match(/^propose_(create|update)_(character|location|prop)$/)
+  const m = call.name.match(/^propose_(create|update)_(character|location|prop|audio)$/)
   if (call.name === 'propose_update_series') {
     const s = D.getSeries(seriesId)!
     const fields = cleanFields('series', a.fields)
@@ -364,14 +418,21 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
   } else if (m) {
     const kind = KIND_OF[m[2]]
     const fields = cleanFields(kind, a.fields)
+    let attachFromChat: string | undefined
+    if (kind === 'audios' && a.attachFromChat) {
+      const p = String(a.attachFromChat)
+      ATT.check(seriesId, p)
+      if (!ATT.isAudio(p)) return { text: `error: ${p} is not an audio file` }
+      attachFromChat = p
+    }
     if (m[1] === 'create') {
       if (!a.name) return { text: 'error: name is required' }
-      args = { kind, name: String(a.name), fields, sheetPrompt: a.sheetPrompt ? String(a.sheetPrompt) : undefined }
+      args = { kind, name: String(a.name), fields, sheetPrompt: a.sheetPrompt ? String(a.sheetPrompt) : undefined, ...(attachFromChat ? { attachFromChat } : {}) }
       summary = `เพิ่ม${ASSET_META[kind].single} "${String(a.name)}"`
     } else {
       const x = assetIn(a.id, kind)
       if (!x) return { text: `error: no ${m[2]} with id ${String(a.id)} — call get_overview for ids` }
-      args = { kind, id: x.id, name: a.name ? String(a.name) : undefined, fields, sheetPrompt: a.sheetPrompt != null ? String(a.sheetPrompt) : undefined }
+      args = { kind, id: x.id, name: a.name ? String(a.name) : undefined, fields, sheetPrompt: a.sheetPrompt != null ? String(a.sheetPrompt) : undefined, ...(attachFromChat ? { attachFromChat } : {}) }
       before = { name: x.name, ...Object.fromEntries(Object.keys(fields).map((k) => [k, x.data[k] ?? null])), ...(args.sheetPrompt !== undefined ? { sheetPrompt: x.data.sheetPrompt ?? '' } : {}) }
       summary = `แก้${ASSET_META[kind].single} "${x.name}"`
     }
@@ -404,6 +465,7 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
     if (a.duration !== undefined) patch.duration = Math.max(1, Math.floor(Number(a.duration) || 1))
     if (a.characterIds !== undefined) patch.characterIds = ids(a.characterIds, 'characters')
     if (a.propIds !== undefined) patch.propIds = ids(a.propIds, 'props')
+    if (a.audioIds !== undefined) patch.audioIds = ids(a.audioIds, 'audios')
     if (a.locationId !== undefined) {
       const loc = a.locationId ? assetIn(a.locationId, 'locations') : null
       if (a.locationId && !loc) bad.push(String(a.locationId))
@@ -464,7 +526,10 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
       const model = getSettings().videoModel
       const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
       const target = { ...(sc ?? { characterIds: [], locationId: null, propIds: [], landmarks: [], data: {} }), ...patch } as Scene
-      const v = validateForModel(model, prompts.videoPrompt, sceneRefs(target, Object.fromEntries(all.map((x) => [x.id, x.name])), Object.fromEntries(all.map((x) => [x.id, x]))), target.duration ?? 8)
+      const vm = normalizeVideoMode(target.data?.videoMode, !!(target.data?.lastFrame as { path?: string } | null | undefined)?.path)
+      const v = vm === 'reference'
+        ? validateForModel(model, prompts.videoPrompt, sceneRefs(target, Object.fromEntries(all.map((x) => [x.id, x.name])), Object.fromEntries(all.map((x) => [x.id, x]))), target.duration ?? 8)
+        : validateI2VPrompt(prompts.videoPrompt, target.duration ?? 8, vm === 'start-end')
       if (v.errors.length) checkerNote = ` Prompt checker found ${v.errors.length} error(s) for ${model}: ${v.errors.join(' | ')} — fix them with a new proposal.`
       else if (v.warnings.length) checkerNote = ` Prompt checker warnings: ${v.warnings.join(' | ')}`
     }
@@ -605,12 +670,37 @@ function decide(id: string, approve: boolean, generationId?: string): Proposal {
     if (p.tool === 'propose_update_series') {
       D.updateSeries(p.seriesId, { title: a.title as string | undefined, data: a.fields as Data })
       result = p.seriesId
-    } else if (/^propose_create_(character|location|prop)$/.test(p.tool)) {
+    } else if (/^propose_create_(character|location|prop|audio)$/.test(p.tool)) {
       const x = D.createAsset(p.seriesId, a.kind as AssetKind, String(a.name))
-      D.updateAsset(x.id, { data: { ...(a.fields as Data), ...(a.sheetPrompt !== undefined ? { sheetPrompt: a.sheetPrompt } : {}) } })
+      const extraData: Data = { ...(a.fields as Data), ...(a.sheetPrompt !== undefined ? { sheetPrompt: a.sheetPrompt } : {}) }
+      if (a.kind === 'audios' && typeof a.attachFromChat === 'string') {
+        const src = ATT.check(p.seriesId, a.attachFromChat)
+        const dir = join(D.DATA_DIR, 'series', p.seriesId, 'audios', x.id)
+        mkdirSync(dir, { recursive: true })
+        const dst = join(dir, `${Date.now()}_${randomUUID().slice(0, 8)}${extname(src)}`)
+        copyFileSync(src, dst)
+        const rel = relative(D.DATA_DIR, dst)
+        extraData.audioFiles = [{ path: rel, name: basename(src), addedAt: new Date().toISOString(), duration: null, size: statSync(dst).size }]
+        extraData.activeAudio = rel
+      }
+      D.updateAsset(x.id, { data: extraData })
       result = x.id
-    } else if (/^propose_update_(character|location|prop)$/.test(p.tool)) {
-      D.updateAsset(String(a.id), { name: a.name as string | undefined, data: { ...(a.fields as Data), ...(a.sheetPrompt !== undefined ? { sheetPrompt: a.sheetPrompt } : {}) } })
+    } else if (/^propose_update_(character|location|prop|audio)$/.test(p.tool)) {
+      const cur = D.getAsset(String(a.id))
+      if (!cur) throw new Error('ไม่พบข้อมูล')
+      const extraData: Data = { ...(a.fields as Data), ...(a.sheetPrompt !== undefined ? { sheetPrompt: a.sheetPrompt } : {}) }
+      if (a.kind === 'audios' && typeof a.attachFromChat === 'string') {
+        const src = ATT.check(p.seriesId, a.attachFromChat)
+        const dir = join(D.DATA_DIR, 'series', p.seriesId, 'audios', cur.id)
+        mkdirSync(dir, { recursive: true })
+        const dst = join(dir, `${Date.now()}_${randomUUID().slice(0, 8)}${extname(src)}`)
+        copyFileSync(src, dst)
+        const rel = relative(D.DATA_DIR, dst)
+        const list = [...audioFiles(cur), { path: rel, name: basename(src), addedAt: new Date().toISOString(), duration: null, size: statSync(dst).size }]
+        extraData.audioFiles = list
+        if (!cur.data.activeAudio) extraData.activeAudio = rel
+      }
+      D.updateAsset(String(a.id), { name: a.name as string | undefined, data: extraData })
       result = String(a.id)
     } else if (p.tool === 'propose_create_episode') {
       const e = D.createEpisode(p.seriesId, String(a.title))
@@ -791,6 +881,12 @@ async function userMessage(seriesId: string, userText: string, skills: string[],
     if (ATT.isImage(f.path)) {
       content.push({ type: 'text', text: `Attached image "${f.name}":` })
       content.push({ type: 'image', data: `file:${f.path}`, mimeType: 'image/webp' })
+    } else if (ATT.isAudio(f.path)) {
+      const meta = await ATT.audioMeta(abs)
+      content.push({
+        type: 'text',
+        text: `=== Attached audio "${f.name}" ===\npath: ${f.path}\nduration: ${meta.duration != null ? `${meta.duration}s` : 'unknown'}\ncodec: ${meta.codec ?? 'unknown'}\nsampleRate: ${meta.sampleRate ?? 'unknown'}\nsize: ${meta.size} bytes\n(You can save this audio into the series using propose_create_audio or propose_update_audio with attachFromChat="${f.path}")\n=== end of audio ===`,
+      })
     } else content.push({ type: 'text', text: `=== Attached file "${f.name}" ===\n${await ATT.documentText(abs)}\n=== end of "${f.name}" ===` })
   }
   return { role: 'user', content, timestamp: Date.now() }

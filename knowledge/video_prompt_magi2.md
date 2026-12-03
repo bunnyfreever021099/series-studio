@@ -4,6 +4,7 @@ For `sand-ai/magi-2/reference-to-video` on WaveSpeed AI (1080p, 4–30 seconds, 
 
 ## Reference Citations
 - Cite attached images in send order as `@Image1`, `@Image2`, ... (never use Seedance `@img` tags).
+- Cite attached audio clips (up to 5) in send order as `@Audio1`, `@Audio2`, ... in `【Reference Asset Roles】` and `【Sound】` (e.g. `@Audio1 is the character's voice reference`, `match speech tone/rhythm to @Audio1`).
 - Assign one clear role per line for every attached image:
   - **Storyboard**: state clearly to use `@ImageN` only as shot/blocking guidance and not to copy its pencil-sketch style, panel borders, or layout.
   - **Previous frame**: state that the clip continues directly from `@ImageN` with matching positions, facing, outfits, and lighting.

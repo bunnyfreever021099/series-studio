@@ -5,6 +5,7 @@ import { SparklesFillIcon } from '@primer/octicons-react'
 import { api2, type CanvasSuggestResponse } from '../../api.ts'
 import { PromptBox, RefList, ValidationView } from '../suggest.tsx'
 import { toRefItems, type CanvasRefInput } from '../../../../shared/canvas.ts'
+import type { VideoMode } from '../../../../shared/validate.ts'
 
 function AiSuggestError({ message }: { message: string }) {
   const needsLogin = /ChatGPT|ACP|ตั้งค่า|โมเดลแชต|ยังไม่ได้ติดตั้ง|คำสั่งของ agent/.test(message)
@@ -24,6 +25,10 @@ function AiSuggestError({ message }: { message: string }) {
 export function CanvasSuggestDialog({
   sceneId,
   target,
+  videoMode,
+  frameRole,
+  hasFirstFrame,
+  hasLastFrame,
   refs,
   layout,
   currentPrompt,
@@ -33,7 +38,11 @@ export function CanvasSuggestDialog({
   onClose,
 }: {
   sceneId: string
-  target: 'storyboard' | 'video'
+  target: 'storyboard' | 'frame' | 'video'
+  videoMode?: VideoMode
+  frameRole?: 'first' | 'last'
+  hasFirstFrame?: boolean
+  hasLastFrame?: boolean
   refs: CanvasRefInput[]
   layout?: string
   currentPrompt: string
@@ -56,6 +65,10 @@ export function CanvasSuggestDialog({
     try {
       const r = await api2.suggestCanvas(sceneId, {
         target,
+        ...(videoMode ? { videoMode } : {}),
+        ...(frameRole ? { frameRole } : {}),
+        ...(hasFirstFrame !== undefined ? { hasFirstFrame } : {}),
+        ...(hasLastFrame !== undefined ? { hasLastFrame } : {}),
         refs,
         ...(layout ? { layout } : {}),
         mode: hasExisting ? mode : 'fresh',
@@ -64,7 +77,7 @@ export function CanvasSuggestDialog({
         ...(note.trim() ? { userNote: note.trim() } : {}),
       })
       setRes(r)
-      setPrompt((target === 'storyboard' ? r.storyboardPrompt : r.videoPrompt) ?? '')
+      setPrompt((target === 'video' ? r.videoPrompt : r.storyboardPrompt) ?? '')
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -85,7 +98,9 @@ export function CanvasSuggestDialog({
     <Dialog
       title={
         <>
-          <SparklesFillIcon /> ให้ AI ช่วยคิด prompt {target === 'storyboard' ? 'Storyboard' : 'วิดีโอ'} (จากสายที่ต่อบน Canvas)
+          <SparklesFillIcon /> ให้ AI ช่วยคิด prompt{' '}
+          {target === 'storyboard' ? 'Storyboard' : target === 'frame' ? (frameRole === 'last' ? 'End Frame' : 'ภาพเฟรม') : 'วิดีโอ'}{' '}
+          (จากสายที่ต่อบน Canvas)
         </>
       }
       width="xlarge"
@@ -162,10 +177,16 @@ export function CanvasSuggestDialog({
           <>
             {res.notes && <Flash>{res.notes}</Flash>}
             <PromptBox
-              label={target === 'storyboard' ? `Prompt storyboard (${res.panels ?? '?'} ช่อง)` : 'Prompt วิดีโอ'}
+              label={
+                target === 'storyboard'
+                  ? `Prompt storyboard (${res.panels ?? '?'} ช่อง)`
+                  : target === 'frame'
+                    ? 'Prompt ภาพเฟรม (1 ภาพ)'
+                    : 'Prompt วิดีโอ'
+              }
               value={prompt}
               onChange={setPrompt}
-              rows={target === 'storyboard' ? 9 : 16}
+              rows={target === 'video' ? 16 : 9}
             />
             {res.validation && <ValidationView v={res.validation} />}
           </>

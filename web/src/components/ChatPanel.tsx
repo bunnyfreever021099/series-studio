@@ -16,7 +16,7 @@ const FIELD_LABEL: Record<string, string> = Object.fromEntries(
 )
 Object.assign(FIELD_LABEL, {
   name: 'ชื่อ', title: 'ชื่อ', description: 'รายละเอียด', dialogue: 'บทพูด', duration: 'ความยาว (วิ)', characterIds: 'ตัวละคร',
-  locationId: 'สถานที่', landmarks: 'Landmark', propIds: 'พร็อพ', synopsis: 'เรื่องย่อ',
+  locationId: 'สถานที่', landmarks: 'Landmark', propIds: 'พร็อพ', audioIds: 'เสียง', attachFromChat: 'ไฟล์เสียงจากแชต', synopsis: 'เรื่องย่อ',
   storyboardPrompt: 'Prompt storyboard', videoPrompt: 'Prompt วิดีโอ', sheetPrompt: 'Prompt ภาพหลัก', outfits: 'ชุดในซีน',
   moodTags: 'Mood & Tone', moodNote: 'บรรยากาศ/แสง/เสียง', acting: 'การแสดงตัวละคร',
   model: 'โมเดล', estimate: 'ค่าใช้จ่าย', clip: 'คลิป', refs: 'ภาพอ้างอิง',
@@ -538,7 +538,7 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
             type="file"
             multiple
             hidden
-            accept=".png,.jpg,.jpeg,.webp,.gif,.txt,.md,.markdown,.csv,.tsv,.json,.srt,.vtt,.fountain,.html,.htm,.xml,.yaml,.yml,.pdf,.docx"
+            accept=".png,.jpg,.jpeg,.webp,.gif,.mp3,.wav,.m4a,.ogg,.flac,.aac,.txt,.md,.markdown,.csv,.tsv,.json,.srt,.vtt,.fountain,.html,.htm,.xml,.yaml,.yml,.pdf,.docx"
             onChange={(e) => {
               void addFiles([...(e.target.files ?? [])])
               e.target.value = ''
@@ -570,16 +570,24 @@ export default function ChatPanel({ seriesId, names }: { seriesId: string; names
   )
 }
 
-/** Attached files: image thumbnails and document names (with remove buttons while composing). */
+/** Attached files: image thumbnails, audio players, and document names (with remove buttons while composing). */
 function FileStrip({ files, uploading = 0, onRemove }: { files: { path: string; name: string }[]; uploading?: number; onRemove?: (path: string) => void }) {
   const isImg = (p: string) => /\.(png|jpe?g|webp|gif)$/i.test(p)
+  const isAud = (p: string) => /\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(p)
   return (
     <div className="file-strip">
       {files.map((f) => (
-        <span key={f.path} className={`file-chip${isImg(f.path) ? ' img' : ''}`} title={f.name}>
-          <a href={fileUrl(f.path)} target="_blank" rel="noreferrer">
-            {isImg(f.path) ? <img {...thumbProps(f.path, 160)} alt={f.name} /> : <><FileIcon size={14} /><span>{f.name}</span></>}
-          </a>
+        <span key={f.path} className={`file-chip${isImg(f.path) ? ' img' : isAud(f.path) ? ' aud' : ''}`} title={f.name}>
+          {isAud(f.path) ? (
+            <div className="file-audio-wrap">
+              <a href={fileUrl(f.path)} target="_blank" rel="noreferrer">{f.name}</a>
+              <audio controls preload="metadata" src={fileUrl(f.path)} className="chat-audio-player" />
+            </div>
+          ) : (
+            <a href={fileUrl(f.path)} target="_blank" rel="noreferrer">
+              {isImg(f.path) ? <img {...thumbProps(f.path, 160)} alt={f.name} /> : <><FileIcon size={14} /><span>{f.name}</span></>}
+            </a>
+          )}
           {onRemove && (
             <button type="button" aria-label={`เอา ${f.name} ออก`} onClick={() => onRemove(f.path)}>
               <XIcon size={12} />

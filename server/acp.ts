@@ -546,11 +546,16 @@ export async function runAcpChat(seriesId: string, userText: string, page: strin
     const fileParts: string[] = []
     for (const f of files) {
       const abs = ATT.check(seriesId, f.path)
-      fileParts.push(
-        ATT.isImage(f.path)
-          ? `Attached image "${f.name}": look at it with the series-studio view_image tool, path "${f.path}".`
-          : `=== Attached file "${f.name}" ===\n${await ATT.documentText(abs)}\n=== end of "${f.name}" ===`,
-      )
+      if (ATT.isImage(f.path)) {
+        fileParts.push(`Attached image "${f.name}": look at it with the series-studio view_image tool, path "${f.path}".`)
+      } else if (ATT.isAudio(f.path)) {
+        const meta = await ATT.audioMeta(abs)
+        fileParts.push(
+          `Attached audio "${f.name}": path "${f.path}", duration ${meta.duration != null ? `${meta.duration}s` : 'unknown'}, codec ${meta.codec ?? 'unknown'}, size ${meta.size} bytes. Use propose_create_audio or propose_update_audio with attachFromChat="${f.path}" to save it into an audio asset.`,
+        )
+      } else {
+        fileParts.push(`=== Attached file "${f.name}" ===\n${await ATT.documentText(abs)}\n=== end of "${f.name}" ===`)
+      }
     }
     const text = `${r.primed ? '' : primer(seriesId) + '\n\n'}(ผู้ใช้กำลังดูหน้า: ${page || 'รายละเอียดเรื่อง'})\n\n${attached ? attached + '\n\n## The user\'s message\n' : ''}${userText}${fileParts.length ? '\n\n' + fileParts.join('\n\n') : ''}`
     r.primed = true

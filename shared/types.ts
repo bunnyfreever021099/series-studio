@@ -6,6 +6,14 @@ export interface ImageRef {
   addedAt: string
 }
 
+export interface AudioRef {
+  path: string
+  name: string
+  addedAt: string
+  duration?: number | null
+  size?: number
+}
+
 export interface Series {
   id: string
   title: string
@@ -18,7 +26,7 @@ export interface Series {
 export interface Asset {
   id: string
   seriesId: string
-  kind: 'characters' | 'locations' | 'props'
+  kind: 'characters' | 'locations' | 'props' | 'audios'
   name: string
   sort: number
   data: Data
@@ -49,6 +57,7 @@ export interface Scene {
   locationId: string | null
   landmarks: string[]
   propIds: string[]
+  audioIds: string[]
   notes: string
   data: Data // storyboardPrompt, videoPrompt, …
   createdAt: string
@@ -56,5 +65,5 @@ export interface Scene {
 }
 
 export interface SeriesSummary extends Series {
-  counts: { characters: number; locations: number; props: number; episodes: number }
+  counts: { characters: number; locations: number; props: number; audios: number; episodes: number }
 }

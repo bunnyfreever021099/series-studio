@@ -2,7 +2,7 @@
 // prompt numbered like the images that will really be attached. Registered as hooks in db.ts.
 import * as D from './db.ts'
 import * as H from './history.ts'
-import { sceneRefs, promptStyle } from '../shared/validate.ts'
+import { sceneRefs, promptStyle, normalizeVideoMode } from '../shared/validate.ts'
 import { snapshot, sameRefs, syncPrompt, type RefSnap } from '../shared/refsync.ts'
 import { getSettings } from './settings.ts'
 import type { Scene } from '../shared/types.ts'
@@ -21,6 +21,7 @@ export function afterSceneUpdate(id: string, patch: Partial<Scene>) {
   if (busy) return
   const sc = D.getScene(id)
   if (!sc) return
+  if (normalizeVideoMode(sc.data.videoMode, !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path) !== 'reference') return
   const prompt = String(sc.data.videoPrompt ?? '')
   const refs = currentRefs(sc)
   if (!refs) return

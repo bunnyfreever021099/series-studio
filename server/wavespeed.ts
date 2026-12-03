@@ -10,6 +10,12 @@ const MIME_BY_EXT: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.aac': 'audio/aac',
 }
 
 function requireKey(): string {
@@ -78,25 +84,10 @@ export async function uploadMedia(absPath: string): Promise<string> {
   return downloadUrl
 }
 
-/** Submit a MAGI-2 Reference-to-Video task and return its prediction id. */
-export async function submitMagi2(o: {
-  prompt: string
-  imageAbsPaths: string[]
-  duration: number
-  aspect: string
-  audio: boolean
-}): Promise<{ jobId: string }> {
+/** Submit any WaveSpeed v3 prediction model and return its prediction id. */
+export async function submitPrediction(modelSlug: string, body: Record<string, unknown>): Promise<{ jobId: string }> {
   const key = requireKey()
-  const images = await Promise.all(o.imageAbsPaths.map((p) => uploadMedia(p)))
-  const body: Record<string, unknown> = {
-    prompt: o.prompt,
-    duration: o.duration,
-    aspect_ratio: o.aspect,
-    generate_audio: o.audio,
-  }
-  if (images.length) body.images = images
-
-  const r = await fetch(`${BASE}/sand-ai/magi-2/reference-to-video`, {
+  const r = await fetch(`${BASE}/${modelSlug}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -111,18 +102,67 @@ export async function submitMagi2(o: {
   return { jobId }
 }
 
+/** Submit a MAGI-2 Reference-to-Video task and return its prediction id. */
+export async function submitMagi2(o: {
+  prompt: string
+  imageAbsPaths: string[]
+  audioAbsPaths?: string[]
+  duration: number
+  aspect: string
+  audio: boolean
+}): Promise<{ jobId: string }> {
+  const [images, audios] = await Promise.all([
+    Promise.all(o.imageAbsPaths.map((p) => uploadMedia(p))),
+    Promise.all((o.audioAbsPaths ?? []).map((p) => uploadMedia(p))),
+  ])
+  const body: Record<string, unknown> = {
+    prompt: o.prompt,
+    duration: o.duration,
+    aspect_ratio: o.aspect,
+    generate_audio: o.audio,
+  }
+  if (images.length) body.images = images
+  if (audios.length) body.audios = audios
+  return submitPrediction('sand-ai/magi-2/reference-to-video', body)
+}
+
+/** Submit a MAGI-2 Image-to-Video (first frame + optional last frame) task and return its prediction id. */
+export async function submitMagi2I2V(o: {
+  prompt: string
+  firstImageAbsPath: string
+  lastImageAbsPath?: string
+  duration: number
+  aspect: string
+  audio: boolean
+}): Promise<{ jobId: string }> {
+  const [image, lastImage] = await Promise.all([
+    uploadMedia(o.firstImageAbsPath),
+    o.lastImageAbsPath ? uploadMedia(o.lastImageAbsPath) : Promise.resolve(undefined),
+  ])
+  const body: Record<string, unknown> = {
+    image,
+    ...(lastImage ? { last_image: lastImage } : {}),
+    prompt: o.prompt,
+    duration: o.duration,
+    aspect_ratio: o.aspect,
+    generate_audio: o.audio,
+  }
+  return submitPrediction('sand-ai/magi-2/image-to-video', body)
+}
+
 const TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504])
 const TERMINAL_ERRORS = new Set(['failed', 'cancelled', 'timeout', 'deleted'])
 
-/** Poll a WaveSpeed prediction until completed, then download the resulting video bytes. */
+/** Poll a WaveSpeed prediction until completed, then download the resulting media bytes. */
 export async function pollPrediction(
   jobId: string,
   onStatus?: (status: string) => void,
-): Promise<{ bytes: Buffer; cost: number | null }> {
+  pollMs = 6000,
+): Promise<{ bytes: Buffer; cost: number | null; ext: string }> {
   const key = requireKey()
   const started = Date.now()
   for (;;) {
-    await new Promise((res) => setTimeout(res, 6000))
+    await new Promise((res) => setTimeout(res, pollMs))
     const r = await fetch(`${BASE}/predictions/${jobId}/result`, {
       headers: { Authorization: `Bearer ${key}` },
       signal: AbortSignal.timeout(30_000),
@@ -140,14 +180,19 @@ export async function pollPrediction(
     if (status === 'completed') {
       const outputs = Array.isArray(d.outputs) ? (d.outputs as string[]) : []
       const url = outputs[0]
-      if (!url) throw new Error('WaveSpeed ไม่ได้ส่งลิงก์วิดีโอกลับมา')
+      if (!url) throw new Error('WaveSpeed ไม่ได้ส่งลิงก์ไฟล์กลับมา')
       let v = await fetch(url, { signal: AbortSignal.timeout(300_000) })
       if (v.status === 401 || v.status === 403) {
         v = await fetch(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(300_000) })
       }
-      if (!v.ok) throw new Error(`โหลดวิดีโอจาก WaveSpeed ไม่สำเร็จ (${v.status})`)
+      if (!v.ok) throw new Error(`โหลดไฟล์จาก WaveSpeed ไม่สำเร็จ (${v.status})`)
       const cost = typeof d.cost === 'number' ? d.cost : null
-      return { bytes: Buffer.from(await v.arrayBuffer()), cost }
+      let ext = ''
+      try {
+        ext = extname(new URL(url).pathname).toLowerCase()
+      } catch { /* ignore */ }
+      if (!ext) ext = '.mp3'
+      return { bytes: Buffer.from(await v.arrayBuffer()), cost, ext }
     }
     if (TERMINAL_ERRORS.has(status)) {
       const msg = extractError(d, r.status)

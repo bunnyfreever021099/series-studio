@@ -1,4 +1,4 @@
-import type { Asset, ImageRef } from './types.ts'
+import type { Asset, AudioRef, ImageRef } from './types.ts'
 
 /**
  * The image that stands for a character / location / prop in storyboards and videos.
@@ -148,4 +148,19 @@ export function defaultOutfitPrompt(a: Pick<Asset, 'name' | 'data' | 'images'>, 
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+export const audioFiles = (a: Pick<Asset, 'data'>): AudioRef[] =>
+  Array.isArray(a.data.audioFiles) ? (a.data.audioFiles as AudioRef[]) : []
+
+/** Main audio file of an audio asset: the picked activeAudio, else the newest uploaded file, else null. */
+export function mainAudio(a: Pick<Asset, 'data'>): AudioRef | null {
+  const list = audioFiles(a)
+  if (!list.length) return null
+  const picked = a.data.activeAudio as string | undefined
+  if (picked) {
+    const match = list.find((x) => x.path === picked)
+    if (match) return match
+  }
+  return list[list.length - 1]
 }

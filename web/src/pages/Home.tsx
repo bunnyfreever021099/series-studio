@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Button, Heading, Label, Spinner, Text, Flash } from '@primer/react'
 import { ImportButton } from '../components/Backup.tsx'
-import { PlusIcon, PersonIcon, LocationIcon, PackageIcon, VideoIcon } from '@primer/octicons-react'
+import { PlusIcon, PersonIcon, LocationIcon, PackageIcon, UnmuteIcon, VideoIcon } from '@primer/octicons-react'
 import TopBar from '../components/TopBar.tsx'
 import { NameDialog, LoadError } from '../components/dialogs.tsx'
 import { api, thumbProps } from '../api.ts'
@@ -69,6 +69,7 @@ export default function Home() {
                       <span title="ตัวละคร"><PersonIcon size={14} /> {s.counts.characters}</span>
                       <span title="สถานที่"><LocationIcon size={14} /> {s.counts.locations}</span>
                       <span title="พร็อพ"><PackageIcon size={14} /> {s.counts.props}</span>
+                      {s.counts.audios > 0 && <span title="เสียง"><UnmuteIcon size={14} /> {s.counts.audios}</span>}
                       <span title="ตอน"><VideoIcon size={14} /> {s.counts.episodes} ตอน</span>
                     </div>
                   </div>

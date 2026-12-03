@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS series (
 );
 CREATE TABLE IF NOT EXISTS assets (
   id TEXT PRIMARY KEY, series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK (kind IN ('characters','locations','props')),
+  kind TEXT NOT NULL CHECK (kind IN ('characters','locations','props','audios')),
   name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
   data TEXT NOT NULL DEFAULT '{}', images TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS scenes (
   description TEXT NOT NULL DEFAULT '', dialogue TEXT NOT NULL DEFAULT '',
   duration INTEGER NOT NULL DEFAULT 10,
   character_ids TEXT NOT NULL DEFAULT '[]', location_id TEXT, landmarks TEXT NOT NULL DEFAULT '[]',
-  prop_ids TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
+  prop_ids TEXT NOT NULL DEFAULT '[]', audio_ids TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_assets_series ON assets(series_id, kind);
@@ -44,8 +44,27 @@ CREATE INDEX IF NOT EXISTS idx_scenes_episode ON scenes(episode_id);
 `)
 
 // migrations
+const assetTableSql = (db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='assets'`).get() as { sql?: string } | undefined)?.sql ?? ''
+if (assetTableSql && !assetTableSql.includes("'audios'")) {
+  db.exec(`PRAGMA foreign_keys = OFF;
+  BEGIN;
+  CREATE TABLE assets_new (
+    id TEXT PRIMARY KEY, series_id TEXT NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('characters','locations','props','audios')),
+    name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
+    data TEXT NOT NULL DEFAULT '{}', images TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  INSERT INTO assets_new SELECT id, series_id, kind, name, sort, data, images, created_at, updated_at FROM assets;
+  DROP TABLE assets;
+  ALTER TABLE assets_new RENAME TO assets;
+  CREATE INDEX IF NOT EXISTS idx_assets_series ON assets(series_id, kind);
+  COMMIT;
+  PRAGMA foreign_keys = ON;`)
+}
 const sceneCols = (db.prepare('PRAGMA table_info(scenes)').all() as { name: string }[]).map((c) => c.name)
 if (!sceneCols.includes('data')) db.exec(`ALTER TABLE scenes ADD COLUMN data TEXT NOT NULL DEFAULT '{}'`)
+if (!sceneCols.includes('audio_ids')) db.exec(`ALTER TABLE scenes ADD COLUMN audio_ids TEXT NOT NULL DEFAULT '[]'`)
 
 const now = () => new Date().toISOString()
 const json = <T>(s: unknown, fallback: T): T => {
@@ -74,7 +93,7 @@ const toScene = (r: Row): Scene => ({
   id: String(r.id), episodeId: String(r.episode_id), sort: Number(r.sort), title: String(r.title),
   description: String(r.description), dialogue: String(r.dialogue), duration: Number(r.duration),
   characterIds: json<string[]>(r.character_ids, []), locationId: (r.location_id as string) ?? null,
-  landmarks: json<string[]>(r.landmarks, []), propIds: json<string[]>(r.prop_ids, []),
+  landmarks: json<string[]>(r.landmarks, []), propIds: json<string[]>(r.prop_ids, []), audioIds: json<string[]>(r.audio_ids, []),
   notes: String(r.notes), data: json<Data>(r.data, {}), createdAt: String(r.created_at), updatedAt: String(r.updated_at),
 })
 
@@ -85,7 +104,7 @@ export function listSeries(): SeriesSummary[] {
   const eps = db.prepare('SELECT COUNT(*) n FROM episodes WHERE series_id = ?')
   return rows.map((r) => {
     const s = toSeries(r)
-    const c = { characters: 0, locations: 0, props: 0, episodes: 0 }
+    const c = { characters: 0, locations: 0, props: 0, audios: 0, episodes: 0 }
     for (const k of count.all(s.id) as Row[]) c[k.kind as 'characters'] = Number(k.n)
     c.episodes = Number((eps.get(s.id) as Row).n)
     return { ...s, counts: c }
@@ -160,6 +179,7 @@ export function deleteAsset(id: string): boolean {
     const p: Partial<Scene> = {}
     if (r.characterIds.includes(id)) p.characterIds = r.characterIds.filter((x) => x !== id)
     if (r.propIds.includes(id)) p.propIds = r.propIds.filter((x) => x !== id)
+    if (r.audioIds.includes(id)) p.audioIds = r.audioIds.filter((x) => x !== id)
     if (r.locationId === id) Object.assign(p, { locationId: null, landmarks: [] })
     if (Object.keys(p).length) updateScene(r.id, p)
   }
@@ -219,9 +239,9 @@ export function updateScene(id: string, p: Partial<Scene>): Scene | null {
   const m = { ...s, ...p, data: p.data ? { ...s.data, ...p.data } : s.data }
   m.duration = Math.max(1, Math.floor(Number(m.duration) || 1)) // whole seconds, rounded down
   db.prepare(`UPDATE scenes SET sort=?, title=?, description=?, dialogue=?, duration=?, character_ids=?,
-    location_id=?, landmarks=?, prop_ids=?, notes=?, data=?, updated_at=? WHERE id=?`).run(
+    location_id=?, landmarks=?, prop_ids=?, audio_ids=?, notes=?, data=?, updated_at=? WHERE id=?`).run(
     m.sort, m.title, m.description, m.dialogue, m.duration, JSON.stringify(m.characterIds), m.locationId,
-    JSON.stringify(m.landmarks), JSON.stringify(m.propIds), m.notes, JSON.stringify(m.data), now(), id,
+    JSON.stringify(m.landmarks), JSON.stringify(m.propIds), JSON.stringify(m.audioIds), m.notes, JSON.stringify(m.data), now(), id,
   )
   hooks.afterSceneUpdate(id, p)
   return getScene(id)

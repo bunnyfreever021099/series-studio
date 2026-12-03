@@ -11,12 +11,12 @@ import * as H from './history.ts'
 import { secrets } from './secrets.ts'
 import { getSettings, videoProviderOf, type VideoProviderId } from './settings.ts'
 import * as WS from './wavespeed.ts'
-import { mainImage, landmarkImage, castImage } from '../shared/mainImage.ts'
+import { mainImage, landmarkImage, castImage, mainAudio } from '../shared/mainImage.ts'
 import { assertSeriesMediaPath, dataUrl, finish, getGeneration, patchCanvasNodeOutput, type Generation } from './images.ts'
 import { maybeAutoReview } from './review.ts'
 import { layoutById } from '../shared/storyboardLayout.ts'
 import type { CanvasReviewSnapshot, CanvasVideoOverride } from '../shared/canvas.ts'
-import { sceneRefs, validateForModel, GEMINI_OMNI, WAN_30, MAGI_2, type RefItem, type ValidationResult } from '../shared/validate.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, GEMINI_OMNI, WAN_30, MAGI_2, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 const run = promisify(execFile)
@@ -79,12 +79,15 @@ export interface VideoPlan {
   title: string
   provider: VideoProviderId
   model: string
+  mode: VideoMode
   resolution: string
   aspect: string
   duration: number
   audio: boolean
   prompt: string
   refs: (RefItem & { path: string | null; note?: string })[]
+  frames?: { first: { path: string; name: string } | null; last: { path: string; name: string } | null }
+  audioRefs: { n: number; id: string; name: string; path: string | null; duration?: number | null; category?: string }[]
   validation: ValidationResult
   estimate: { usd: number; basis: string }
   mock: boolean
@@ -142,9 +145,35 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
   if (!sc) throw new Error('ไม่พบซีน')
   const ep = D.getEpisode(sc.episodeId)!
   const series = D.getSeries(ep.seriesId)!
+  const mode: VideoMode = canvas
+    ? normalizeVideoMode(canvas.mode)
+    : normalizeVideoMode(sc.data.videoMode, !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path)
+  const readFrame = (raw: unknown): { path: string; name: string } | null => {
+    if (!raw || typeof raw !== 'object') return null
+    const p = (raw as { path?: unknown }).path
+    if (typeof p !== 'string' || !p.trim()) return null
+    try {
+      const safe = assertSeriesMediaPath(series.id, p)
+      return { path: safe, name: String((raw as { name?: unknown }).name ?? 'frame') }
+    } catch {
+      return null
+    }
+  }
+  const frames =
+    mode === 'image'
+      ? { first: readFrame(canvas ? canvas.frames?.first : sc.data.firstFrame), last: null }
+      : mode === 'start-end'
+        ? {
+            first: readFrame(canvas ? canvas.frames?.first : sc.data.firstFrame),
+            last: readFrame(canvas ? canvas.frames?.last : sc.data.lastFrame),
+          }
+        : undefined
+
   let refs: (RefItem & { path: string | null; note?: string })[]
   let hasCleanFailedSb = false
-  if (canvas) {
+  if (mode !== 'reference') {
+    refs = []
+  } else if (canvas) {
     refs = canvas.refs.map((r, i) => {
       const base: RefItem = {
         n: i + 1,
@@ -167,7 +196,7 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
     const all = [...D.listAssets(series.id, 'characters'), ...D.listAssets(series.id, 'locations'), ...D.listAssets(series.id, 'props')]
     const byId = Object.fromEntries(all.map((a) => [a.id, a]))
     const sb = activeStoryboard(sc.data)
-    hasCleanFailedSb = sc.data.useStoryboard !== false && sb.cleanFailed
+    hasCleanFailedSb = sb.cleanFailed
     refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId).map((r) => ({
       ...r,
       ...(r.kind === 'storyboard' && sb.cleaned ? { note: 'ตัดแถบข้อความแล้ว' } : {}),
@@ -187,15 +216,49 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
   const resolution = caps.resolutions.includes(s.videoResolution) ? s.videoResolution : caps.resolutions[0]
   const duration = sc.duration
   const audio = caps.audioOptional ? s.videoAudio : true
+  const audioAssets = D.listAssets(series.id, 'audios')
+  const audioById = Object.fromEntries(audioAssets.map((a) => [a.id, a]))
+  const audioRefs = mode !== 'reference'
+    ? []
+    : (sc.audioIds ?? []).map((id, i) => {
+        const a = audioById[id]
+        const f = a ? mainAudio(a) : null
+        return {
+          n: i + 1,
+          id,
+          name: a?.name ?? '?',
+          path: f?.path ?? null,
+          duration: f?.duration ?? null,
+          category: typeof a?.data.category === 'string' ? a.data.category : undefined,
+        }
+      })
   const problems: string[] = []
   const warnings: string[] = []
-  const validation = validateForModel(s.videoModel, prompt, refs, duration)
+  const validation =
+    mode === 'image'
+      ? validateI2VPrompt(prompt, duration, false)
+      : mode === 'start-end'
+        ? validateI2VPrompt(prompt, duration, true)
+        : validateForModel(s.videoModel, prompt, refs, duration, audioRefs.length)
 
   if (!prompt) problems.push('ยังไม่มี prompt วิดีโอ')
   if (validation.errors.length) problems.push(`prompt ไม่ผ่านตัวตรวจ ${validation.errors.length} ข้อ — แก้ก่อน`)
-  if (hasCleanFailedSb)
-    warnings.push('ตัดแถบข้อความใต้ช่องของ storyboard นี้อัตโนมัติไม่สำเร็จ — จะส่งภาพต้นฉบับที่มีข้อความไปให้โมเดลวิดีโอ (โมเดลอาจคัดลอกข้อความเข้าวิดีโอ แนะนำให้สร้าง storyboard ใหม่)')
-  for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : r.kind === 'custom' ? `ภาพอัปโหลด ${r.name}` : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
+  if (mode === 'image') {
+    if (!frames?.first?.path) problems.push('โหมด Image ต้องมีภาพตั้งต้น 1 ภาพก่อน (อัปโหลดหรือสร้างภาพในแท็บ 2)')
+  } else if (mode === 'start-end') {
+    if (!frames?.first?.path) problems.push('โหมด Start → End ต้องมีภาพเฟรมเริ่มต้น (Start Frame) ก่อน')
+    if (!frames?.last?.path) problems.push('โหมด Start → End ต้องมีภาพเฟรมสิ้นสุด (End Frame) ก่อน')
+  } else {
+    if (hasCleanFailedSb)
+      warnings.push('ตัดแถบข้อความใต้ช่องของ storyboard นี้อัตโนมัติไม่สำเร็จ — จะส่งภาพต้นฉบับที่มีข้อความไปให้โมเดลวิดีโอ (โมเดลอาจคัดลอกข้อความเข้าวิดีโอ แนะนำให้สร้าง storyboard ใหม่)')
+    for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : r.kind === 'custom' ? `ภาพอัปโหลด ${r.name}` : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
+    if (s.videoModel === MAGI_2) {
+      if (audioRefs.length > 5) problems.push(`MAGI-2 รับไฟล์เสียงอ้างอิงได้ไม่เกิน 5 ไฟล์ (ซีนนี้แนบ ${audioRefs.length})`)
+      for (const ar of audioRefs) if (!ar.path) problems.push(`@Audio${ar.n} (${ar.name}) ยังไม่มีไฟล์เสียง — อัปโหลดในหน้าเสียงก่อน`)
+    } else if (audioRefs.length > 0) {
+      warnings.push(`โมเดล ${s.videoModel} ไม่รองรับการแนบไฟล์เสียงอ้างอิงตรงๆ — ระบบจะใช้คำบรรยายเสียงใน prompt แทน`)
+    }
+  }
   if (duration < caps.durations[0] || duration > caps.durations[1]) problems.push(`โมเดลนี้ทำได้ ${caps.durations[0]}–${caps.durations[1]} วิ แต่ซีนยาว ${duration} วิ`)
   if (!caps.aspects.includes(aspect)) problems.push(`โมเดลนี้ไม่รองรับสัดส่วน ${aspect}`)
   // Gemini Omni with reference images: 3–10 s and at most 10 images (Runware docs, reference-driven video)
@@ -224,7 +287,7 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
   }
   return {
     sceneId, seriesId: series.id, title: `${canvas ? '(Canvas) ' : ''}${sc.title} · EP${String(ep.number).padStart(2, '0')}`, provider, model: s.videoModel,
-    resolution, aspect, duration, audio, prompt, refs, validation,
+    mode, resolution, aspect, duration, audio, prompt, refs, ...(frames ? { frames } : {}), audioRefs, validation,
     estimate: { usd, basis: `${caps.priceNote} · ${duration} วิ × $${caps.perSecond(resolution, w, h).toFixed(4)}` },
     mock: s.mockGeneration, hasKey, problems, warnings, running: runningRow?.id ?? null,
   }
@@ -261,7 +324,7 @@ export function startVideo(sceneId: string, confirmedPrompt: string, confirmedUs
     canvasExtra = { canvasNodeId: canvas.nodeId, canvasReview }
   }
   const params = {
-    provider: plan.provider, resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio,
+    provider: plan.provider, mode: plan.mode, resolution: plan.resolution, aspect: plan.aspect, duration: plan.duration, audio: plan.audio,
     ...(canvas ? canvasExtra : { promptVersion: H.versionForGeneration(sceneId, 'videoPrompt') }),
   }
   D.db.prepare(`INSERT INTO generations (id,series_id,target_kind,target_id,purpose,media,model,params,prompt,refs,mock,status,estimate,created_at)
@@ -293,10 +356,25 @@ export async function opaqueRef(path: string, model: string) {
 
 async function submit(id: string, plan: VideoPlan) {
   if (plan.provider === 'wavespeed') {
+    if (plan.mode !== 'reference') {
+      const { jobId } = await WS.submitMagi2I2V({
+        prompt: plan.prompt,
+        firstImageAbsPath: resolve(D.DATA_DIR, plan.frames!.first!.path),
+        lastImageAbsPath: plan.mode === 'start-end' && plan.frames?.last?.path ? resolve(D.DATA_DIR, plan.frames.last.path) : undefined,
+        duration: plan.duration,
+        aspect: plan.aspect,
+        audio: plan.audio,
+      })
+      setParams(id, { jobId })
+      await pollWavespeed(id, jobId, plan.estimate.usd)
+      return
+    }
     const imageAbsPaths = plan.refs.map((r) => resolve(D.DATA_DIR, r.path!))
+    const audioAbsPaths = plan.audioRefs.filter((a) => a.path).map((a) => resolve(D.DATA_DIR, a.path!))
     const { jobId } = await WS.submitMagi2({
       prompt: plan.prompt,
       imageAbsPaths,
+      audioAbsPaths,
       duration: plan.duration,
       aspect: plan.aspect,
       audio: plan.audio,
@@ -305,7 +383,6 @@ async function submit(id: string, plan: VideoPlan) {
     await pollWavespeed(id, jobId, plan.estimate.usd)
     return
   }
-  const refPaths = await Promise.all(plan.refs.map((r) => opaqueRef(r.path!, plan.model)))
   const body: Record<string, unknown> = {
     model: plan.model,
     prompt: plan.prompt,
@@ -313,7 +390,20 @@ async function submit(id: string, plan: VideoPlan) {
     resolution: plan.resolution,
     aspect_ratio: plan.aspect,
     generate_audio: plan.audio,
-    input_references: refPaths.map((p) => ({ type: 'image_url', image_url: { url: dataUrl(p) } })),
+  }
+  if (plan.mode !== 'reference') {
+    const firstP = await opaqueRef(plan.frames!.first!.path, plan.model)
+    const frameImages: Record<string, unknown>[] = [
+      { type: 'image_url', image_url: { url: dataUrl(firstP) }, frame_type: 'first_frame' },
+    ]
+    if (plan.mode === 'start-end' && plan.frames?.last?.path) {
+      const lastP = await opaqueRef(plan.frames.last.path, plan.model)
+      frameImages.push({ type: 'image_url', image_url: { url: dataUrl(lastP) }, frame_type: 'last_frame' })
+    }
+    body.frame_images = frameImages
+  } else {
+    const refPaths = await Promise.all(plan.refs.map((r) => opaqueRef(r.path!, plan.model)))
+    body.input_references = refPaths.map((p) => ({ type: 'image_url', image_url: { url: dataUrl(p) } }))
   }
   const r = await fetch(`${API}/videos`, {
     method: 'POST',

@@ -10,7 +10,7 @@ import { suggestScene, type SuggestMode } from './prompts.ts'
 import { currentAiModelLabel } from './ai.ts'
 import { getSettings } from './settings.ts'
 import { withSource } from './history.ts'
-import { sceneRefs, validateForModel } from '../shared/validate.ts'
+import { normalizeVideoMode, sceneRefs, validateForModel, validateI2VPrompt } from '../shared/validate.ts'
 import type { Data, ImageRef } from '../shared/types.ts'
 
 export type QueueKind = 'prompt' | 'storyboard' | 'video'
@@ -85,11 +85,25 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
     quota = true
     D.listScenes(episodeId).forEach((sc, i) => {
       const refs = sceneRefs(sc, names, byId)
-      const useSb = sc.data.useStoryboard !== false
+      const firstFrame = (sc.data.firstFrame as { path?: string } | null | undefined) ?? null
+      const lastFrame = (sc.data.lastFrame as { path?: string } | null | undefined) ?? null
+      const videoMode = normalizeVideoMode(sc.data.videoMode, !!lastFrame?.path)
       const sbPrompt = String(sc.data.storyboardPrompt ?? '').trim()
+      const firstFramePrompt = String(sc.data.firstFramePrompt ?? '').trim()
+      const lastFramePrompt = String(sc.data.lastFramePrompt ?? '').trim()
       const vPrompt = String(sc.data.videoPrompt ?? '').trim()
-      const validation = vPrompt && videoModel ? validateForModel(videoModel, vPrompt, refs, sc.duration) : null
-      const has = Boolean(vPrompt && (!useSb || sbPrompt) && !(validation?.errors.length))
+      const validation =
+        vPrompt && videoModel
+          ? videoMode === 'reference'
+            ? validateForModel(videoModel, vPrompt, refs, sc.duration, (sc.audioIds ?? []).length)
+            : validateI2VPrompt(vPrompt, sc.duration, videoMode === 'start-end')
+          : null
+      const has =
+        videoMode === 'reference'
+          ? Boolean(vPrompt && sbPrompt && !(validation?.errors.length))
+          : videoMode === 'image'
+            ? Boolean(vPrompt && (firstFramePrompt || firstFrame?.path) && !(validation?.errors.length))
+            : Boolean(vPrompt && (firstFramePrompt || firstFrame?.path) && (lastFramePrompt || lastFrame?.path) && !(validation?.errors.length))
       rows.push({
         sceneId: sc.id,
         n: i + 1,
@@ -99,7 +113,7 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
         prompt: vPrompt,
         usd: null,
         model: aiModel,
-        refs: refs.length,
+        refs: videoMode === 'reference' ? refs.length : videoMode === 'image' ? 1 : 2,
         mock: false,
         problems: [],
       })
@@ -110,7 +124,8 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
     const base = { sceneId: sc.id, n: i + 1, title: sc.title, queued: waiting.has(sc.id) }
     try {
       if (kind === 'storyboard') {
-        if (sc.data.useStoryboard === false) return // this scene does not use a storyboard
+        const videoMode = normalizeVideoMode(sc.data.videoMode, !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path)
+        if (videoMode !== 'reference') return // only reference-mode scenes use storyboards
         const p = planImage('scene', sc.id)
         quota ||= p.model.startsWith('chatgpt/')
         rows.push({
@@ -206,10 +221,15 @@ async function runPromptJob(id: string, sceneId: string, rawOpts: string) {
     if (!sc) throw new Error('ไม่พบซีน (อาจถูกลบไปแล้ว)')
     const patch: Data = {
       videoPrompt: res.videoPrompt,
-      panels: res.panels,
     }
-    if (sc.data.useStoryboard !== false && res.storyboardPrompt) {
-      patch.storyboardPrompt = res.storyboardPrompt
+    if (res.videoMode === 'reference') {
+      patch.panels = res.panels
+      if (res.storyboardPrompt) patch.storyboardPrompt = res.storyboardPrompt
+    } else if (res.videoMode === 'image') {
+      if (res.firstFramePrompt) patch.firstFramePrompt = res.firstFramePrompt
+    } else {
+      if (res.firstFramePrompt) patch.firstFramePrompt = res.firstFramePrompt
+      if (res.lastFramePrompt) patch.lastFramePrompt = res.lastFramePrompt
     }
     if (opts.applyMood) {
       if (res.moodTags?.length) patch.moodTags = res.moodTags

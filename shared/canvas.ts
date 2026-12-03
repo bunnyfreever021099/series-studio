@@ -1,7 +1,7 @@
 // Shared Scene Canvas Mode data model, wiring validation, deterministic @img ordering,
 // and initial seeding from existing scene data (1 Canvas = 1 Scene).
 import type { Asset, ImageRef, Scene } from './types.ts'
-import type { RefItem } from './validate.ts'
+import { normalizeVideoMode, type RefItem, type VideoMode } from './validate.ts'
 import { landmarkImage, locationImageKind, mainImage, outfitImage, outfitList, sceneOutfit } from './mainImage.ts'
 import { viz3dAlbum } from './viz3d.ts'
 
@@ -25,6 +25,8 @@ export interface ImageNodeData extends Record<string, unknown> {
 
 export interface StoryboardNodeData extends Record<string, unknown> {
   label?: string
+  kind?: 'storyboard' | 'frame'
+  frameRole?: 'first' | 'last'
   prompt: string
   layout?: string
   outputPath?: string | null
@@ -33,6 +35,7 @@ export interface StoryboardNodeData extends Record<string, unknown> {
 
 export interface VideoNodeData extends Record<string, unknown> {
   label?: string
+  videoMode?: VideoMode
   prompt: string
   outputPath?: string | null
   lastGenId?: string | null
@@ -42,6 +45,7 @@ export interface CanvasEdge {
   id: string
   source: string
   target: string
+  targetHandle?: string | null
   order?: number
 }
 
@@ -76,6 +80,7 @@ export interface CanvasRefInput {
 
 export interface CanvasImageOverride {
   nodeId: string
+  kind?: 'storyboard' | 'frame'
   prompt: string
   layout?: string
   refs: CanvasRefInput[]
@@ -83,8 +88,10 @@ export interface CanvasImageOverride {
 
 export interface CanvasVideoOverride {
   nodeId: string
+  mode?: VideoMode
   prompt: string
   refs: CanvasRefInput[]
+  frames?: { first: { path: string; name: string } | null; last: { path: string; name: string } | null }
   storyboardContext?: { prompt?: string; layout?: string }
 }
 
@@ -111,28 +118,41 @@ export function parseSceneCanvas(raw: unknown): SceneCanvas | null {
   return c as SceneCanvas
 }
 
-/** Allowed acyclic wiring: image -> storyboard, image -> video, storyboard -> video (no self-loops or duplicates). */
+/** Allowed acyclic wiring: image -> storyboard/frame, image -> video, storyboard/frame -> video, frame -> frame. */
 export function isValidCanvasConnection(
-  nodes: Pick<CanvasNode, 'id' | 'type'>[],
-  edges: Pick<CanvasEdge, 'source' | 'target'>[],
+  nodes: Pick<CanvasNode, 'id' | 'type' | 'data'>[],
+  edges: Pick<CanvasEdge, 'source' | 'target' | 'targetHandle'>[],
   sourceId: string,
   targetId: string,
+  targetHandle?: string | null,
 ): boolean {
   if (!sourceId || !targetId || sourceId === targetId) return false
-  if (edges.some((e) => e.source === sourceId && e.target === targetId)) return false
+  if (edges.some((e) => e.source === sourceId && e.target === targetId && (e.targetHandle ?? null) === (targetHandle ?? null))) {
+    return false
+  }
+  if (edges.some((e) => e.source === targetId && e.target === sourceId)) return false
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const src = byId.get(sourceId)
   const dst = byId.get(targetId)
   if (!src || !dst) return false
   if (src.type === 'image' && (dst.type === 'storyboard' || dst.type === 'video')) return true
   if (src.type === 'storyboard' && dst.type === 'video') return true
+  if (
+    src.type === 'storyboard' &&
+    dst.type === 'storyboard' &&
+    (src.data as StoryboardNodeData | undefined)?.kind === 'frame' &&
+    (dst.data as StoryboardNodeData | undefined)?.kind === 'frame'
+  ) {
+    return true
+  }
   return false
 }
 
-/** Resolve the latest generated image/video path belonging to a Storyboard or Video node on the canvas. */
+/** Resolve the latest generated image/video path belonging to a Storyboard, Frame, or Video node on the canvas. */
 export function resolveNodeOutput(node: CanvasNode, scene: Pick<Scene, 'data'>): string | null {
   if (node.type === 'storyboard') {
-    const list = (scene.data.storyboards as CanvasGeneratedRef[] | undefined) ?? []
+    const listKey = node.data.kind === 'frame' ? 'canvasFrames' : 'storyboards'
+    const list = (scene.data[listKey] as CanvasGeneratedRef[] | undefined) ?? []
     const byGen = node.data.lastGenId ? [...list].reverse().find((v) => v.genId === node.data.lastGenId) : undefined
     if (byGen) return byGen.path
     const byNode = [...list].reverse().find((v) => v.canvasNodeId === node.id)
@@ -288,6 +308,14 @@ export function resolveNodeRefs(
     const src = byId.get(e.source)!
     if (src.type === 'storyboard') {
       const path = resolveNodeOutput(src, scene)
+      if (src.data.kind === 'frame') {
+        return {
+          kind: 'custom',
+          id: src.id,
+          name: src.data.label?.trim() || (src.data.frameRole === 'last' ? 'End Frame' : 'Start Frame'),
+          path,
+        }
+      }
       if (!storyboardContext) {
         storyboardContext = {
           ...(src.data.prompt?.trim() ? { prompt: src.data.prompt } : {}),
@@ -314,6 +342,40 @@ export function resolveNodeRefs(
   })
 
   return { refs, edges: sorted, ...(storyboardContext ? { storyboardContext } : {}) }
+}
+
+/** Resolve wired Start / End frames for a Video node in `image` or `start-end` mode. */
+export function resolveVideoFrames(
+  canvas: SceneCanvas,
+  videoNodeId: string,
+  scene: Scene,
+  pools: CanvasPools,
+): {
+  first: { path: string; name: string } | null
+  last: { path: string; name: string } | null
+  firstEdge?: CanvasEdge
+  lastEdge?: CanvasEdge
+} {
+  const byId = new Map(canvas.nodes.map((n) => [n.id, n]))
+  const target = byId.get(videoNodeId)
+  if (!target || target.type !== 'video') return { first: null, last: null }
+  const mode = normalizeVideoMode(target.data.videoMode)
+  const { refs, edges } = resolveNodeRefs(canvas, videoNodeId, scene, pools)
+  const items = edges.map((e, i) => ({ edge: e, ref: refs[i] }))
+
+  const firstExplicit = items.find((x) => x.edge.targetHandle === 'first')
+  const lastExplicit = items.find((x) => x.edge.targetHandle === 'last')
+  const untagged = items.filter((x) => !x.edge.targetHandle)
+
+  const firstItem = firstExplicit ?? untagged[0]
+  const lastItem = mode === 'start-end' ? (lastExplicit ?? (firstExplicit ? untagged[0] : untagged[1])) : undefined
+
+  return {
+    first: firstItem?.ref?.path ? { path: firstItem.ref.path, name: firstItem.ref.name } : null,
+    last: lastItem?.ref?.path ? { path: lastItem.ref.path, name: lastItem.ref.name } : null,
+    ...(firstItem ? { firstEdge: firstItem.edge } : {}),
+    ...(lastItem ? { lastEdge: lastItem.edge } : {}),
+  }
 }
 
 /** Persist explicit sequential `order` values (0..n-1) on incoming edges of `targetNodeId`. */
@@ -394,40 +456,120 @@ export function seedCanvasFromScene(scene: Scene, pools: CanvasPools): SceneCanv
     addImage(`img-prop-${pid}`, { source: { kind: 'asset', assetKind: 'props', assetId: pid } }, true)
   }
 
-  const useSb = scene.data.useStoryboard !== false
-  let sbId: string | null = null
-  if (useSb) {
-    sbId = 'sb-1'
+  const firstFrame = (scene.data.firstFrame as { path?: string; name?: string } | null | undefined) ?? null
+  const lastFrame = (scene.data.lastFrame as { path?: string; name?: string } | null | undefined) ?? null
+  const videoMode = normalizeVideoMode(scene.data.videoMode, !!lastFrame?.path)
+
+  if (videoMode === 'image') {
+    const fId = 'frame-first'
     nodes.push({
-      id: sbId,
+      id: fId,
       type: 'storyboard',
       position: { x: 430, y: 80 },
       data: {
-        prompt: String(scene.data.storyboardPrompt ?? ''),
-        layout: typeof scene.data.storyboardLayout === 'string' ? scene.data.storyboardLayout : '',
-        outputPath: (scene.data.activeStoryboard as string | undefined) ?? null,
+        kind: 'frame',
+        frameRole: 'first',
+        label: 'ภาพตั้งต้น (Image)',
+        prompt: String(scene.data.firstFramePrompt ?? ''),
+        outputPath: firstFrame?.path ?? null,
       },
     })
     eligibleIds.forEach((srcId, order) => {
-      edges.push({ id: `e-${srcId}-${sbId}`, source: srcId, target: sbId!, order })
+      edges.push({ id: `e-${srcId}-${fId}`, source: srcId, target: fId, order })
     })
+    const vidId = 'vid-1'
+    nodes.push({
+      id: vidId,
+      type: 'video',
+      position: { x: 900, y: 80 },
+      data: {
+        videoMode: 'image',
+        prompt: String(scene.data.videoPrompt ?? ''),
+        outputPath: (scene.data.activeTake as string | undefined) ?? null,
+      },
+    })
+    edges.push({ id: `e-${fId}-${vidId}`, source: fId, target: vidId, targetHandle: 'first', order: 0 })
+    return { version: 1, nodes, edges }
   }
+
+  if (videoMode === 'start-end') {
+    const f1Id = 'frame-first'
+    const f2Id = 'frame-last'
+    nodes.push({
+      id: f1Id,
+      type: 'storyboard',
+      position: { x: 430, y: 40 },
+      data: {
+        kind: 'frame',
+        frameRole: 'first',
+        label: 'เฟรมเริ่มต้น (Start)',
+        prompt: String(scene.data.firstFramePrompt ?? ''),
+        outputPath: firstFrame?.path ?? null,
+      },
+    })
+    nodes.push({
+      id: f2Id,
+      type: 'storyboard',
+      position: { x: 430, y: 460 },
+      data: {
+        kind: 'frame',
+        frameRole: 'last',
+        label: 'เฟรมสิ้นสุด (End)',
+        prompt: String(scene.data.lastFramePrompt ?? ''),
+        outputPath: lastFrame?.path ?? null,
+      },
+    })
+    eligibleIds.forEach((srcId, order) => {
+      edges.push({ id: `e-${srcId}-${f1Id}`, source: srcId, target: f1Id, order })
+      edges.push({ id: `e-${srcId}-${f2Id}`, source: srcId, target: f2Id, order })
+    })
+    edges.push({ id: `e-${f1Id}-${f2Id}`, source: f1Id, target: f2Id, order: eligibleIds.length })
+    const vidId = 'vid-1'
+    nodes.push({
+      id: vidId,
+      type: 'video',
+      position: { x: 900, y: 140 },
+      data: {
+        videoMode: 'start-end',
+        prompt: String(scene.data.videoPrompt ?? ''),
+        outputPath: (scene.data.activeTake as string | undefined) ?? null,
+      },
+    })
+    edges.push({ id: `e-${f1Id}-${vidId}`, source: f1Id, target: vidId, targetHandle: 'first', order: 0 })
+    edges.push({ id: `e-${f2Id}-${vidId}`, source: f2Id, target: vidId, targetHandle: 'last', order: 1 })
+    return { version: 1, nodes, edges }
+  }
+
+  const sbId = 'sb-1'
+  nodes.push({
+    id: sbId,
+    type: 'storyboard',
+    position: { x: 430, y: 80 },
+    data: {
+      kind: 'storyboard',
+      prompt: String(scene.data.storyboardPrompt ?? ''),
+      layout: typeof scene.data.storyboardLayout === 'string' ? scene.data.storyboardLayout : '',
+      outputPath: (scene.data.activeStoryboard as string | undefined) ?? null,
+    },
+  })
+  eligibleIds.forEach((srcId, order) => {
+    edges.push({ id: `e-${srcId}-${sbId}`, source: srcId, target: sbId, order })
+  })
 
   const vidId = 'vid-1'
   nodes.push({
     id: vidId,
     type: 'video',
-    position: { x: useSb ? 900 : 520, y: 80 },
+    position: { x: 900, y: 80 },
     data: {
+      videoMode: 'reference',
       prompt: String(scene.data.videoPrompt ?? ''),
       outputPath: (scene.data.activeTake as string | undefined) ?? null,
     },
   })
 
   let order = 0
-  if (sbId) {
-    edges.push({ id: `e-${sbId}-${vidId}`, source: sbId, target: vidId, order: order++ })
-  }
+  edges.push({ id: `e-${sbId}-${vidId}`, source: sbId, target: vidId, order: order++ })
   for (const srcId of eligibleIds) {
     edges.push({ id: `e-${srcId}-${vidId}`, source: srcId, target: vidId, order: order++ })
   }

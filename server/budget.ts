@@ -5,6 +5,7 @@
 import * as D from './db.ts'
 import { planImage } from './images.ts'
 import { planVideo } from './videos.ts'
+import { normalizeVideoMode } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 type Row = Record<string, unknown>
@@ -54,8 +55,13 @@ export function episodeBudget(episodeId: string): EpisodeBudget {
   const scenes = D.listScenes(episodeId)
   const ids = scenes.map((s) => s.id)
   const marks = ids.map(() => '?').join(',')
+  const frameLikes = ids.map(() => 'target_id LIKE ?').join(' OR ')
   const gens = ids.length
-    ? (D.db.prepare(`SELECT target_id, purpose, status, cost, estimate FROM generations WHERE target_kind='scene' AND mock=0 AND target_id IN (${marks})`).all(...ids) as Row[])
+    ? (D.db
+        .prepare(
+          `SELECT target_kind, target_id, purpose, status, cost, estimate FROM generations WHERE mock=0 AND ((target_kind='scene' AND target_id IN (${marks})) OR (target_kind='frame' AND (${frameLikes})))`,
+        )
+        .all(...ids, ...ids.map((id) => `${id}~%`)) as Row[])
     : []
 
   const spent = { storyboard: 0, video: 0, total: 0, count: 0, estimated: 0 }
@@ -87,21 +93,42 @@ export function episodeBudget(episodeId: string): EpisodeBudget {
       : [],
   )
 
-  // a scene whose storyboard / video is being made right now is already counted as running
-  for (const g of gens) if (g.status === 'running') waiting.add(`${g.purpose === 'video' ? 'video' : 'storyboard'}:${g.target_id}`)
+  // a scene whose storyboard / frame / video is being made right now is already counted as running
+  for (const g of gens) {
+    if (g.status !== 'running') continue
+    if (g.target_kind === 'frame') waiting.add(`frame:${g.target_id}`)
+    else waiting.add(`${g.purpose === 'video' ? 'video' : 'storyboard'}:${g.target_id}`)
+  }
 
   const toFinish = { storyboard: 0, video: 0, total: 0, scenesNeedingStoryboard: 0, scenesNeedingVideo: 0, unknown: 0, storyboardQuota: false }
+  const addImagePlanCost = (kind: 'scene' | 'frame', targetId: string) => {
+    toFinish.scenesNeedingStoryboard++
+    try {
+      const p = planImage(kind, targetId)
+      if (p.model.startsWith('chatgpt/')) toFinish.storyboardQuota = true
+      else if (p.estimate.usd == null) toFinish.unknown++
+      else toFinish.storyboard += p.estimate.usd
+    } catch {
+      toFinish.unknown++
+    }
+  }
   for (const sc of scenes) {
-    const sbs = (sc.data.storyboards as ImageRef[] | undefined) ?? []
-    if (sc.data.useStoryboard !== false && !sbs.length && !waiting.has(`storyboard:${sc.id}`)) {
-      toFinish.scenesNeedingStoryboard++
-      try {
-        const p = planImage('scene', sc.id)
-        if (p.model.startsWith('chatgpt/')) toFinish.storyboardQuota = true
-        else if (p.estimate.usd == null) toFinish.unknown++
-        else toFinish.storyboard += p.estimate.usd
-      } catch {
-        toFinish.unknown++
+    const firstFrame = (sc.data.firstFrame as { path?: string } | null | undefined) ?? null
+    const lastFrame = (sc.data.lastFrame as { path?: string } | null | undefined) ?? null
+    const videoMode = normalizeVideoMode(sc.data.videoMode, !!lastFrame?.path)
+    if (videoMode === 'reference') {
+      const sbs = (sc.data.storyboards as ImageRef[] | undefined) ?? []
+      if (!sbs.length && !waiting.has(`storyboard:${sc.id}`)) addImagePlanCost('scene', sc.id)
+    } else if (videoMode === 'image') {
+      if (!firstFrame?.path && !waiting.has(`frame:${sc.id}~first`) && String(sc.data.firstFramePrompt ?? '').trim()) {
+        addImagePlanCost('frame', `${sc.id}~first`)
+      }
+    } else {
+      if (!firstFrame?.path && !waiting.has(`frame:${sc.id}~first`) && String(sc.data.firstFramePrompt ?? '').trim()) {
+        addImagePlanCost('frame', `${sc.id}~first`)
+      }
+      if (!lastFrame?.path && !waiting.has(`frame:${sc.id}~last`) && String(sc.data.lastFramePrompt ?? '').trim()) {
+        addImagePlanCost('frame', `${sc.id}~last`)
       }
     }
     const takes = (sc.data.takes as ImageRef[] | undefined) ?? []

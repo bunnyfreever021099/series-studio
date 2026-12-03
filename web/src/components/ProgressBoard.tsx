@@ -1,9 +1,9 @@
 import { useMemo, useState, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
-import { Checkbox, Text } from '@primer/react'
+import { Checkbox, Label, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, CircleIcon, DashIcon } from '@primer/octicons-react'
 import { mainImage, castImage } from '../../../shared/mainImage.ts'
-import { sceneRefs, validateForModel } from '../../../shared/validate.ts'
+import { normalizeVideoMode, sceneRefs, validateForModel, validateI2VPrompt } from '../../../shared/validate.ts'
 import { thumbProps, type TakeRef, type VersionRef } from '../api.ts'
 import { BatchQueue } from './BatchQueue.tsx'
 import { BudgetCard } from './Budget.tsx'
@@ -15,8 +15,8 @@ interface Pools { characters: Asset[]; locations: Asset[]; props: Asset[] }
 
 const COLS = [
   { key: 'assets', label: 'ภาพหลัก', hint: 'ตัวละคร สถานที่ และพร็อพในซีนมีภาพหลักครบ' },
-  { key: 'sbPrompt', label: 'Prompt storyboard', hint: '' },
-  { key: 'sb', label: 'Storyboard', hint: '' },
+  { key: 'sbPrompt', label: 'Prompt ภาพ / SB', hint: 'Prompt storyboard (Reference) หรือ Prompt ภาพตั้งต้น (Image / Start→End)' },
+  { key: 'sb', label: 'ภาพตั้งต้น / SB', hint: 'Storyboard (Reference) หรือ ภาพตั้งต้น (Image / Start→End)' },
   { key: 'vPrompt', label: 'Prompt วิดีโอ', hint: 'ผ่านตัวตรวจของโมเดลวิดีโอที่ตั้งไว้' },
   { key: 'video', label: 'วิดีโอ', hint: '' },
   { key: 'take', label: 'Take ที่ใช้', hint: '' },
@@ -24,34 +24,70 @@ const COLS = [
 type ColKey = (typeof COLS)[number]['key']
 
 /** What each scene still needs, step by step. A scene is "ready" when every step is done (or skipped). */
-function rowFor(sc: Scene, pools: Pools, byId: Record<string, Asset>, names: Record<string, string>, model: string): Record<ColKey, Cell> {
+function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Record<string, string>, model: string): Record<ColKey, Cell> {
   const assets = [...sc.characterIds, ...(sc.locationId ? [sc.locationId] : []), ...sc.propIds].map((id) => byId[id]).filter(Boolean)
   // a character in a scene outfit uses the outfit picture, or the main image when the outfit has none
   const missing = assets.filter((a) => !(a.kind === 'characters' ? castImage(sc, a) : mainImage(a))).map((a) => a.name)
-  const useSb = sc.data.useStoryboard !== false
+  const firstFrame = (sc.data.firstFrame as { path?: string } | null | undefined) ?? null
+  const lastFrame = (sc.data.lastFrame as { path?: string } | null | undefined) ?? null
+  const videoMode = normalizeVideoMode(sc.data.videoMode, !!lastFrame?.path)
   const sbs = (sc.data.storyboards as VersionRef[] | undefined) ?? []
   const sbPick = (sc.data.activeStoryboard as string | undefined) ?? sbs.at(-1)?.path
+  const firstFramePrompt = String(sc.data.firstFramePrompt ?? '').trim()
+  const lastFramePrompt = String(sc.data.lastFramePrompt ?? '').trim()
   const vp = String(sc.data.videoPrompt ?? '').trim()
-  const check = vp && model ? validateForModel(model, vp, sceneRefs(sc, names, byId), sc.duration) : null
+  const check =
+    vp && model
+      ? videoMode === 'reference'
+        ? validateForModel(model, vp, sceneRefs(sc, names, byId), sc.duration, (sc.audioIds ?? []).length)
+        : validateI2VPrompt(vp, sc.duration, videoMode === 'start-end')
+      : null
   const takes = (sc.data.takes as TakeRef[] | undefined) ?? []
   const active = sc.data.activeTake as string | undefined
   const activeIdx = takes.findIndex((t) => t.path === active)
+
+  const sbPromptCell: Cell =
+    videoMode === 'reference'
+      ? String(sc.data.storyboardPrompt ?? '').trim()
+        ? { state: 'done', text: 'มีแล้ว', anchor: 'sc-storyboard' }
+        : { state: 'todo', text: 'ยังไม่มี', anchor: 'sc-storyboard' }
+      : videoMode === 'image'
+        ? firstFrame?.path && !firstFramePrompt
+          ? { state: 'skip', text: 'ใช้ภาพอัปโหลด', anchor: 'sc-storyboard' }
+          : firstFramePrompt
+            ? { state: 'done', text: 'มีแล้ว', anchor: 'sc-storyboard' }
+            : { state: 'todo', text: 'ยังไม่มี', anchor: 'sc-storyboard' }
+        : firstFrame?.path && lastFrame?.path && !firstFramePrompt && !lastFramePrompt
+          ? { state: 'skip', text: 'ใช้ภาพอัปโหลด', anchor: 'sc-storyboard' }
+          : firstFramePrompt && lastFramePrompt
+            ? { state: 'done', text: 'ครบ 2/2', anchor: 'sc-storyboard' }
+            : firstFramePrompt || lastFramePrompt
+              ? { state: 'warn', text: 'มี 1/2', anchor: 'sc-storyboard' }
+              : { state: 'todo', text: 'ยังไม่มี', anchor: 'sc-storyboard' }
+
+  const sbCell: Cell =
+    videoMode === 'reference'
+      ? sbPick
+        ? { state: 'done', text: `${sbs.length} เวอร์ชัน`, thumb: sbPick, anchor: 'sc-storyboard' }
+        : { state: 'todo', text: 'ยังไม่สร้าง', anchor: 'sc-storyboard' }
+      : videoMode === 'image'
+        ? firstFrame?.path
+          ? { state: 'done', text: 'พร้อม 1/1', thumb: firstFrame.path, anchor: 'sc-storyboard' }
+          : { state: 'todo', text: 'ยังไม่มีภาพ', anchor: 'sc-storyboard' }
+        : firstFrame?.path && lastFrame?.path
+          ? { state: 'done', text: 'พร้อม 2/2', thumb: firstFrame.path, anchor: 'sc-storyboard' }
+          : firstFrame?.path || lastFrame?.path
+            ? { state: 'warn', text: 'ขาดอีก 1', thumb: firstFrame?.path ?? lastFrame?.path, anchor: 'sc-storyboard' }
+            : { state: 'todo', text: 'ยังไม่มีภาพ', anchor: 'sc-storyboard' }
+
   return {
     assets: !assets.length
       ? { state: 'warn', text: 'ยังไม่เลือก', detail: 'ยังไม่ได้เลือกตัวละครหรือสถานที่', anchor: 'sc-cast' }
       : missing.length
         ? { state: 'warn', text: `ขาด ${missing.length}`, detail: `ยังไม่มีภาพหลัก: ${missing.join(', ')}`, anchor: 'sc-cast' }
         : { state: 'done', text: `ครบ ${assets.length}`, anchor: 'sc-cast' },
-    sbPrompt: !useSb
-      ? { state: 'skip', text: 'ไม่ใช้', detail: 'ปิดการใช้ storyboard ในซีนนี้', anchor: 'sc-storyboard' }
-      : String(sc.data.storyboardPrompt ?? '').trim()
-        ? { state: 'done', text: 'มีแล้ว', anchor: 'sc-storyboard' }
-        : { state: 'todo', text: 'ยังไม่มี', anchor: 'sc-storyboard' },
-    sb: !useSb
-      ? { state: 'skip', text: 'ไม่ใช้', anchor: 'sc-storyboard' }
-      : sbPick
-        ? { state: 'done', text: `${sbs.length} เวอร์ชัน`, thumb: sbPick, anchor: 'sc-storyboard' }
-        : { state: 'todo', text: 'ยังไม่สร้าง', anchor: 'sc-storyboard' },
+    sbPrompt: sbPromptCell,
+    sb: sbCell,
     vPrompt: !vp
       ? { state: 'todo', text: 'ยังไม่มี', anchor: 'sc-video' }
       : check && check.errors.length
@@ -127,6 +163,7 @@ export function ProgressBoard({ scenes, pools, videoModel, episodeId, onChanged 
           <tbody>
             {shown.map(({ sc, cells }) => {
               const n = scenes.indexOf(sc) + 1
+              const vm = normalizeVideoMode(sc.data.videoMode, !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path)
               return (
                 <tr key={sc.id} className={ready(cells) ? 'ready' : ''}>
                   <th scope="row" className="pb-scene">
@@ -134,7 +171,12 @@ export function ProgressBoard({ scenes, pools, videoModel, episodeId, onChanged 
                       <span className="pb-num">{n}</span>
                       <span className="pb-title">{sc.title || 'ไม่มีชื่อ'}</span>
                     </Link>
-                    <span className="muted small">{sc.duration} วิ</span>
+                    <span className="row-gap">
+                      <span className="muted small">{sc.duration} วิ</span>
+                      <Label size="small" variant={vm === 'reference' ? 'secondary' : 'accent'}>
+                        {vm === 'image' ? 'Image' : vm === 'start-end' ? 'Start→End' : 'Ref'}
+                      </Label>
+                    </span>
                   </th>
                   {COLS.map((c) => {
                     const cell = cells[c.key]

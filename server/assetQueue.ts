@@ -94,6 +94,7 @@ export function planAssetBatch(seriesId: string, assetKind: AssetKind, kind: Ass
   quota: boolean
 } {
   if (!D.getSeries(seriesId)) throw new Error('ไม่พบซีรีส์')
+  if (assetKind === 'audios') return { kind, rows: [], quota: false }
   const waiting = new Set(
     (
       D.db
@@ -167,6 +168,7 @@ export function enqueueAssetSheets(
   items: { assetId: string; prompt: string; usd: number | null }[],
 ) {
   if (!D.getSeries(seriesId)) throw new Error('ไม่พบซีรีส์')
+  if (assetKind === 'audios') throw new Error('หมวดเสียงไม่รองรับการสร้างแบบชุด')
   const seen = new Set<string>()
   const unique = items.filter((it) => {
     if (!it?.assetId || seen.has(it.assetId)) return false
@@ -201,6 +203,7 @@ export function enqueueAssetPrompts(
   opts: AssetPromptBatchOptions,
 ) {
   if (!D.getSeries(seriesId)) throw new Error('ไม่พบซีรีส์')
+  if (assetKind === 'audios') throw new Error('หมวดเสียงไม่รองรับการสร้างแบบชุด')
   const ids = [...new Set(assetIds.filter(Boolean))]
   if (!ids.length) throw new Error('ยังไม่ได้เลือกรายการ')
   const fresh = new Map(planAssetBatch(seriesId, assetKind, 'prompt').rows.map((r) => [r.assetId, r]))

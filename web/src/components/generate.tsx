@@ -97,7 +97,9 @@ export function GenerateImageDialog({
               <AlertIcon /> {viaChatGPT ? <>การกดยืนยันจะส่งงานไปที่ ChatGPT ด้วยบัญชีของคุณ และ<b>ใช้โควตาแพ็กเกจ ChatGPT</b> (ไม่ผ่าน OpenRouter ไม่คิดเงินเพิ่ม)</> : <>การกดยืนยันจะเรียก OpenRouter และ<b>เสียเงินจริง</b> {costLabel}</>}
             </Flash>
           )}
-          {kind === 'scene' && !plan.mock && !viaChatGPT && <SceneBudgetNote sceneId={id} usd={plan.estimate.usd} />}
+          {(kind === 'scene' || kind === 'frame') && !plan.mock && !viaChatGPT && (
+            <SceneBudgetNote sceneId={kind === 'frame' ? id.split('~')[0] : id} usd={plan.estimate.usd} />
+          )}
           {plan.problems.map((p) => (
             <Flash key={p} variant="danger">{p}</Flash>
           ))}

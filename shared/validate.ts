@@ -117,7 +117,8 @@ export function sceneRefs(
   assets?: Record<string, { id?: string; data: Record<string, unknown> }>,
 ): RefItem[] {
   const out: RefItem[] = []
-  if (scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
+  const mode = normalizeVideoMode(scene.data?.videoMode, !!(scene.data?.lastFrame as { path?: string } | null | undefined)?.path)
+  if (mode === 'reference' || scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
   // last frame of the previous scene ("continue from the previous scene")
   const pf = scene.data?.prevFrame as { path?: string; fromTitle?: string } | null | undefined
   if (pf?.path) out.push({ n: out.length + 1, kind: 'prevframe', id: null, name: pf.fromTitle ?? 'ซีนก่อนหน้า' })
@@ -268,7 +269,7 @@ export function validateWanPrompt(prompt: string, refs: RefItem[], duration: num
  * Checker for MAGI-2 Reference-to-Video prompts: images cited as "@Image1", "@Image2" in send order,
  * structured sections + optional timeline ranges (0-3s) running 0 → duration, up to 15,000 characters.
  */
-export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: number, audioCount = 0): ValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
   if (/@img\d+/i.test(prompt)) errors.push('MAGI-2 ใช้ @Image1, @Image2 (ไม่ใช่ @img) ตามลำดับภาพที่แนบ')
@@ -283,6 +284,12 @@ export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: n
   for (const n of cited) if (n < 1 || n > refs.length) errors.push(`มี "@Image${n}" แต่แนบภาพแค่ ${refs.length} ภาพ`)
   const single = refs.length === 1 && /reference image/i.test(prompt)
   for (const r of refs) if (!cited.has(r.n) && !single) warnings.push(`ยังไม่ได้บอกว่า @Image${r.n} (${r.name}) ใช้ทำอะไร`)
+
+  const audioCited = new Set([...prompt.matchAll(/@audio_?(\d+)\b/gi)].map((m) => Number(m[1])))
+  for (const n of audioCited) if (n < 1 || n > audioCount) errors.push(`มี "@Audio${n}" แต่แนบไฟล์เสียงแค่ ${audioCount} ไฟล์`)
+  for (let n = 1; n <= audioCount; n++) {
+    if (!audioCited.has(n)) warnings.push(`แนบไฟล์เสียง @Audio${n} ไว้ แต่ยังไม่ได้อ้างถึงใน prompt`)
+  }
 
   const sb = refs.find((r) => r.kind === 'storyboard')
   if (sb && !/storyboard|guidance|guide/i.test(prompt))
@@ -313,13 +320,71 @@ export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: n
 }
 
 /** Pick the checker for the video model in Settings. */
-export function validateForModel(model: string, prompt: string, refs: RefItem[], duration: number): ValidationResult {
+export function validateForModel(model: string, prompt: string, refs: RefItem[], duration: number, audioCount = 0): ValidationResult {
   const st = promptStyle(model)
   return st === 'gemini'
     ? validateGeminiPrompt(prompt, refs, duration)
     : st === 'wan'
       ? validateWanPrompt(prompt, refs, duration)
       : st === 'magi2'
-        ? validateMagi2Prompt(prompt, refs, duration)
+        ? validateMagi2Prompt(prompt, refs, duration, audioCount)
         : validateVideoPrompt(prompt, refs, duration)
+}
+
+export type VideoMode = 'reference' | 'image' | 'start-end'
+
+export function normalizeVideoMode(raw: unknown, hasLastFrame = false): VideoMode {
+  if (raw === 'image') return 'image'
+  if (raw === 'start-end') return 'start-end'
+  if (raw === 'i2v') return hasLastFrame ? 'start-end' : 'image'
+  return 'reference'
+}
+
+/** Checker for Image (1 frame) and Start → End (2 frames) Image-to-Video prompts. */
+export function validateI2VPrompt(prompt: string, duration: number, hasLastFrame = false): ValidationResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+
+  if (/@img\d+|@image_?\d+/i.test(prompt)) {
+    warnings.push(
+      hasLastFrame
+        ? 'โหมด Start → End ไม่ต้องอ้าง @img หรือ @Image — บรรยายการเคลื่อนไหวจากเฟรมเริ่มต้นไปยังเฟรมสิ้นสุดได้เลย'
+        : 'โหมด Image ไม่ต้องอ้าง @img หรือ @Image — บรรยายการเคลื่อนไหวต่อจากภาพตั้งต้นได้เลย',
+    )
+  }
+
+  const forbidden: [RegExp, string][] = [
+    [/aspect ratio|\b(16:9|9:16|1:1|21:9|4:3|3:4)\b/i, 'สัดส่วนภาพ'],
+    [/\b(360p|480p|720p|1080p|4k)\b|resolution/i, 'ความละเอียด'],
+    [/frame rate|\b\d+\s*fps\b/i, 'frame rate'],
+    [/\b\d+[- ]?(second|sec|s)[- ]?(long )?(video|clip)\b|\bduration\b/i, 'ความยาวคลิป'],
+  ]
+  for (const [re, what] of forbidden) if (re.test(prompt)) errors.push(`ห้ามเขียน${what}ใน prompt (ตั้งที่ค่าการเจนแทน)`)
+
+  const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
+  if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — โมเดลอาจวาดเป็นโลโก้บนภาพ ควรเขียนเป็นคำบรรยายลุคแทน`)
+
+  const lines = prompt.replace(/\r/g, '').split('\n').map((l) => l.trim())
+  const ranges: [number, number][] = []
+  for (const l of lines) {
+    const m = l.match(/^(?:shot\s*\d+\s*)?[[(]?\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*s\s*[\])]?(?:\s*[:\-–]|$)/i)
+    if (m) ranges.push([Number(m[1]), Number(m[2])])
+  }
+  if (ranges.length) {
+    if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
+    for (let i = 0; i < ranges.length; i++) {
+      const [a, b] = ranges[i]
+      if (!Number.isInteger(a) || !Number.isInteger(b)) errors.push(`ช่วง ${a}-${b}s ต้องเป็นวินาทีเต็ม`)
+      if (b <= a) errors.push(`ช่วง ${a}-${b}s ไม่ถูกต้อง`)
+      if (i > 0 && a !== ranges[i - 1][1]) errors.push(`ช่วงเวลาไม่ต่อกัน: ${ranges[i - 1][1]}s → ${a}s`)
+    }
+    const end = ranges[ranges.length - 1][1]
+    if (end !== duration) errors.push(`ช่วงเวลาสุดท้ายจบที่ ${end}s แต่ซีนยาว ${duration}s`)
+  }
+
+  if (hasLastFrame && !/end|final|last|transition|arrive|reach/i.test(prompt)) {
+    warnings.push('โหมด Start → End มีภาพเฟรมสิ้นสุด — แนะนำให้บรรยายจุดจบการเคลื่อนไหวให้สอดคล้องกับภาพปลายทาง')
+  }
+  if (!/no subtitles/i.test(prompt)) warnings.push('ควรระบุ "No subtitles." กันซับขึ้นในภาพ')
+  return { errors, warnings }
 }

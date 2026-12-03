@@ -17,6 +17,8 @@ import {
 import { Button, Dialog, Flash, Heading, IconButton, Label, Spinner, Text } from '@primer/react'
 import {
   ArrowLeftIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   ImageIcon,
   RowsIcon,
   ScreenFullIcon,
@@ -38,6 +40,7 @@ import {
   parseSceneCanvas,
   reorderIncomingEdges,
   resolveNodeRefs,
+  resolveVideoFrames,
   seedCanvasFromScene,
   type CanvasEdge,
   type CanvasNode,
@@ -46,6 +49,7 @@ import {
   type CanvasVideoNode,
   type SceneCanvas,
 } from '../../../shared/canvas.ts'
+import { normalizeVideoMode } from '../../../shared/validate.ts'
 import type { Scene } from '../../../shared/types.ts'
 
 type CanvasRfEdge = Edge<{ order?: number }>
@@ -67,12 +71,13 @@ function canvasEdgesToRf(edges: CanvasEdge[], prev?: CanvasRfEdge[]): CanvasRfEd
   const prevById = prev ? new Map(prev.map((e) => [e.id, e])) : null
   return edges.map((e) => {
     const old = prevById?.get(e.id)
-    if (old && old.source === e.source && old.target === e.target && old.data?.order === e.order) return old
+    if (old && old.source === e.source && old.target === e.target && (old.targetHandle ?? null) === (e.targetHandle ?? null) && old.data?.order === e.order) return old
     return {
       ...(old ?? {}),
       id: e.id,
       source: e.source,
       target: e.target,
+      ...(e.targetHandle ? { targetHandle: e.targetHandle } : {}),
       data: typeof e.order === 'number' ? { order: e.order } : undefined,
     }
   })
@@ -92,6 +97,7 @@ function rfToSceneCanvas(nodes: Node[], edges: CanvasRfEdge[]): SceneCanvas {
       id: e.id,
       source: e.source,
       target: e.target,
+      ...(e.targetHandle ? { targetHandle: e.targetHandle } : {}),
       ...(typeof e.data?.order === 'number' ? { order: e.data.order } : {}),
     }))
   return { version: 1, nodes: outNodes, edges: outEdges }
@@ -145,6 +151,52 @@ function SceneCanvasInner() {
     const updated = await api.saveCanvas(scid, nextCanvas)
     setScenes((prev) => (prev ? prev.map((x) => (x.id === updated.id ? updated : x)) : prev))
   }, 700)
+
+  const sceneIdx = scenes ? scenes.findIndex((x) => x.id === scid) : -1
+  const prevScene = sceneIdx > 0 && scenes ? scenes[sceneIdx - 1] : null
+  const nextScene = scenes && sceneIdx >= 0 && sceneIdx < scenes.length - 1 ? scenes[sceneIdx + 1] : null
+
+  const switchScene = useCallback(
+    async (targetId: string) => {
+      if (!targetId || targetId === scid) return
+      await save.flush()
+      setSuggestNodeId(null)
+      setGenImgNodeId(null)
+      setGenVidNodeId(null)
+      setResetAsk(false)
+      setDropErr(null)
+      nav(`/series/${series.id}/episodes/${eid}/scenes/${targetId}/canvas`)
+    },
+    [scid, save, nav, series.id, eid],
+  )
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (suggestNodeId || genImgNodeId || genVidNodeId || resetAsk) return
+      if (e.altKey && e.key === 'ArrowLeft' && prevScene) {
+        e.preventDefault()
+        void switchScene(prevScene.id)
+        return
+      }
+      if (e.altKey && e.key === 'ArrowRight' && nextScene) {
+        e.preventDefault()
+        void switchScene(nextScene.id)
+        return
+      }
+      const el = document.activeElement as HTMLElement | null
+      const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === '[' && prevScene) {
+        e.preventDefault()
+        void switchScene(prevScene.id)
+      } else if (e.key === ']' && nextScene) {
+        e.preventDefault()
+        void switchScene(nextScene.id)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [suggestNodeId, genImgNodeId, genVidNodeId, resetAsk, prevScene, nextScene, switchScene])
 
   // Seed or load saved canvas once per scene visit
   useEffect(() => {
@@ -252,9 +304,25 @@ function SceneCanvasInner() {
     (conn: Connection) => {
       if (!conn.source || !conn.target) return
       updateCanvas((cur) => {
-        if (!isValidCanvasConnection(cur.nodes, cur.edges, conn.source, conn.target)) return cur
-        const id = `e-${conn.source}-${conn.target}-${Date.now().toString(36).slice(-4)}`
-        return { ...cur, edges: [...cur.edges, { id, source: conn.source, target: conn.target }] }
+        if (!isValidCanvasConnection(cur.nodes, cur.edges, conn.source, conn.target, conn.targetHandle)) return cur
+        const targetNode = cur.nodes.find((n) => n.id === conn.target)
+        const isSlotWire = targetNode?.type === 'video' && (conn.targetHandle === 'first' || conn.targetHandle === 'last')
+        const baseEdges = isSlotWire
+          ? cur.edges.filter((e) => !(e.target === conn.target && (e.targetHandle ?? null) === (conn.targetHandle ?? null)))
+          : cur.edges
+        const id = `e-${conn.source}-${conn.target}-${conn.targetHandle ?? ''}-${Date.now().toString(36).slice(-4)}`
+        return {
+          ...cur,
+          edges: [
+            ...baseEdges,
+            {
+              id,
+              source: conn.source,
+              target: conn.target,
+              ...(conn.targetHandle ? { targetHandle: conn.targetHandle } : {}),
+            },
+          ],
+        }
       })
     },
     [updateCanvas],
@@ -262,7 +330,7 @@ function SceneCanvasInner() {
 
   const isValidConnection = useCallback((conn: Edge | Connection) => {
     const cur = rfToSceneCanvas(rfNodesRef.current, rfEdgesRef.current)
-    return isValidCanvasConnection(cur.nodes, cur.edges, conn.source, conn.target)
+    return isValidCanvasConnection(cur.nodes, cur.edges, conn.source, conn.target, conn.targetHandle)
   }, [])
 
   const centerFlowPos = useCallback(() => {
@@ -273,7 +341,7 @@ function SceneCanvasInner() {
     return { x: Math.round(p.x + offset), y: Math.round(p.y + offset) }
   }, [rf])
 
-  const addNode = (kind: 'image' | 'storyboard' | 'video') => {
+  const addNode = (kind: 'image' | 'frame' | 'storyboard' | 'video') => {
     if (!scene || !pools) return
     const pos = centerFlowPos()
     const uid = `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -294,10 +362,12 @@ function SceneCanvasInner() {
               ? { source: { kind: 'asset', assetKind: 'props', assetId: defProp } }
               : { source: { kind: 'upload', path: '', name: 'ภาพอ้างอิง' } },
       }
+    } else if (kind === 'frame') {
+      node = { id: uid, type: 'storyboard', position: pos, data: { kind: 'frame', frameRole: 'first', label: 'ภาพเฟรม (1 ภาพ)', prompt: '' } }
     } else if (kind === 'storyboard') {
-      node = { id: uid, type: 'storyboard', position: pos, data: { prompt: '', layout: '' } }
+      node = { id: uid, type: 'storyboard', position: pos, data: { kind: 'storyboard', prompt: '', layout: '' } }
     } else {
-      node = { id: uid, type: 'video', position: pos, data: { prompt: '' } }
+      node = { id: uid, type: 'video', position: pos, data: { videoMode: 'reference', prompt: '' } }
     }
     updateCanvas((cur) => ({ ...cur, nodes: [...cur.nodes, node] }))
   }
@@ -421,6 +491,12 @@ function SceneCanvasInner() {
     ? canvas.nodes.find((n): n is CanvasVideoNode => n.id === genVidNodeId && n.type === 'video')
     : undefined
   const genVidResolved = genVidNode ? resolveNodeRefs(canvas, genVidNode.id, scene, pools) : null
+  const genVidMode = genVidNode ? normalizeVideoMode(genVidNode.data.videoMode) : 'reference'
+  const genVidFrames = genVidNode && genVidMode !== 'reference' ? resolveVideoFrames(canvas, genVidNode.id, scene, pools) : null
+  const suggestVidMode = suggestNode?.type === 'video' ? normalizeVideoMode(suggestNode.data.videoMode) : undefined
+  const suggestVidFrames = suggestNode?.type === 'video' && suggestVidMode !== 'reference'
+    ? resolveVideoFrames(canvas, suggestNode.id, scene, pools)
+    : null
 
   return (
     <div className="canvas-page">
@@ -436,10 +512,42 @@ function SceneCanvasInner() {
               nav(backUrl)
             }}
           />
-          <Label variant="accent">ซีน {sceneIndex}</Label>
-          <Heading as="h1" variant="small" className="canvas-title">
-            {scene.title || 'ไม่มีชื่อ'}
-          </Heading>
+          <div className="canvas-scene-nav">
+            <IconButton
+              icon={ChevronLeftIcon}
+              size="small"
+              variant="invisible"
+              disabled={!prevScene}
+              aria-label="ซีนก่อนหน้า"
+              title="ซีนก่อนหน้า (Alt+← หรือ [)"
+              onClick={() => prevScene && void switchScene(prevScene.id)}
+            />
+            <select
+              className="canvas-scene-select"
+              aria-label="สลับซีนใน Canvas"
+              value={scid}
+              onChange={(e) => void switchScene(e.target.value)}
+            >
+              {scenes.map((x, i) => {
+                const vm = normalizeVideoMode(x.data.videoMode, !!(x.data.lastFrame as { path?: string } | null | undefined)?.path)
+                const modeLabel = vm === 'image' ? 'Image' : vm === 'start-end' ? 'Start→End' : 'Ref'
+                return (
+                  <option key={x.id} value={x.id}>
+                    {i + 1}. {x.title || 'ไม่มีชื่อ'} ({x.duration} วิ · {modeLabel})
+                  </option>
+                )
+              })}
+            </select>
+            <IconButton
+              icon={ChevronRightIcon}
+              size="small"
+              variant="invisible"
+              disabled={!nextScene}
+              aria-label="ซีนถัดไป"
+              title="ซีนถัดไป (Alt+→ หรือ ])"
+              onClick={() => nextScene && void switchScene(nextScene.id)}
+            />
+          </div>
           <Text size="small" className="muted">· {scene.duration} วิ · Canvas Mode</Text>
           <SaveIndicator state={save.state} />
         </div>
@@ -447,6 +555,9 @@ function SceneCanvasInner() {
         <div className="row-gap wrap">
           <Button size="small" leadingVisual={ImageIcon} onClick={() => addNode('image')}>
             + รูปภาพ
+          </Button>
+          <Button size="small" leadingVisual={ImageIcon} onClick={() => addNode('frame')}>
+            + ภาพเฟรม
           </Button>
           <Button size="small" leadingVisual={RowsIcon} onClick={() => addNode('storyboard')}>
             + Storyboard
@@ -524,11 +635,15 @@ function SceneCanvasInner() {
       {suggestNode && suggestResolved && (
         <CanvasSuggestDialog
           sceneId={scene.id}
-          target={suggestNode.type === 'storyboard' ? 'storyboard' : 'video'}
+          target={suggestNode.type === 'storyboard' ? (suggestNode.data.kind === 'frame' ? 'frame' : 'storyboard') : 'video'}
+          videoMode={suggestVidMode}
+          frameRole={suggestNode.type === 'storyboard' && suggestNode.data.kind === 'frame' ? (suggestNode.data.frameRole ?? 'first') : undefined}
+          hasFirstFrame={suggestVidFrames ? !!suggestVidFrames.first?.path : undefined}
+          hasLastFrame={suggestVidFrames ? !!suggestVidFrames.last?.path : undefined}
           refs={suggestResolved.refs}
-          layout={suggestNode.type === 'storyboard' ? suggestNode.data.layout : undefined}
+          layout={suggestNode.type === 'storyboard' && suggestNode.data.kind !== 'frame' ? suggestNode.data.layout : undefined}
           currentPrompt={suggestNode.data.prompt}
-          storyboardContext={suggestNode.type === 'video' ? suggestResolved.storyboardContext : undefined}
+          storyboardContext={suggestNode.type === 'video' && suggestVidMode === 'reference' ? suggestResolved.storyboardContext : undefined}
           videoModel={videoModel ?? ''}
           onApply={(nextPrompt) => {
             updateCanvas((cur) => ({
@@ -546,6 +661,7 @@ function SceneCanvasInner() {
           id={scene.id}
           canvasOverride={{
             nodeId: genImgNode.id,
+            kind: genImgNode.data.kind === 'frame' ? 'frame' : 'storyboard',
             prompt: genImgNode.data.prompt,
             layout: genImgNode.data.layout,
             refs: genImgResolved.refs,
@@ -573,9 +689,11 @@ function SceneCanvasInner() {
           sceneId={scene.id}
           canvasOverride={{
             nodeId: genVidNode.id,
+            mode: genVidMode,
             prompt: genVidNode.data.prompt,
             refs: genVidResolved.refs,
-            ...(genVidResolved.storyboardContext ? { storyboardContext: genVidResolved.storyboardContext } : {}),
+            ...(genVidFrames ? { frames: { first: genVidFrames.first, last: genVidFrames.last } } : {}),
+            ...(genVidMode === 'reference' && genVidResolved.storyboardContext ? { storyboardContext: genVidResolved.storyboardContext } : {}),
           }}
           onStarted={(g) => {
             updateCanvas((cur) => ({

@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Button, Flash, FormControl, Heading, IconButton, Label, Spinner, Text, TextInput, Textarea } from '@primer/react'
-import { ArrowLeftIcon, TrashIcon, UploadIcon, XIcon, SparklesFillIcon, ImageIcon, StarIcon, StarFillIcon, DuplicateIcon, CheckCircleFillIcon, DeviceCameraIcon } from '@primer/octicons-react'
-import { mainImage, locationImageKind, landmarkImage, outfitImage, outfitList } from '../../../shared/mainImage.ts'
+import { ArrowLeftIcon, TrashIcon, UploadIcon, XIcon, SparklesFillIcon, ImageIcon, StarIcon, StarFillIcon, DuplicateIcon, CheckCircleFillIcon, DeviceCameraIcon, UnmuteIcon } from '@primer/octicons-react'
+import { mainImage, locationImageKind, landmarkImage, outfitImage, outfitList, audioFiles, mainAudio } from '../../../shared/mainImage.ts'
 import { locationScene3D, viz3dAlbum } from '../../../shared/viz3d.ts'
 import { useSeries } from './SeriesLayout.tsx'
 import { FieldForm, SaveIndicator } from '../components/inputs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
+import { GenerateAudioDialog } from '../components/GenerateAudioDialog.tsx'
 import { api3, type VersionRef, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError, NameDialog } from '../components/dialogs.tsx'
 import { SuggestAssetDialog, PromptBox } from '../components/suggest.tsx'
@@ -21,11 +22,12 @@ const SHEET_LABEL: Record<AssetKind, string> = {
   characters: 'สร้าง sheet ตัวละคร',
   locations: 'สร้าง location sheet',
   props: 'สร้าง sheet พร็อพ',
+  audios: '',
 }
 
 type AssetTab = 'details' | 'visuals' | 'extras'
 const tabsForKind = (k: AssetKind | null): AssetTab[] =>
-  k === 'props' ? ['details', 'visuals'] : ['details', 'visuals', 'extras']
+  k === 'props' || k === 'audios' ? ['details', 'visuals'] : ['details', 'visuals', 'extras']
 const tabFromHash = (h: string, k: AssetKind | null): AssetTab => {
   if (h === '#visuals' || h === '#sheet') return 'visuals'
   if (k === 'characters' && h === '#outfits') return 'extras'
@@ -63,6 +65,7 @@ export default function AssetEditor() {
     return () => window.removeEventListener(DATA_CHANGED, h)
   }, [reload, save])
   const [generating, setGenerating] = useState(false)
+  const [genAudio, setGenAudio] = useState(false)
   const [duplicating, setDuplicating] = useState(false)
 
   if (error) return <LoadError message={error} onRetry={() => void reload()} />
@@ -132,6 +135,23 @@ export default function AssetEditor() {
     requestAnimationFrame(() => tabRefs.current[next!]?.focus())
   }
 
+  const audioList = k === 'audios' ? audioFiles(asset) : []
+  const pickedAudio = k === 'audios' ? mainAudio(asset) : null
+  const uploadAudio = async (files: File[]) => {
+    const auds = files.filter((f) => /\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(f.name) || f.type.startsWith('audio/'))
+    if (!auds.length) return
+    setUploading(true)
+    setUploadErr(null)
+    try {
+      const a = await api.uploadAudioFiles(asset.id, auds)
+      setData((cur) => (cur ? { ...cur, data: a.data } : a))
+    } catch (e) {
+      setUploadErr((e as Error).message)
+    } finally {
+      setUploading(false)
+    }
+  }
+
   return (
     <div className="page scene-page-wrap asset-page">
       <div className="page-head">
@@ -157,12 +177,20 @@ export default function AssetEditor() {
               type="button"
               className="asset-topbar-thumb"
               onClick={() => switchTab('visuals')}
-              title="ดูภาพหลักและ Sheet"
+              title={k === 'audios' ? 'ดูไฟล์เสียง' : 'ดูภาพหลักและ Sheet'}
             >
-              {main ? <img {...thumbProps(main.path, 160)} alt="" /> : <ImageIcon size={18} />}
+              {k === 'audios' ? <UnmuteIcon size={18} /> : main ? <img {...thumbProps(main.path, 160)} alt="" /> : <ImageIcon size={18} />}
             </button>
             <div className="scene-topbar-info">
-              {main ? (
+              {k === 'audios' ? (
+                pickedAudio ? (
+                  <Text size="small" className="muted">
+                    <CheckCircleFillIcon /> ไฟล์เสียงหลัก: <b>{pickedAudio.name}</b>{pickedAudio.duration != null ? ` (${pickedAudio.duration}s)` : ''}
+                  </Text>
+                ) : (
+                  <Text size="small" className="muted">ยังไม่มีไฟล์เสียง — อัปโหลดในแท็บ 2. ไฟล์เสียง</Text>
+                )
+              ) : main ? (
                 <Label variant="success">มีภาพหลัก</Label>
               ) : (
                 <Label variant="attention">ขาดภาพหลัก</Label>
@@ -214,14 +242,27 @@ export default function AssetEditor() {
             tabIndex={activeTab === 'visuals' ? 0 : -1}
             onClick={() => switchTab('visuals')}
           >
-            2. ภาพหลัก &amp; Sheet
-            {!main ? (
-              <span className="scene-tab-badge warn">ขาดภาพหลัก</span>
+            {k === 'audios' ? (
+              <>
+                2. ไฟล์เสียง
+                {!pickedAudio ? (
+                  <span className="scene-tab-badge warn">ยังไม่มีไฟล์</span>
+                ) : (
+                  <span className="scene-tab-badge ok">{audioList.length} ไฟล์ ✓</span>
+                )}
+              </>
             ) : (
-              <span className="scene-tab-badge ok">{totalImages} ภาพ ✓</span>
+              <>
+                2. ภาพหลัก &amp; Sheet
+                {!main ? (
+                  <span className="scene-tab-badge warn">ขาดภาพหลัก</span>
+                ) : (
+                  <span className="scene-tab-badge ok">{totalImages} ภาพ ✓</span>
+                )}
+              </>
             )}
           </button>
-          {k !== 'props' && (
+          {k !== 'props' && k !== 'audios' && (
             <button
               ref={(el) => { tabRefs.current.extras = el }}
               type="button"
@@ -283,7 +324,92 @@ export default function AssetEditor() {
           </div>
         )}
 
-        {activeTab === 'visuals' && (
+        {activeTab === 'visuals' && k === 'audios' && (
+          <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-visuals`} id="visuals">
+            <section className="box">
+              <div className="box-header row-between">
+                <span>ไฟล์เสียง ({audioList.length})</span>
+                <div className="row-gap">
+                  <Button size="small" variant="primary" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setGenAudio(true) }}>
+                    สร้างเสียงด้วย AI
+                  </Button>
+                  <Button size="small" leadingVisual={UploadIcon} onClick={() => fileInput.current?.click()} disabled={uploading}>
+                    {uploading ? 'กำลังอัปโหลด…' : 'อัปโหลดไฟล์เสียง'}
+                  </Button>
+                </div>
+              </div>
+              <div
+                className={`box-body dropzone dialog-stack${dragOver ? ' over' : ''}`}
+                onDragOver={(e) => { e.preventDefault(); setDragOver(true) }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDragOver(false)
+                  void uploadAudio([...e.dataTransfer.files])
+                }}
+              >
+                {uploadErr && <Flash variant="danger">{uploadErr}</Flash>}
+                <Text size="small" className="muted">
+                  รองรับ .mp3, .wav, .m4a, .ogg, .flac, .aac · กดดาว ☆ เพื่อเลือกไฟล์เสียงหลักที่จะส่งให้ซีนและโมเดลวิดีโอ (เช่น WaveSpeed MAGI-2)
+                </Text>
+                {audioList.length === 0 ? (
+                  <Text className="muted">ลากไฟล์เสียงมาวางตรงนี้ หรือกด "อัปโหลดไฟล์เสียง"</Text>
+                ) : (
+                  <div className="audio-list">
+                    {audioList.map((au) => {
+                      const isMain = pickedAudio?.path === au.path
+                      return (
+                        <div key={au.path} className={`audio-row${isMain ? ' on' : ''}`}>
+                          <button
+                            type="button"
+                            className="star"
+                            aria-pressed={isMain}
+                            aria-label={isMain ? `${au.name} คือไฟล์หลัก` : `ใช้ ${au.name} เป็นไฟล์หลัก`}
+                            title={isMain ? 'ไฟล์เสียงหลัก' : 'ใช้เป็นไฟล์เสียงหลัก'}
+                            onClick={async () => {
+                              const a = await api.setActiveAudio(asset.id, au.path)
+                              setData((cur) => (cur ? { ...cur, data: a.data } : a))
+                            }}
+                          >
+                            {isMain ? <StarFillIcon size={14} /> : <StarIcon size={14} />}
+                          </button>
+                          <div className="audio-meta">
+                            <Text size="small" weight="semibold">{au.name}</Text>
+                            {au.duration != null && <Label size="small">{au.duration}s</Label>}
+                          </div>
+                          <audio controls preload="metadata" src={fileUrl(au.path)} className="audio-player" />
+                          <IconButton
+                            size="small"
+                            variant="invisible"
+                            icon={XIcon}
+                            aria-label="ลบไฟล์เสียง"
+                            onClick={async () => {
+                              const a = await api.deleteAudioFile(asset.id, au.path)
+                              setData((cur) => (cur ? { ...cur, data: a.data } : a))
+                            }}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".mp3,.wav,.m4a,.ogg,.flac,.aac,audio/*"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    void uploadAudio([...(e.target.files ?? [])])
+                    e.target.value = ''
+                  }}
+                />
+              </div>
+            </section>
+          </div>
+        )}
+
+        {activeTab === 'visuals' && k !== 'audios' && (
           <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-visuals`} id="visuals">
             <section className="box main-image">
               <div className="box-body">
@@ -434,7 +560,7 @@ export default function AssetEditor() {
           </div>
         )}
 
-        {activeTab === 'extras' && k !== 'props' && (
+        {activeTab === 'extras' && k !== 'props' && k !== 'audios' && (
           <div className="scene-panel" role="tabpanel" aria-labelledby={`${tabUid}-extras`}>
             {k === 'characters' && (
               <Outfits
@@ -499,6 +625,9 @@ export default function AssetEditor() {
       )}
       {generating && (
         <GenerateImageDialog kind="asset" id={asset.id} onDone={() => void reload()} onClose={() => setGenerating(false)} />
+      )}
+      {genAudio && k === 'audios' && (
+        <GenerateAudioDialog asset={asset} onDone={() => void reload()} onClose={() => setGenAudio(false)} />
       )}
 
       {suggesting && (

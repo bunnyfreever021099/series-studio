@@ -1,21 +1,21 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
 import { Button, Heading, Label, Spinner, Text, TextInput } from '@primer/react'
-import { PlusIcon, PersonIcon, LocationIcon, PackageIcon, ImageIcon, SearchIcon } from '@primer/octicons-react'
+import { PlusIcon, PersonIcon, LocationIcon, PackageIcon, UnmuteIcon, ImageIcon, SearchIcon } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { NameDialog, LoadError } from '../components/dialogs.tsx'
 import { AssetBatchQueue } from '../components/AssetBatchQueue.tsx'
 import { api, thumbProps, DATA_CHANGED } from '../api.ts'
 import { useLoad } from '../hooks.ts'
-import { mainImage, outfitList } from '../../../shared/mainImage.ts'
+import { mainImage, mainAudio, outfitList } from '../../../shared/mainImage.ts'
 import { locationScene3D } from '../../../shared/viz3d.ts'
 import { ASSET_KINDS, ASSET_META, type AssetKind } from '../../../shared/fields.ts'
 
-export const KIND_ICON = { characters: PersonIcon, locations: LocationIcon, props: PackageIcon } as const
+export const KIND_ICON = { characters: PersonIcon, locations: LocationIcon, props: PackageIcon, audios: UnmuteIcon } as const
 
 /** One-line summary under each card, picked from the most telling fields. */
 function summary(kind: AssetKind, d: Record<string, unknown>): string {
-  const keys = kind === 'characters' ? ['role', 'age', 'personality'] : ['description']
+  const keys = kind === 'characters' ? ['role', 'age', 'personality'] : kind === 'audios' ? ['category', 'description'] : ['description']
   return keys.map((k) => d[k]).filter((v) => typeof v === 'string' && v).join(' · ')
 }
 
@@ -40,7 +40,7 @@ export default function AssetListPage() {
   const meta = ASSET_META[k]
   const Icon = KIND_ICON[k]
   const q = query.trim().toLowerCase()
-  const missingMain = data ? data.filter((a) => !mainImage(a)).length : 0
+  const missingMain = data ? (k === 'audios' ? data.filter((a) => !mainAudio(a)).length : data.filter((a) => !mainImage(a)).length) : 0
   const filtered = data
     ? data.filter((a) => !q || a.name.toLowerCase().includes(q) || summary(k, a.data).toLowerCase().includes(q))
     : []
@@ -69,11 +69,11 @@ export default function AssetListPage() {
       )}
       {data && data.length > 0 && (
         <>
-          <AssetBatchQueue seriesId={series.id} assetKind={k} onChanged={() => void reload()} />
+          {k !== 'audios' && <AssetBatchQueue seriesId={series.id} assetKind={k} onChanged={() => void reload()} />}
           <div className="asset-toolbar">
             <Text size="small" className="muted">
               {data.length} {meta.single}
-              {missingMain > 0 ? ` · ขาดภาพหลัก ${missingMain}` : ''}
+              {missingMain > 0 ? (k === 'audios' ? ` · ยังไม่มีไฟล์เสียง ${missingMain}` : ` · ขาดภาพหลัก ${missingMain}`) : ''}
             </Text>
             {data.length > 4 && (
               <TextInput
@@ -93,6 +93,26 @@ export default function AssetListPage() {
           ) : (
             <div className="asset-grid">
               {filtered.map((a) => {
+                if (k === 'audios') {
+                  const ma = mainAudio(a)
+                  return (
+                    <Link key={a.id} to={a.id} className="asset-card">
+                      <div className={`asset-thumb ${k}`}>
+                        <UnmuteIcon size={24} />
+                        {!ma && <span className="asset-thumb-badge">ยังไม่มีไฟล์</span>}
+                      </div>
+                      <div className="asset-card-body">
+                        <div className="asset-name">{a.name}</div>
+                        <div className="asset-sub">{summary(k, a.data) || <span className="muted">ยังไม่มีรายละเอียด</span>}</div>
+                        {ma && (
+                          <div className="asset-card-badges">
+                            <Label size="small" variant="success">{ma.duration != null ? `${ma.duration}s` : 'มีไฟล์เสียง'}</Label>
+                          </div>
+                        )}
+                      </div>
+                    </Link>
+                  )
+                }
                 const main = mainImage(a)
                 const extraOutfits = k === 'characters' ? outfitList(a).length : 0
                 const landmarksCount = k === 'locations' && Array.isArray(a.data.landmarks)

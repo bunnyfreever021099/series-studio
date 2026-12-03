@@ -18,10 +18,13 @@ export default function ScenePage() {
   const [poolsKey, setPoolsKey] = useState(0)
   const { data: pools, error: poolsError } = useLoad<Pools>(
     async () => {
-      const [characters, locations, props] = await Promise.all([
-        api.listAssets(series.id, 'characters'), api.listAssets(series.id, 'locations'), api.listAssets(series.id, 'props'),
+      const [characters, locations, props, audios] = await Promise.all([
+        api.listAssets(series.id, 'characters'),
+        api.listAssets(series.id, 'locations'),
+        api.listAssets(series.id, 'props'),
+        api.listAssets(series.id, 'audios'),
       ])
-      return { characters, locations, props }
+      return { characters, locations, props, audios }
     },
     [series.id, poolsKey],
   )

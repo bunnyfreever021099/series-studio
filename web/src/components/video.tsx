@@ -79,6 +79,16 @@ export function GenerateVideoDialog({ sceneId, canvasOverride, onStarted, onClos
             <tbody>
               <tr><th>Provider</th><td>{providerName}</td></tr>
               <tr><th>โมเดล</th><td className="mono">{plan.model}</td></tr>
+              <tr>
+                <th>โหมด</th>
+                <td>
+                  {plan.mode === 'image'
+                    ? 'Image (1 ภาพตั้งต้น)'
+                    : plan.mode === 'start-end'
+                      ? 'Start → End (2 ภาพ เริ่มต้น–สิ้นสุด)'
+                      : 'Reference (หลายภาพ + Storyboard)'}
+                </td>
+              </tr>
               <tr><th>ความยาว</th><td>{plan.duration} วินาที</td></tr>
               <tr>
                 <th>ความละเอียด</th>
@@ -96,21 +106,66 @@ export function GenerateVideoDialog({ sceneId, canvasOverride, onStarted, onClos
                   <div className="muted small">{plan.estimate.basis}</div>
                 </td>
               </tr>
-              <tr>
-                <th>ภาพอ้างอิง</th>
-                <td>
-                  <div className="ref-grid">
-                    {plan.refs.map((r) => (
-                      <figure key={r.n} className={`ref-fig${r.path ? '' : ' missing'}`}>
-                        {r.path ? <img {...thumbProps(r.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
+              {plan.mode && plan.mode !== 'reference' ? (
+                <tr>
+                  <th>{plan.mode === 'image' ? 'ภาพตั้งต้น' : 'เฟรมตั้งต้น'}</th>
+                  <td>
+                    <div className="ref-grid">
+                      <figure className={`ref-fig${plan.frames?.first?.path ? '' : ' missing'}`}>
+                        {plan.frames?.first?.path ? <img {...thumbProps(plan.frames.first.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
                         <figcaption>
-                          <b>{refTag(plan.model, r.n) ?? `ภาพที่ ${r.n}`}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}{r.note ? ` · ${r.note}` : ''}
+                          <b>{plan.mode === 'image' ? 'Image' : 'Start Frame'}</b>
+                          {plan.frames?.first?.name ? ` · ${plan.frames.first.name}` : ''}
                         </figcaption>
                       </figure>
-                    ))}
-                  </div>
-                </td>
-              </tr>
+                      {plan.mode === 'start-end' && (
+                        <figure className={`ref-fig${plan.frames?.last?.path ? '' : ' missing'}`}>
+                          {plan.frames?.last?.path ? <img {...thumbProps(plan.frames.last.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
+                          <figcaption>
+                            <b>End Frame</b>
+                            {plan.frames?.last?.name ? ` · ${plan.frames.last.name}` : ''}
+                          </figcaption>
+                        </figure>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                <tr>
+                  <th>ภาพอ้างอิง</th>
+                  <td>
+                    <div className="ref-grid">
+                      {plan.refs.map((r) => (
+                        <figure key={r.n} className={`ref-fig${r.path ? '' : ' missing'}`}>
+                          {r.path ? <img {...thumbProps(r.path, 160)} alt="" /> : <span>ไม่มีภาพ</span>}
+                          <figcaption>
+                            <b>{refTag(plan.model, r.n) ?? `ภาพที่ ${r.n}`}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}{r.note ? ` · ${r.note}` : ''}
+                          </figcaption>
+                        </figure>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              )}
+              {(plan.audioRefs?.length ?? 0) > 0 && (
+                <tr>
+                  <th>เสียงอ้างอิง</th>
+                  <td>
+                    <div className="audio-list">
+                      {plan.audioRefs!.map((ar) => (
+                        <div key={ar.id} className="audio-row">
+                          <div className="audio-meta">
+                            <b>{plan.model === 'sand-ai/magi-2/reference-to-video' ? `@Audio${ar.n}` : `เสียง ${ar.n}`}</b>{' '}
+                            <span>{ar.name}</span>
+                            {ar.duration != null && <Label size="small">{ar.duration}s</Label>}
+                          </div>
+                          {ar.path ? <audio controls preload="metadata" src={fileUrl(ar.path)} className="audio-player" /> : <span className="muted small">ยังไม่มีไฟล์เสียง</span>}
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
           <div>

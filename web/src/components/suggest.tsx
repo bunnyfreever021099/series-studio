@@ -4,7 +4,7 @@ import { CopyIcon, CheckIcon, AlertIcon, XCircleFillIcon, CheckCircleFillIcon, S
 import { Link } from 'react-router-dom'
 import { api2, type AssetSuggestion, type SceneSuggestion } from '../api.ts'
 import { ASSET_META, type AssetKind } from '../../../shared/fields.ts'
-import { refTag, type ValidationResult } from '../../../shared/validate.ts'
+import { normalizeVideoMode, refTag, type ValidationResult } from '../../../shared/validate.ts'
 import type { Data } from '../../../shared/types.ts'
 
 const show = (v: unknown) => (v == null ? '' : Array.isArray(v) ? v.join(', ') : String(v))
@@ -38,6 +38,7 @@ export function SuggestAssetDialog({
   onApply: (patch: Data) => void
   onClose: () => void
 }) {
+  const videoMode = normalizeVideoMode(current.videoMode, !!(current.lastFrame as { path?: string } | null | undefined)?.path)
   const [mode, setMode] = useState<'follow' | 'fresh'>('follow')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
@@ -184,6 +185,7 @@ export function SuggestSceneDialog({
   onApply: (patch: Data) => void
   onClose: () => void
 }) {
+  const videoMode = normalizeVideoMode(current.videoMode, !!(current.lastFrame as { path?: string } | null | undefined)?.path)
   const [mode, setMode] = useState<'follow' | 'fresh'>('follow')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
@@ -217,7 +219,17 @@ export function SuggestSceneDialog({
 
   const apply = () => {
     if (!res) return
-    const patch: Data = { storyboardPrompt: res.storyboardPrompt, videoPrompt: res.videoPrompt, panels: res.panels }
+    const resMode = res.videoMode ?? videoMode
+    const patch: Data = { videoPrompt: res.videoPrompt }
+    if (resMode === 'reference') {
+      patch.storyboardPrompt = res.storyboardPrompt
+      patch.panels = res.panels
+    } else if (resMode === 'image') {
+      if (res.firstFramePrompt !== undefined) patch.firstFramePrompt = res.firstFramePrompt
+    } else {
+      if (res.firstFramePrompt !== undefined) patch.firstFramePrompt = res.firstFramePrompt
+      if (res.lastFramePrompt !== undefined) patch.lastFramePrompt = res.lastFramePrompt
+    }
     if (pickMoodTags && res.moodTags?.length) patch.moodTags = res.moodTags
     if (pickMoodNote && res.moodNote) patch.moodNote = res.moodNote
     const pickedActingEntries = Object.entries(res.acting ?? {}).filter(([cid]) => pickActing[cid])
@@ -228,9 +240,12 @@ export function SuggestSceneDialog({
     onClose()
   }
 
+  const modeLabel =
+    videoMode === 'image' ? 'ภาพตั้งต้น + วิดีโอ (Image)' : videoMode === 'start-end' ? 'เฟรม Start → End + วิดีโอ' : 'storyboard + วิดีโอ (Reference)'
+
   return (
     <Dialog
-      title={<><SparklesFillIcon /> สร้าง prompt storyboard + วิดีโอ</>}
+      title={<><SparklesFillIcon /> สร้าง prompt {modeLabel}</>}
       width="xlarge"
       onClose={onClose}
       footerButtons={
@@ -326,9 +341,58 @@ export function SuggestSceneDialog({
                 </div>
               </section>
             )}
-            <RefList refs={res.refs} />
-            <PromptBox label={`Prompt storyboard (${res.panels} ช่อง)`} value={res.storyboardPrompt} onChange={(v) => setRes({ ...res, storyboardPrompt: v })} rows={8} />
-            <PromptBox label="Prompt วิดีโอ" value={res.videoPrompt} onChange={(v) => setRes({ ...res, videoPrompt: v })} rows={18} />
+            {(() => {
+              const resMode = res.videoMode ?? videoMode
+              if (resMode === 'image') {
+                return (
+                  <>
+                    <PromptBox
+                      label="Prompt ภาพตั้งต้น (Image)"
+                      value={res.firstFramePrompt ?? ''}
+                      onChange={(v) => setRes({ ...res, firstFramePrompt: v })}
+                      rows={6}
+                    />
+                    <PromptBox
+                      label="Prompt วิดีโอ (Image-to-Video)"
+                      value={res.videoPrompt}
+                      onChange={(v) => setRes({ ...res, videoPrompt: v })}
+                      rows={16}
+                    />
+                  </>
+                )
+              }
+              if (resMode === 'start-end') {
+                return (
+                  <>
+                    <PromptBox
+                      label="Prompt เฟรมเริ่มต้น (Start Frame)"
+                      value={res.firstFramePrompt ?? ''}
+                      onChange={(v) => setRes({ ...res, firstFramePrompt: v })}
+                      rows={6}
+                    />
+                    <PromptBox
+                      label="Prompt เฟรมสิ้นสุด (End Frame)"
+                      value={res.lastFramePrompt ?? ''}
+                      onChange={(v) => setRes({ ...res, lastFramePrompt: v })}
+                      rows={6}
+                    />
+                    <PromptBox
+                      label="Prompt วิดีโอ (Start → End)"
+                      value={res.videoPrompt}
+                      onChange={(v) => setRes({ ...res, videoPrompt: v })}
+                      rows={16}
+                    />
+                  </>
+                )
+              }
+              return (
+                <>
+                  <RefList refs={res.refs} />
+                  <PromptBox label={`Prompt storyboard (${res.panels} ช่อง)`} value={res.storyboardPrompt} onChange={(v) => setRes({ ...res, storyboardPrompt: v })} rows={8} />
+                  <PromptBox label="Prompt วิดีโอ" value={res.videoPrompt} onChange={(v) => setRes({ ...res, videoPrompt: v })} rows={18} />
+                </>
+              )
+            })()}
             <ValidationView v={res.validation} />
           </>
         )}

@@ -1,7 +1,7 @@
 // Files the user drops into the chat: images (shown to the model) and documents (their text is given to the model).
 // Saved under data/series/<sid>/chat/ so they live and die with the series. Images go to the model as a 1280px WebP.
 // Documents: plain text formats as they are, PDF through pdftotext, Word .docx through its document.xml.
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from 'node:fs'
 import { join, relative, resolve, extname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
@@ -15,22 +15,23 @@ export interface Attachment {
   /** path under data/, also the id the client sends back */
   path: string
   name: string
-  kind: 'image' | 'text'
+  kind: 'image' | 'text' | 'audio'
   size: number
 }
 
 const IMAGE = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const TEXT = new Set(['.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.srt', '.vtt', '.fountain', '.html', '.htm', '.xml', '.yaml', '.yml'])
 const DOC = new Set(['.pdf', '.docx'])
-export const ACCEPT = [...IMAGE, ...TEXT, ...DOC].join(',')
+export const AUDIO_EXT = new Set(['.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'])
+export const ACCEPT = [...IMAGE, ...TEXT, ...DOC, ...AUDIO_EXT].join(',')
 export const MAX_FILE = 20 * 1024 * 1024
 export const MAX_FILES = 8
 const MAX_TEXT = 60_000 // characters of one document given to the model
 
 export function save(seriesId: string, name: string, bytes: Buffer): Attachment {
   const ext = extname(name).toLowerCase()
-  const kind = IMAGE.has(ext) ? 'image' : TEXT.has(ext) || DOC.has(ext) ? 'text' : null
-  if (!kind) throw new Error(`ไฟล์ ${name} ไม่รองรับ — ใช้ภาพ (png, jpg, webp) หรือเอกสาร (txt, md, csv, json, srt, pdf, docx)`)
+  const kind = IMAGE.has(ext) ? 'image' : TEXT.has(ext) || DOC.has(ext) ? 'text' : AUDIO_EXT.has(ext) ? 'audio' : null
+  if (!kind) throw new Error(`ไฟล์ ${name} ไม่รองรับ — ใช้ภาพ (png, jpg, webp), เสียง (mp3, wav, m4a, ogg, flac, aac) หรือเอกสาร (txt, md, csv, json, srt, pdf, docx)`)
   if (bytes.length > MAX_FILE) throw new Error(`ไฟล์ ${name} ใหญ่เกิน 20 MB`)
   const dir = join(D.DATA_DIR, 'series', seriesId, 'chat')
   mkdirSync(dir, { recursive: true })
@@ -48,6 +49,29 @@ export function check(seriesId: string, path: string): string {
 }
 
 export const isImage = (path: string) => IMAGE.has(extname(path).toLowerCase())
+export const isAudio = (path: string) => AUDIO_EXT.has(extname(path).toLowerCase())
+
+/** Probe duration/codec/sampleRate of an audio file via ffprobe, with safe fallback. */
+export async function audioMeta(abs: string): Promise<{ duration: number | null; codec: string | null; sampleRate: number | null; size: number }> {
+  const size = existsSync(abs) ? statSync(abs).size : 0
+  try {
+    const { stdout } = await run('ffprobe', [
+      '-v', 'error', '-show_entries', 'format=duration:stream=codec_name,sample_rate', '-of', 'json', abs,
+    ], { timeout: 10_000 })
+    const j = JSON.parse(stdout) as { format?: { duration?: string }; streams?: { codec_name?: string; sample_rate?: string }[] }
+    const dur = Number(j.format?.duration)
+    const st = j.streams?.[0]
+    const sr = Number(st?.sample_rate)
+    return {
+      duration: Number.isFinite(dur) ? Math.round(dur * 10) / 10 : null,
+      codec: st?.codec_name ?? null,
+      sampleRate: Number.isFinite(sr) ? sr : null,
+      size,
+    }
+  } catch {
+    return { duration: null, codec: null, sampleRate: null, size }
+  }
+}
 
 /** The text of a document, cut to a size the model can take. */
 export async function documentText(abs: string): Promise<string> {

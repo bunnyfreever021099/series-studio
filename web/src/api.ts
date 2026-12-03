@@ -45,6 +45,13 @@ export const api = {
     return req<Asset>('POST', `/api/assets/${id}/images`, fd)
   },
   deleteImage: (id: string, path: string) => req<Asset>('DELETE', `/api/assets/${id}/images`, { path }),
+  uploadAudioFiles: (id: string, files: File[]) => {
+    const fd = new FormData()
+    files.forEach((f) => fd.append('files', f))
+    return req<Asset>('POST', `/api/assets/${id}/audio-files`, fd)
+  },
+  setActiveAudio: (id: string, path: string) => req<Asset>('PUT', `/api/assets/${id}/audio-files/active`, { path }),
+  deleteAudioFile: (id: string, path: string) => req<Asset>('DELETE', `/api/assets/${id}/audio-files`, { path }),
 
   listEpisodes: (sid: string) => req<Episode[]>('GET', `/api/series/${sid}/episodes`),
   createEpisode: (sid: string, title: string) => req<Episode>('POST', `/api/series/${sid}/episodes`, { title }),
@@ -77,7 +84,7 @@ export const thumbProps = (path: string, width: 160 | 320 | 640) => ({
 })
 
 // ---------- phase 2 ----------
-import type { RefItem, ValidationResult } from '../../shared/validate.ts'
+import type { RefItem, ValidationResult, VideoMode } from '../../shared/validate.ts'
 
 export interface SettingsResponse {
   mcp?: { url: string; appDir: string }
@@ -116,7 +123,10 @@ export interface KnowledgeFile { name: string; title: string; usedBy: string[]; 
 export interface SourceCheck { source: string; livePath: string; usedBy: string[]; status: 'same' | 'changed' | 'missing'; diff: string }
 export interface AssetSuggestion { fields: Record<string, unknown>; prompt: string; landmarks?: string[]; notes?: string }
 export interface SceneSuggestion {
+  videoMode?: VideoMode
   storyboardPrompt: string
+  firstFramePrompt?: string
+  lastFramePrompt?: string
   videoPrompt: string
   panels: number
   refs: RefItem[]
@@ -159,7 +169,11 @@ export const api2 = {
 }
 
 export interface CanvasSuggestRequest {
-  target: 'storyboard' | 'video'
+  target: 'storyboard' | 'frame' | 'video'
+  videoMode?: VideoMode
+  frameRole?: 'first' | 'last'
+  hasFirstFrame?: boolean
+  hasLastFrame?: boolean
   refs: CanvasRefInput[]
   layout?: string
   mode?: 'fresh' | 'adapt'
@@ -179,10 +193,10 @@ export interface CanvasSuggestResponse {
 
 // ---------- phase 3: image generation ----------
 export interface ImagePlan {
-  targetKind: 'asset' | 'scene' | 'landmark'
+  targetKind: 'asset' | 'scene' | 'landmark' | 'outfit' | 'frame'
   targetId: string
   seriesId: string
-  purpose: 'sheet' | 'storyboard' | 'landmark'
+  purpose: 'sheet' | 'storyboard' | 'landmark' | 'outfit' | 'frame'
   title: string
   provider: 'openrouter' | 'chatgpt'
   model: string
@@ -234,9 +248,10 @@ export interface VersionRef {
 
 /** 'landmark' = one spot of a location; its id is landmarkTarget(assetId, name). 'outfit' = one costume of a
  *  character; its id is outfitTarget(assetId, outfitId) */
-export type ImageTarget = 'asset' | 'scene' | 'landmark' | 'outfit'
+export type ImageTarget = 'asset' | 'scene' | 'landmark' | 'outfit' | 'frame'
 export const landmarkTarget = (assetId: string, name: string) => `${assetId}~${name}`
 export const outfitTarget = (assetId: string, outfitId: string) => `${assetId}~${outfitId}`
+export const frameTarget = (sceneId: string, slot: 'first' | 'last') => `${sceneId}~${slot}`
 const tid = (id: string) => encodeURIComponent(id)
 
 export const api3 = {
@@ -279,7 +294,51 @@ export const api3 = {
     return body as Asset
   },
   deleteViz3dShot: (assetId: string, path: string) => req<Asset>('DELETE', `/api/assets/${assetId}/viz3d/shots`, { path }),
+  audioModels: () => req<AudioModelInfo[]>('GET', '/api/audio-models'),
+  planAudio: (assetId: string, input: AudioGenInput) => req<AudioPlan>('POST', `/api/generate/audio/${assetId}/plan`, input),
+  startAudio: (assetId: string, input: AudioGenInput) => req<Generation>('POST', `/api/generate/audio/${assetId}`, { ...input, confirm: true }),
   seriesGenerations: (sid: string) => req<{ items: Generation[]; spend: { count: number; usd: number } }>('GET', `/api/series/${sid}/generations`),
+}
+
+export interface AudioModelInfo {
+  id: string
+  label: string
+  mode: 'tts' | 'sfx' | 'bgm'
+  priceNote: string
+  needsRefAudio?: boolean
+  voices?: string[]
+  emotions?: string[]
+}
+export interface AudioGenInput {
+  model: string
+  text?: string
+  prompt?: string
+  tags?: string
+  lyrics?: string
+  voiceId?: string
+  voiceDescription?: string
+  referenceText?: string
+  emotion?: string
+  speed?: number
+  pitch?: number
+  stability?: number
+  duration?: number
+  loop?: boolean
+  promptInfluence?: number
+}
+export interface AudioPlan {
+  assetId: string
+  seriesId: string
+  title: string
+  model: string
+  modelLabel: string
+  mode: 'tts' | 'sfx' | 'bgm'
+  summaryText: string
+  estimate: { usd: number; basis: string }
+  mock: boolean
+  hasKey: boolean
+  problems: string[]
+  refAudioPath?: string | null
 }
 
 // ---------- phase 4: video ----------
@@ -289,12 +348,15 @@ export interface VideoPlan {
   title: string
   provider: 'openrouter' | 'wavespeed'
   model: string
+  mode?: VideoMode
   resolution: string
   aspect: string
   duration: number
   audio: boolean
   prompt: string
   refs: (RefItem & { path: string | null; note?: string })[]
+  frames?: { first: { path: string; name: string } | null; last: { path: string; name: string } | null }
+  audioRefs?: { n: number; id: string; name: string; path: string | null; duration?: number | null; category?: string }[]
   validation: ValidationResult
   estimate: { usd: number; basis: string }
   mock: boolean
@@ -328,6 +390,14 @@ export const api4 = {
   reviewTake: (sceneId: string, path: string) => req<TakeReviewResult>('POST', `/api/scenes/${sceneId}/review`, { path }),
   /** Google Flow hand-off: queue the scene for the Chrome extension */
   flowJob: (sceneId: string) => req<{ id: string }>('POST', `/api/scenes/${sceneId}/flow-job`),
+  uploadSceneFrame: (sceneId: string, slot: 'first' | 'last', file: File) => {
+    const fd = new FormData()
+    fd.append('slot', slot)
+    fd.append('file', file)
+    return req<Scene>('POST', `/api/scenes/${sceneId}/frames`, fd)
+  },
+  clearSceneFrame: (sceneId: string, slot: 'first' | 'last') =>
+    req<Scene>('DELETE', `/api/scenes/${sceneId}/frames`, { slot }),
   /** import a downloaded video file as a take */
   async importTake(sceneId: string, file: File) {
     const fd = new FormData()
@@ -361,7 +431,7 @@ export type SeriesEvent =
   | { type: 'permission'; ask: PermissionAsk }
   | { type: 'permission_done'; id: string }
   | { type: 'cleared' }
-export interface ChatFile { path: string; name: string; kind: 'image' | 'text'; size: number }
+export interface ChatFile { path: string; name: string; kind: 'image' | 'text' | 'audio'; size: number }
 export type ChatItem = { type: 'user' | 'assistant'; text: string } | { type: 'proposal'; proposal: Proposal }
 export type ChatEvent =
   | { type: 'text'; delta: string }

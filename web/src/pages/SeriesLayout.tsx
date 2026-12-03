@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { CounterLabel, Flash, IconButton, NavList, Spinner, Text } from '@primer/react'
 import {
-  BookIcon, PersonIcon, LocationIcon, PackageIcon, PlusIcon, SparklesFillIcon,
+  BookIcon, PersonIcon, LocationIcon, PackageIcon, UnmuteIcon, PlusIcon, SparklesFillIcon,
   SidebarExpandIcon, SidebarCollapseIcon, VideoIcon, ThreeBarsIcon, XIcon, ScreenFullIcon, ScreenNormalIcon,
 } from '@primer/octicons-react'
 import Resizer from '../components/Resizer.tsx'
@@ -47,7 +47,7 @@ export default function SeriesLayout() {
   const [series, setSeries] = useState<Series | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [episodes, setEpisodes] = useState<Episode[]>([])
-  const [counts, setCounts] = useState<Record<AssetKind, number>>({ characters: 0, locations: 0, props: 0 })
+  const [counts, setCounts] = useState<Record<AssetKind, number>>({ characters: 0, locations: 0, props: 0, audios: 0 })
   const [newEp, setNewEp] = useState(false)
   // phone (<768): menu = drawer, chat = full sheet. compact (<1200): chat floats over the page instead of taking a column.
   const phone = useMedia('(max-width: 767px)')
@@ -87,10 +87,15 @@ export default function SeriesLayout() {
 
   const reloadEpisodes = useCallback(async () => setEpisodes(await api.listEpisodes(sid)), [sid])
   const reloadCounts = useCallback(async () => {
-    const [c, l, p] = await Promise.all([api.listAssets(sid, 'characters'), api.listAssets(sid, 'locations'), api.listAssets(sid, 'props')])
-    setCounts({ characters: c.length, locations: l.length, props: p.length })
+    const [c, l, p, au] = await Promise.all([
+      api.listAssets(sid, 'characters'),
+      api.listAssets(sid, 'locations'),
+      api.listAssets(sid, 'props'),
+      api.listAssets(sid, 'audios'),
+    ])
+    setCounts({ characters: c.length, locations: l.length, props: p.length, audios: au.length })
     setNames(Object.fromEntries([
-      ...[...c, ...l, ...p].map((a) => [a.id, a.name]),
+      ...[...c, ...l, ...p, ...au].map((a) => [a.id, a.name]),
       // outfit ids → names, for proposal cards that change a scene's outfits
       ...c.flatMap((a) => outfitList(a).map((o) => [o.id, o.name])),
     ]))
@@ -243,6 +248,7 @@ export default function SeriesLayout() {
               ['characters', 'ตัวละคร', PersonIcon],
               ['locations', 'สถานที่', LocationIcon],
               ['props', 'พร็อพ', PackageIcon],
+              ['audios', 'เสียง', UnmuteIcon],
             ] as const).map(([k, label, Icon]) => (
               <NavList.Item key={k} {...go(k)} aria-current={is(k) ? 'page' : undefined}>
                 <NavList.LeadingVisual><Icon /></NavList.LeadingVisual>

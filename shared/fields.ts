@@ -196,15 +196,34 @@ export const PROP_FIELDS: FieldGroup[] = [
   { title: 'อื่นๆ', fields: [{ key: 'notes', label: 'หมายเหตุ', type: 'textarea', rows: 3 }] },
 ]
 
+export const AUDIO_FIELDS: FieldGroup[] = [
+  {
+    title: 'เสียง',
+    fields: [
+      {
+        key: 'category',
+        label: 'ประเภทเสียง',
+        type: 'select',
+        options: ['เสียงพูดตัวละคร (Voice)', 'เสียงประกอบ (SFX)', 'เสียงบรรยากาศ (Ambient)', 'ดนตรีประกอบ (BGM)', 'อื่นๆ'],
+      },
+      { key: 'description', label: 'คำบรรยายเสียง', type: 'textarea', rows: 4, placeholder: 'เช่น เสียงฝีเท้าบนพื้นไม้, เสียงพูดนุ่มลึกของผู้ชาย, เสียงฝนตกกระทบกระจก' },
+      { key: 'mood', label: 'อารมณ์ / จังหวะ', type: 'text', placeholder: 'เช่น อบอุ่น, ตึงเครียด, เงียบสงบ' },
+      { key: 'usedBy', label: 'ใช้กับตัวละคร / ซีนไหน', type: 'text' },
+    ],
+  },
+  { title: 'อื่นๆ', fields: [{ key: 'notes', label: 'หมายเหตุ', type: 'textarea', rows: 3 }] },
+]
+
 export const EPISODE_FIELDS: FieldGroup[] = [
   { title: 'ตอน', fields: [{ key: 'synopsis', label: 'เรื่องย่อตอน', type: 'textarea', rows: 6 }] },
 ]
 
-export type AssetKind = 'characters' | 'locations' | 'props'
-export const ASSET_KINDS: AssetKind[] = ['characters', 'locations', 'props']
+export type AssetKind = 'characters' | 'locations' | 'props' | 'audios'
+export const ASSET_KINDS: AssetKind[] = ['characters', 'locations', 'props', 'audios']
 
 export const ASSET_META: Record<AssetKind, { label: string; single: string; fields: FieldGroup[] }> = {
   characters: { label: 'ตัวละคร', single: 'ตัวละคร', fields: CHARACTER_FIELDS },
   locations: { label: 'สถานที่', single: 'สถานที่', fields: LOCATION_FIELDS },
   props: { label: 'พร็อพ', single: 'พร็อพ', fields: PROP_FIELDS },
+  audios: { label: 'เสียง', single: 'เสียง', fields: AUDIO_FIELDS },
 }
