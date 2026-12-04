@@ -32,4 +32,16 @@ Start with the exact opening sentence (`gridLine`) the app gives you, word for w
 Panel 1: <shot size>, <camera angle>; <who, where, facing, action>; <landmark/props>. [plus Caption: … when the app's panel format includes one]
 Panel 2: …
 Characters: <Name> = <hair + outfit silhouette>; …
+Spatial Lock: <concrete object-to-environment contact/gaps, relative scale vs. characters, key object positions/orientations, character placement & physical boundaries observed from the location/landmark reference>. Adjust only the camera, never the scene layout.
 Consistent black-and-white style matching the opening sentence, no colour."
+
+## Spatial Consistency, Landmark & Prop Locks (Must-Follow)
+Do **not** rely on vague phrases like *"preserve fixed geometry"* alone — inspect the attached location/landmark image(s) directly and state concrete physical relationships tailored to that scene (indoor or outdoor) so every panel keeps the exact same spatial layout even when camera angles change:
+- **Object-to-environment contact & clearance**: Explicitly state when key objects touch or keep fixed distance from walls, curbs, counters, or landmarks (e.g., indoor: *"the rear edge of the round table stays directly against the beige wall with no visible gap; do not pull it away"*; outdoor: *"the bench stays flush along the stone railing"*).
+- **Relative scale (human-to-architecture & key objects)**: Anchor character height and key object sizes realistically to architectural proportions visible in the reference (e.g., doorway height, counter height, upper cabinets, ceilings/railings); never enlarge characters or furniture to fill the panel.
+- **Explicit crop-out (match background scale to shot size)**: NEVER combine a wide-room background (ceiling + both distant side edges) with medium/close-up characters — that shrinks the room like a dollhouse. In medium/close-up panels (especially in `9:16`), explicitly state which distant elements (ceiling, far doorways, side counters/cabinets, distant edges) are cropped out of frame so only the immediate background appears at true 1:1 scale; reserve full room breadth for true wide shots.
+- **Key object positions & facing**: State exact positions and facing directions of seats, counters, doors, vehicles, or landmarks (*"both chairs remain on opposite sides of the table, facing each other"*).
+- **Character placement & physical boundaries**: State which side each character sits/stands/faces and forbid impossible placements (*"no character sits or stands between the wall-flush table and the wall"*).
+- **Camera-only rule**: Include *"Adjust only the camera, never the scene layout."* in the `Spatial Lock:` line.
+- **Anchor every panel to landmarks & left/right layout**: State where the camera and characters stand relative to the reference layout (never mirror or flip horizontally). If an isometric layout map is attached, translate its exact geometry and object contact into each panel's camera angle.
+- **Exact prop & character counts & continuity**: State exact counts and placement for key props (e.g., *"only one glass on the table"*) and keep scene geometry, wardrobe, and prop positions consistent from Panel 1 through the last panel.

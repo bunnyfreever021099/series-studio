@@ -8,7 +8,7 @@ This file is sent to the AI every time it writes a video prompt.
 
 - Output ONLY the prompt body. No markdown headings, no code fences, no notes before or after.
 - English prompt text. Dialogue stays in its own language inside `{ }` (Thai dialogue = the phonetic spelling the user wrote).
-- Never write total duration, aspect ratio, resolution, frame rate or the sound switch into the prompt. Those are API parameters.
+- Never write resolution, frame rate or the sound switch into the prompt. You MAY state the clip duration and target aspect ratio (e.g. `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`) in `【Generation Goal】` / `【Visual Style】` so the prompt works standalone in external generators too.
 - No analysis, no reasons for changes, no model names, no keys.
 
 ## Layout — MUST (never break)
@@ -41,15 +41,16 @@ This file is sent to the AI every time it writes a video prompt.
 ## Subjects and relationships
 
 - Name every character and map them one by one to their sheet.
-- State fixed positions relative to stable objects (counter, door, window, table), not only screen-left/right.
+- **Spatial Blocking & 180° Axis:** State fixed chair/character positions, side, distance relative to stable objects (e.g., `seated on the left side of the table, 30 cm from the edge, facing frame-right toward ...`), body angle, eyeline, and lock screen direction (`no position swapping or crossing the 180-degree axis`).
+- **Prop & Tabletop Continuity Lock:** State the exact count and `0s` starting placement of every key prop and tabletop/background item (plates, food portions, cups, coins, decor) so nothing multiplies, vanishes, or shifts on its own.
 - Story facts (names, relationships, events) come from the scene text only. Never turn a guess from an image into a story fact.
 
 ## Event Script
 
 - About 3 strong beats per clip; keep each range short and simple. Merge minor events instead of adding ranges.
-- Each range: shot size, camera (one clear move or static), who does what, end state.
+- Each range: shot size, equivalent lens focal length + depth of field + fixed focus (e.g. `35mm lens, moderate depth of field keeping both faces and hands sharp, fixed focus with no rack focus`), camera move, **Start state (`0s` / opening frame)**, **sequential sub-beats** (separate physical action before/after speech; place spoken lines inline at their beat), **0.5–1s silent reaction pause** before a listener replies, and **End state** (closing pose/framing matching the storyboard's end panel).
 - Show the cause before the reaction.
-- Dialogue: `<language> <delivery> <speaker>: {exact words}` written once. Only the words the user wrote — never invent full sentences. Listeners keep their mouths naturally closed.
+- **Dialogue Control, Lip-Sync & Voice Direction:** `<language> <timbre/volume/emotion, natural unhurried Thai pace> <speaker>: {exact words}` written once. Only the words the user wrote — never invent full sentences. Explicitly lock phoneme-level lip sync (`mouth movements begin and end cleanly with spoken audio; only the active speaker's lips move; every listener keeps their mouth completely closed and silent; no voice swapping or off-screen dialogue`).
 - Never describe a character's body parts in a sensual way (filter risk); carry allure through eyes, smile, camera.
 
 ## Sound
@@ -60,7 +61,8 @@ This file is sent to the AI every time it writes a video prompt.
 
 ## Maintain Consistency / Final Tone
 
-- Same faces, hair, outfits, prop counts and ownership, place layout across all shots.
+- Same faces, hair, outfits, prop counts and ownership, tabletop items, place layout, and 180° screen direction across all shots.
+- Anatomically natural hands and fingers with true surface contact (`no floating, clipping, teleporting, flickering, facial morphing, texture warping, or background deformation`).
 - No subtitles, captions, numbers or on-screen text (incl. phone screens, book covers). No cartoon / 3D-render look when the style is photoreal.
 - 【Final Tone】: one short sentence of mood.
 
@@ -76,5 +78,6 @@ If the series Visual Style line contains a brand, rewrite that part this way and
 - Every 【heading】 alone on its line, blank line between sections.
 - One asset per line in roles; every given asset used once or listed as unused.
 - Time ranges whole seconds, 0 → clip length, continuous.
-- No duration / aspect ratio / resolution words.
+- No resolution / frame rate words (duration pacing & target aspect ratio framing allowed).
+- All 10 Production Locks from `shot_direction.md` enforced (Start/End state, spatial distance, prop/tabletop lock, reaction pause, speaker-only lips, natural Thai voice).
 - Dialogue exactly as written by the user.

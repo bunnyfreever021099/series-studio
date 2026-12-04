@@ -294,6 +294,9 @@ export function SuggestSceneDialog({
           <Textarea block rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น เปิดด้วยช็อตกว้าง จบที่ close-up หน้านางเอก · อยากได้อารมณ์ตึงเครียด แสงฝนตกตอนค่ำ" />
           <FormControl.Caption>ใช้รายละเอียดซีน บทพูด ตัวละคร สถานที่ landmark และพร็อพที่เลือกไว้ · ช่วยแนะนำ Mood &amp; Tone, บรรยากาศ และอารมณ์ตัวละครลงช่องที่ยังว่างได้ด้วย · AI ใช้บทพูดตามที่คุณเขียนเท่านั้น</FormControl.Caption>
         </FormControl>
+        <Flash>
+          AI จะดูภาพอ้างอิงจริง (ตัวละคร สถานที่ Landmark สูงสุด 8 ภาพ) เพื่อล็อกชุด หน้าตา ตำแหน่งวัตถุ และสัดส่วนฉาก (ครอปขอบห้องอัตโนมัติในช็อตใกล้) · หากโมเดลแชตในตั้งค่าไม่รองรับการดูภาพ ระบบจะสลับไปใช้ข้อความอย่างเดียวอัตโนมัติ
+        </Flash>
         {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม AI และตรวจ prompt… (ราว 20–60 วินาที)</Text>}
         {err && <AiError message={err} />}
         {res && (

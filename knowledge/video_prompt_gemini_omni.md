@@ -7,21 +7,21 @@ Used instead of video_prompt_rules.md whenever the video model in Settings is Ge
 ## How this model reads a prompt
 - Plain English prose. NO 【】 headings, NO @img tags, NO numbered placeholders. Seedance format does not apply here.
 - There is no negative prompt and no audio switch: the prompt carries every decision. Anything you leave out, the model decides.
-- Do not write aspect ratio, resolution, frame rate or clip length in the prompt — the app sets them.
+- Do not write resolution or frame rate in the prompt. You MAY state the clip duration pacing and target aspect ratio framing (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`, etc.) so the prompt works standalone in external generators too.
 - Every clip has sound. With reference images attached (this app always attaches some), the clip is 3–10 seconds.
 
 ## Build every prompt from seven layers
 Write them as full sentences, in this order:
 1. **References** — one sentence per attached image, naming it in plain words by what it shows and saying what to keep
    (see "Reference images" below).
-2. **Subject** — who is in the shot, by story name, plus only what no image shows (expression, state, what they hold).
-3. **Action** — what happens, in order, concrete and physical.
+2. **Subject, Spatial Blocking & Continuity Lock** — who is in the shot, by story name, their exact **Spatial Blocking & 180° Axis** (side, distance from table/chairs, body angle, eyeline, no position swapping), and **Prop & Tabletop Continuity** (exact count and `0s` starting placement of every interactive prop, plate, cup, and object in the scene, with natural hand/finger contact and no floating, clipping, multiplying, or vanishing).
+3. **Action (Sequential Timeline, Inline Dialogue & Start/End State)** — state the opening `0s` state, separate physical actions and inline quoted dialogue into sequential beats (writing each spoken line + Voice Direction ONCE inline here; never repeating it again in Audio), include an explicit `0.5–1s` silent registration pause before any reply, and specify the exact closing End state.
 4. **Setting** — where, time of day, weather; the landmarks used in this scene (only when the location has a landmark
    list — otherwise name what the location image visibly shows, never invented landmarks).
-5. **Camera** — framing, angle, height and the one move of each shot.
+5. **Camera** — target aspect ratio framing (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`, etc.), shot size, angle, height, equivalent lens focal length (e.g. `35mm` — no brand names), depth of field (naming exact faces/hands/props kept sharp), focus behavior (`fixed focus throughout; no focus hunting or rack focus`), and the one move of each shot.
 6. **Lighting / look** — light direction and quality, palette, film look in words (never a camera or film brand name:
    the model draws brand names as logos).
-7. **Audio** — music (genre + mood) or "No music", ambience and sound effects, and every spoken word quoted.
+7. **Audio** — music (genre + mood) or "No music", ambience and sound effects, plus the lip-sync and listener-mouth-closed locks (do NOT repeat the quoted dialogue sentences already written inline in Action).
 Close with the exclusions.
 
 ## Reference images (what the app attaches)
@@ -30,9 +30,8 @@ character, the location, then each prop. Up to 10 images. Each image gets ONE jo
 - Storyboard: "Use the pencil-sketch storyboard sheet only for the order of shots and the composition of each
   shot; do not show the sheet, its panels or its pencil-sketch style in the video." Then say how its panels (read left to
   right, top to bottom) map to the timecodes — a shot may cover several consecutive panels.
-- Character: "<Name> is the <woman/man> in the character sheet with <one distinctive visible feature, e.g. waist-length
-  straight black hair>; keep <her/his> face, hair and outfit." The feature tells two similar sheets apart; the name is how
-  the rest of the prompt refers to the person.
+- **Character:** ALWAYS include `<one distinctive visible feature, e.g. hair/outfit>` for EVERY character — never write just `"the character sheet for <Name>"` without a visible cue so two characters never swap:
+  `"<Name> is the <woman/man> in the character sheet with <visible hair/outfit feature>; keep <her/his> face, hair and outfit."` The feature tells two similar sheets apart; the name is how the rest of the prompt refers to the person.
 - Location SHEET (isometric layout): "Use the <place> in the location sheet as the location, keeping its layout and
   landmarks; it is a layout reference, so build a real place from it rather than showing the cutaway drawing."
 - Location PHOTO (a normal picture of the place): "Use the <place> in the location photo as the location; keep its look,
@@ -54,15 +53,16 @@ shows: framing, action, acting, the lines and the sound.
   single shot.
 
 ## Dialogue and voice
-- Use ONLY the dialogue the user wrote, word for word, inside double quotes, and say who says it and how:
-  Lea smiles and says softly to Nina, in Thai: "มาแล้วเหรอ"
+- Use ONLY the dialogue the user wrote, word for word, inside double quotes, and direct the **Voice** concretely (timbre, volume, emotion, natural unhurried Thai conversational rhythm):
+  Lea pauses for a beat, smiles softly, and says to Nina in a warm, natural unhurried Thai voice: "มาแล้วเหรอ"
+- **Dialogue Control & Lip-Sync:** explicitly state `accurate phoneme-level lip synchronization; mouth movements begin and end cleanly with the spoken audio; only the active speaker's lips move while listeners keep their mouths completely closed and silent; no voice swapping or off-screen dialogue`.
 - Keep lines short enough to say naturally in the shot (about 2–3 words per second at most).
 - Voiceover: "A calm female voiceover says: "…". <Person on screen> does not speak."
 - Put ambience "in the background" behind speech so it does not compete.
 - No dialogue written by the user → write "No dialogue." (and the characters do not speak).
 
 ## Exclusions (write them as sentences at the end)
-- Always: "No subtitles. No on-screen text." (the editor adds captions later).
+- Always: "No flickering, facial morphing, texture warping, hand/finger distortion, floating or clipping objects, exposure shifts, or background deformation. No subtitles. No on-screen text." (the editor adds captions later).
 - "No dialogue." when nobody speaks; "No music." when the scene should be room sound only.
 - Never write an exclusion that contradicts a layer you asked for (no "No dialogue" with a voiceover).
 
@@ -79,4 +79,4 @@ Audio: crickets and a light breeze in the background, the creak of the gate, foo
 - Every story character in the shot is introduced by name in a reference sentence.
 - Camera decided: single continuous shot, or timecodes 0 → clip length with no gaps.
 - Audio layer present; all spoken words are the user's, quoted.
-- Ends with the exclusions; no aspect/resolution/length; no brand names.
+- Ends with the exclusions; no resolution/frame rate (duration pacing & target aspect ratio allowed); no brand names; all 10 Production Locks from `shot_direction.md` enforced.

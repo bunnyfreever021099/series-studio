@@ -32,7 +32,7 @@ function useVideoModel() {
   return m
 }
 import { SuggestSceneDialog, PromptBox, ValidationView, RefList } from '../components/suggest.tsx'
-import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, GEMINI_OMNI, WAN_30, MAGI_2, type VideoMode } from '../../../shared/validate.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeLocationImageMode, normalizeVideoMode, GEMINI_OMNI, WAN_30, MAGI_2, type LocationImageMode, type VideoMode } from '../../../shared/validate.ts'
 import { api } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
 import { useSortable } from '../components/sortable.ts'
@@ -684,15 +684,22 @@ export function SceneCard({
   )
   const ownMoodNote = String(scene.data.moodNote ?? '')
   const resolvedMood = useMemo(() => sceneMood(scene.data, series.data), [scene.data, series.data])
+  const locImageMode = normalizeLocationImageMode(scene.data.locationImageMode)
   const missingAssets = useMemo(() => {
     let n = castAssets.filter((c) => !castImage(scene, c)).length
-    if (location && !mainImage(location)) n += 1
+    if (location) {
+      if (locImageMode === 'landmark') {
+        if (!scene.landmarks.some((m) => !!landmarkImage(location, m))) n += 1
+      } else if (!mainImage(location)) {
+        n += 1
+      }
+    }
     n += scene.propIds.filter((id) => {
       const p = pools.props.find((x) => x.id === id)
       return p && !mainImage(p)
     }).length
     return n
-  }, [castAssets, scene, location, pools.props])
+  }, [castAssets, scene, location, locImageMode, pools.props])
   const sbVersions = (scene.data.storyboards as VersionRef[] | undefined) ?? []
   const activeSbPath = sceneThumb(scene)
   const activeSb = (activeSbPath && sbVersions.find((v) => v.path === activeSbPath)) || sbVersions.at(-1)
@@ -1019,10 +1026,24 @@ export function SceneCard({
                 )}
                 {location && (
                   <div className="landmark-panel">
-                    <Text as="div" size="small" weight="semibold">
-                      Landmark ใน{location.name} ที่เห็นในซีนนี้ <span className="muted">(ไม่บังคับ)</span>
-                      {landmarks.length > 0 && <span className="muted"> · เลือก {scene.landmarks.filter((m) => landmarks.includes(m)).length}/{landmarks.length}</span>}
-                    </Text>
+                    <div className="row-between wrap">
+                      <Text as="div" size="small" weight="semibold">
+                        Landmark ใน{location.name} ที่เห็นในซีนนี้ <span className="muted">(ไม่บังคับ)</span>
+                        {landmarks.length > 0 && <span className="muted"> · เลือก {scene.landmarks.filter((m) => landmarks.includes(m)).length}/{landmarks.length}</span>}
+                      </Text>
+                      <SegmentedControl
+                        size="small"
+                        aria-label="ภาพสถานที่ที่จะใช้แนบ"
+                        onChange={(idx) => {
+                          const next: LocationImageMode = idx === 1 ? 'main' : idx === 2 ? 'landmark' : 'both'
+                          patch({ data: { locationImageMode: next } })
+                        }}
+                      >
+                        <SegmentedControl.Button selected={locImageMode === 'both'}>ภาพหลัก + Landmark</SegmentedControl.Button>
+                        <SegmentedControl.Button selected={locImageMode === 'main'}>ภาพหลักอย่างเดียว</SegmentedControl.Button>
+                        <SegmentedControl.Button selected={locImageMode === 'landmark'}>Landmark อย่างเดียว</SegmentedControl.Button>
+                      </SegmentedControl>
+                    </div>
                     {landmarks.length === 0 ? (
                       <Text size="small" className="muted">สถานที่นี้ไม่มี landmark — ไม่เป็นไร จะใช้ภาพสถานที่ทั้งภาพ และวางตัวละครตามสิ่งที่เห็นในภาพ (อยากระบุจุดให้ชัด เพิ่ม landmark ได้ในหน้าสถานที่)</Text>
                     ) : (
@@ -1042,8 +1063,18 @@ export function SceneCard({
                         ))}
                       </div>
                     )}
-                    {landmarks.some((m) => landmarkImage(location, m)) && (
-                      <Text as="p" size="small" className="muted">จุดที่มีภาพ (รูปเล็กหน้าชื่อ) และถูกเลือก จะแนบภาพของจุดนั้นไปกับ storyboard และวิดีโอด้วย</Text>
+                    {locImageMode === 'main' ? (
+                      <Text as="p" size="small" className="muted">โหมดภาพหลักอย่างเดียว: จะแนบเฉพาะภาพหลักของ {location.name} (ไม่แนบภาพ Landmark)</Text>
+                    ) : locImageMode === 'landmark' ? (
+                      scene.landmarks.some((m) => landmarkImage(location, m)) ? (
+                        <Text as="p" size="small" className="muted">โหมด Landmark อย่างเดียว: จะแนบเฉพาะภาพ Landmark ที่เลือก (ไม่แนบภาพหลักของ {location.name})</Text>
+                      ) : (
+                        <Text as="p" size="small" className="attention">เลือกโหมด Landmark อย่างเดียว — กรุณาเลือก Landmark ที่มีภาพอย่างน้อย 1 จุด</Text>
+                      )
+                    ) : (
+                      landmarks.some((m) => landmarkImage(location, m)) && (
+                        <Text as="p" size="small" className="muted">จุดที่มีภาพ (รูปเล็กหน้าชื่อ) และถูกเลือก จะแนบภาพของจุดนั้นไปกับ storyboard และวิดีโอด้วย</Text>
+                      )
                     )}
                   </div>
                 )}

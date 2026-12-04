@@ -16,7 +16,7 @@ import { assertSeriesMediaPath, dataUrl, finish, getGeneration, patchCanvasNodeO
 import { maybeAutoReview } from './review.ts'
 import { layoutById } from '../shared/storyboardLayout.ts'
 import type { CanvasReviewSnapshot, CanvasVideoOverride } from '../shared/canvas.ts'
-import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, GEMINI_OMNI, WAN_30, MAGI_2, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeLocationImageMode, normalizeVideoMode, GEMINI_OMNI, WAN_30, MAGI_2, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 const run = promisify(execFile)
@@ -251,6 +251,9 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
   } else {
     if (hasCleanFailedSb)
       warnings.push('ตัดแถบข้อความใต้ช่องของ storyboard นี้อัตโนมัติไม่สำเร็จ — จะส่งภาพต้นฉบับที่มีข้อความไปให้โมเดลวิดีโอ (โมเดลอาจคัดลอกข้อความเข้าวิดีโอ แนะนำให้สร้าง storyboard ใหม่)')
+    if (!canvas && sc.locationId && normalizeLocationImageMode(sc.data.locationImageMode) === 'landmark' && !refs.some((r) => r.kind === 'landmark')) {
+      warnings.push('เลือกใช้ภาพ Landmark อย่างเดียว แต่ยังไม่ได้เลือก Landmark ที่มีภาพ')
+    }
     for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : r.kind === 'custom' ? `ภาพอัปโหลด ${r.name}` : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
     if (s.videoModel === MAGI_2) {
       if (audioRefs.length > 5) problems.push(`MAGI-2 รับไฟล์เสียงอ้างอิงได้ไม่เกิน 5 ไฟล์ (ซีนนี้แนบ ${audioRefs.length})`)

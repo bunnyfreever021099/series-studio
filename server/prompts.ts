@@ -1,13 +1,15 @@
 // "สร้าง prompt แนะนำ": asks the chat model (ChatGPT via OAuth) for field suggestions + an image/video prompt,
 // grounded in the knowledge base. Nothing is saved here — the web app shows a review dialog first.
+import { existsSync, readFileSync } from 'node:fs'
+import { extname, resolve } from 'node:path'
 import * as D from './db.ts'
-import { completeJson } from './ai.ts'
+import { completeJson, completeJsonWithImages, type Part } from './ai.ts'
 import { knowledgeFor } from './knowledge.ts'
 import { ASSET_META, MOOD_OPTIONS, SERIES_FIELDS, sceneMood } from '../shared/fields.ts'
-import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, promptStyle, refTag, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeLocationImageMode, normalizeVideoMode, promptStyle, refTag, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
 import { toRefItems, type CanvasRefInput } from '../shared/canvas.ts'
 import { getSettings } from './settings.ts'
-import { locationImageKind, sceneOutfit, mainAudio } from '../shared/mainImage.ts'
+import { locationImageKind, mainImage, landmarkImage, castImage, sceneOutfit, mainAudio } from '../shared/mainImage.ts'
 import { sceneLayout, gridLine, panelFormat, sheetStyle } from '../shared/storyboardLayout.ts'
 import type { Asset, Data, Scene, Series } from '../shared/types.ts'
 
@@ -16,6 +18,43 @@ const KNOWLEDGE_BY_KIND = {
   locations: 'location_sheet.md',
   props: 'prop_sheet.md',
 } as const
+
+interface VisualRef {
+  label: string
+  path: string
+}
+
+function imagePart(relPath: string): Part | null {
+  const root = resolve(D.DATA_DIR)
+  const abs = resolve(root, relPath)
+  if (!abs.startsWith(root) || !existsSync(abs)) return null
+  const ext = extname(abs).slice(1).toLowerCase()
+  const mimeType = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png'
+  return { type: 'image', data: readFileSync(abs).toString('base64'), mimeType }
+}
+
+async function completeSceneJson<T>(system: string, user: string, visualRefs: VisualRef[]): Promise<T> {
+  const parts: Part[] = [{ type: 'text', text: user }]
+  const seen = new Set<string>()
+  let attached = 0
+  for (const ref of visualRefs) {
+    if (!ref.path || seen.has(ref.path)) continue
+    seen.add(ref.path)
+    const img = imagePart(ref.path)
+    if (!img) continue
+    parts.push({ type: 'text', text: `[Visual Reference: ${ref.label}]` }, img)
+    attached++
+    if (attached >= 8) break
+  }
+  if (attached > 0) {
+    try {
+      return await completeJsonWithImages<T>(system, parts)
+    } catch {
+      // Fall back to text-only if the selected chat model does not accept image inputs
+    }
+  }
+  return completeJson<T>(system, user)
+}
 
 function seriesBrief(s: Series, skip?: Set<string>): string {
   const lines = [`Series title: ${s.title}`]
@@ -207,6 +246,7 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
   const loc = sc.locationId ? byId[sc.locationId] : null
   const locKind = loc ? locationImageKind(loc) : null // 'photo' | 'layout' | null (no image)
   const locLandmarks = (loc?.data.landmarks as string[] | undefined) ?? []
+  const locImageMode = normalizeLocationImageMode(sc.data.locationImageMode)
   const aspect = String(s.data.aspect ?? '16:9')
   // the video prompt follows the rules of the model chosen in Settings
   const model = getSettings().videoModel
@@ -253,6 +293,36 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
   const hasLastFrame = !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path
   const videoMode = normalizeVideoMode(sc.data.videoMode, hasLastFrame)
 
+  const visualRefs: VisualRef[] = []
+  for (const id of sc.characterIds) {
+    const a = byId[id]
+    if (!a) continue
+    const m = castImage(sc, a)
+    if (m && !m.byText) {
+      visualRefs.push({
+        label: `Character "${a.name}" (exact face, hair, and outfit to match)`,
+        path: m.path,
+      })
+    }
+  }
+  if (loc && locImageMode !== 'landmark') {
+    const m = mainImage(loc)
+    if (m) {
+      visualRefs.push({
+        label: `Location "${loc.name}" (${locKind === 'layout' ? 'isometric layout map' : 'photo'})`,
+        path: m.path,
+      })
+    }
+  }
+  if (loc && locImageMode !== 'main') {
+    for (const lm of sc.landmarks) {
+      const p = landmarkImage(loc, lm)
+      if (p) visualRefs.push({ label: `Landmark "${lm}" inside "${loc.name}"`, path: p.path })
+    }
+  }
+  const pfPath = (sc.data.prevFrame as { path?: string } | null | undefined)?.path
+  if (pfPath) visualRefs.push({ label: 'Previous scene last frame', path: pfPath })
+
   const system = [
     `You are a film director and ${modelName} prompt writer for a Thai creator. Reply in JSON.`,
     videoMode === 'image'
@@ -265,9 +335,12 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
     mode === 'follow'
       ? 'In follow mode, any scene Mood & Tone or character acting cues already filled in by the user are FINAL — keep them faithfully, suggest only the empty directing fields requested below, and match the generated prompts to all of them.'
       : 'In fresh mode, propose a cohesive new scene Mood & Tone, atmosphere/lighting/sound note, and per-character acting cues that elevate the scene, and align the generated prompts with them.',
-    gemini || wan || magi2
-      ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile)
-      : knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md', rulesFile, 'video_prompt_examples.md'),
+    (() => {
+      const imageRules = videoMode === 'reference' ? 'storyboard.md' : 'frame_image.md'
+      return gemini || wan || magi2
+        ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', imageRules, rulesFile)
+        : knowledgeFor('pipeline_rules.md', 'shot_direction.md', imageRules, rulesFile, 'video_prompt_examples.md')
+    })(),
   ].join('\n\n')
 
   const refLines = refs.map((r) => {
@@ -327,7 +400,7 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
     '## Series', seriesBrief(s, SCENE_MOOD_KEYS),
     `## Episode ${ep.number}: ${ep.title}`, String(ep.data.synopsis ?? ''),
     `## Scene: ${sc.title}`,
-    `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (do NOT write these in the video prompt).`,
+    `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (explicitly include clip duration pacing and ${aspect} framing/composition in the video prompt so it works standalone in external generators too).`,
     `What happens:\n${sc.description || '(not written)'}`,
     `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
     sc.notes ? `Notes: ${sc.notes}` : '',
@@ -357,6 +430,11 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
     loc
       ? [
           assetBrief(loc),
+          locImageMode === 'landmark'
+            ? 'Scene setting: Landmark-only image mode (main location image is NOT attached; use the attached landmark picture(s) for visuals and the text above for context).'
+            : locImageMode === 'main'
+              ? 'Scene setting: Main-location-only image mode (landmark pictures are NOT attached; use only the main location image).'
+              : '',
           locKind === 'photo' ? 'Its main image is a PHOTO of the place (not an isometric sheet).' : locKind === 'layout' ? 'Its main image is an isometric location SHEET (layout only).' : 'It has no image; describe it from the text.',
           locLandmarks.length
             ? `Landmarks used in this scene: ${sc.landmarks.join(', ') || '(not chosen — pick fitting ones from the list)'}`
@@ -386,6 +464,14 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
         ? `Start Frame: ${hasFirstFrame ? 'locked' : 'not uploaded/generated yet'} · End Frame: ${hasLastFrame ? 'locked' : 'not uploaded/generated yet'}`
         : refLines.join('\n'),
     takeLessons(sc),
+    visualRefs.length
+      ? [
+          '## Attached Visual References for Spatial & Appearance Inspection',
+          '- **Characters**: Match each character\'s actual face, hair, accessories, and outfit directly from their attached character image (unless a text-only scene outfit override is explicitly given) — if the text field conflicts with the character image, ALWAYS trust the character image.',
+          '- **Location / Landmark**: Observe exact object-to-environment contact/gaps, exact seat/object orientations (e.g., chairs facing each other across a table in side/three-quarter view vs. facing the camera), relative scale vs. characters, left/right layout, and blocked zones — explicitly forbid rotating chairs/seats or moving characters into blocked zones just to face the camera. Translate what you actually see into concrete scene-specific Spatial Consistency locks.',
+          `- **Aspect Ratio & Human-to-Architecture Scale**: NEVER mix a wide-room background with medium-shot or close-up characters (which shrinks the room like a dollhouse and makes characters look giant). For medium shots, medium two-shots, or close-ups (especially in ${aspect} when narrower than a wide reference), **explicitly state which distant elements (ceiling, far doorways, side counters/cabinets, distant walls/street edges) are CROPPED OUT OF FRAME** so only the immediate background directly behind the subjects appears at true 1:1 physical scale. Reserve full floor-to-ceiling or distant left-to-right landmarks strictly for true wide shots where characters are proportionally small.`,
+        ].join('\n')
+      : '',
     userNote ? `## User's extra request\n${userNote}` : '',
     '## Task',
     moodTasks.length
@@ -399,14 +485,14 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
           ? `1. Decide the shots: either a single continuous shot or whole-second timeline beats (e.g. 0-3s, 3-${sc.duration}s) covering 0-${sc.duration}s.`
           : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
     videoMode === 'image'
-      ? `2. "firstFramePrompt": English prompt for ONE single cinematic still frame depicting the opening moment (0s) of this scene, matching the series Visual Style, Mood & Tone, characters (with scene outfits), location/landmarks, props, and camera framing. Write ONLY the scene description (the app automatically attaches character/location/prop/previous-frame reference images above it). NO storyboard grid, NO split panels, NO text or captions.`
+      ? `2. "firstFramePrompt": English prompt for ONE single cinematic still frame depicting the opening moment (0s) of this scene, following frame_image.md. Match the series Visual Style, Mood & Tone, characters (with scene outfits), location/landmarks, props, and camera framing. Never rely on vague phrases like "preserve fixed geometry" alone — inspect the attached location/landmark image(s) (if any) and state concrete scene-specific Spatial Consistency rules: object-to-environment contact/clearance, relative scale of key objects vs. characters, exact key object positions & orientations, character placement/facing & physical boundaries, and end the spatial lock with "Adjust only the camera, never the scene layout." Write ONLY the scene description (the app automatically attaches reference images above it). NO storyboard grid, NO split panels, NO text or captions.`
       : videoMode === 'start-end'
-        ? `2. "firstFramePrompt" & "lastFramePrompt": English prompts for TWO single cinematic still frames — "firstFramePrompt" at the START (0s) and "lastFramePrompt" at the END (${sc.duration}s) of this scene. Keep the exact same characters, outfits, location, lighting temperature, and series Visual Style across both frames, while changing pose, expression, spatial position, and framing to show how the scene begins and ends. Write ONLY the scene descriptions (the app automatically attaches character/location/prop reference images; and when generating the End Frame, it also attaches the Start Frame). NO storyboard grid, NO split panels, NO text or captions.`
-        : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — one key moment each, spread evenly over the ${sc.duration} seconds.${hasMood ? " Convey the scene Mood & Tone and each character's emotional expression, gaze, posture, and atmospheric shadow/composition in the panels." : ''}${sheetStyle(model).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.`,
+        ? `2. "firstFramePrompt" & "lastFramePrompt": English prompts for TWO single cinematic still frames — "firstFramePrompt" at the START (0s) and "lastFramePrompt" at the END (${sc.duration}s) of this scene, following frame_image.md. Keep the exact same characters, outfits, location, lighting temperature, and series Visual Style across both frames, while changing pose, expression, spatial position, and camera framing to show how the scene begins and ends. In BOTH prompts, inspect the attached visual reference(s) (if any) and include concrete scene-specific Spatial Consistency statements (object-to-environment contact/clearance, relative scale of key objects vs. characters, exact key object positions & orientations, character placement/facing & physical boundaries, ending with "Adjust only the camera, never the scene layout.") so camera/action changes without moving or resizing the scene layout. Write ONLY the scene descriptions (the app automatically attaches reference images; and when generating the End Frame, it also attaches the Start Frame). NO storyboard grid, NO split panels, NO text or captions.`
+        : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — one key moment each, spread evenly over the ${sc.duration} seconds.${hasMood ? " Convey the scene Mood & Tone and each character's emotional expression, gaze, posture, and atmospheric shadow/composition in the panels." : ''}${sheetStyle(model).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} After the Characters line, inspect the attached location/landmark image(s) (if any) and include a "Spatial Lock:" line with concrete scene-specific Spatial Consistency statements (never vague phrases like "preserve fixed geometry" alone): object-to-environment contact/clearance, relative scale of key objects vs. characters, key object positions & orientations, character placement & physical boundaries, and "Adjust only the camera, never the scene layout." Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.`,
     videoMode === 'image'
-      ? `3. "videoPrompt": English single-image Image-to-Video motion prompt (no @img or @Image tags). Describe the continuous motion, camera movement, lighting, facial/acting beats, dialogue (exact words or no speech) and sound starting from that locked image, covering 0-${sc.duration}s. End with "No subtitles. No on-screen text."`
+      ? `3. "videoPrompt": English single-image Image-to-Video motion prompt (no @img or @Image tags). Apply all 10 production locks from shot_direction.md (duration pacing ${sc.duration}s, ${aspect} framing, sequential action/dialogue timeline, spatial blocking relative to table/chairs, prop & tabletop inventory locks, 0.5-1s reaction pause before replying, strict speaker-only lip movement with listeners' mouths closed, natural Thai voice direction, and explicit Start/End state) covering 0-${sc.duration}s. End with "No subtitles. No on-screen text."`
       : videoMode === 'start-end'
-        ? `3. "videoPrompt": English Start-to-End Image-to-Video prompt (no @img or @Image tags). Describe the continuous motion, camera path, acting progression, dialogue (exact words or no speech) and sound transitioning smoothly from the Start Frame (0s) to arrive cleanly at the End Frame (${sc.duration}s). End with "No subtitles. No on-screen text."`
+        ? `3. "videoPrompt": English Start-to-End Image-to-Video prompt (no @img or @Image tags). Apply all 10 production locks from shot_direction.md (duration pacing ${sc.duration}s, ${aspect} framing, sequential action/dialogue timeline, spatial blocking relative to table/chairs, prop & tabletop inventory locks, 0.5-1s reaction pause before replying, strict speaker-only lip movement with listeners' mouths closed, natural Thai voice direction, and explicit Start → End transition) from Start Frame (0s) to End Frame (${sc.duration}s). End with "No subtitles. No on-screen text."`
         : wan
         ? `3. "videoPrompt": the Wan 3.0 prompt following video_prompt_wan.md exactly (overall description; what each "Image N" is for; "Shot N [a-bs]" lines ending at ${sc.duration}s or "Generate single shot."; dialogue lines or "No dialogue."; sound matching the scene mood; style, atmosphere, lighting, color and mood from the series Visual Style and the scene's Mood & Tone, with specific facial expressions and body language for every character's acting cue; negative list ending with no subtitles).`
         : magi2
@@ -420,7 +506,7 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
     .filter(Boolean)
     .join('\n\n')
 
-  return { system, user, sc, refs, model, layout, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode }
+  return { system, user, sc, refs, visualRefs, model, layout, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode }
 }
 
 /** Normalize LLM-suggested moodTags, moodNote and acting cues (accepting exact id or character-name keys). */
@@ -470,7 +556,7 @@ export function normalizeSceneMoodSuggestion(
 }
 
 export async function suggestScene(sceneId: string, userNote?: string, mode: SuggestMode = 'follow'): Promise<SceneSuggestion> {
-  const { system, user, sc, refs, model, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode } = buildScenePrompt(sceneId, userNote, mode)
+  const { system, user, sc, refs, visualRefs, model, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode } = buildScenePrompt(sceneId, userNote, mode)
 
   type RawSceneOut = {
     panels?: number
@@ -487,7 +573,7 @@ export async function suggestScene(sceneId: string, userNote?: string, mode: Sug
     videoMode === 'reference'
       ? validateForModel(model, vp, refs, sc.duration, (sc.audioIds ?? []).length)
       : validateI2VPrompt(vp, sc.duration, videoMode === 'start-end')
-  let out = await completeJson<RawSceneOut>(system, user)
+  let out = await completeSceneJson<RawSceneOut>(system, user, visualRefs)
   let validation = check(out.videoPrompt ?? '')
 
   // one repair round when the code checker finds hard errors
@@ -638,6 +724,30 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     return `${tag(r.n)} = user-provided custom reference image "${r.name}" (integrate this reference cleanly into the scene)`
   })
 
+  const visualRefs: VisualRef[] = []
+  for (const r of body.refs ?? []) {
+    if (!r.path) continue
+    if (r.kind === 'character') {
+      if (!r.outfitByText) {
+        visualRefs.push({
+          label: `Character "${r.name}" (exact face, hair, and outfit to match)`,
+          path: r.path,
+        })
+      }
+      continue
+    }
+    if (r.kind === 'location' || r.kind === 'landmark' || r.kind === 'prevframe' || r.kind === 'custom' || (body.target === 'video' && r.kind === 'storyboard')) {
+      visualRefs.push({
+        label: r.kind === 'location' ? `Location "${r.name}" (${r.locationKind === 'layout' ? 'isometric layout map' : 'photo'})` : `${r.kind}: ${r.name}`,
+        path: r.path,
+      })
+    }
+  }
+  const ffPath = (sc.data.firstFrame as { path?: string } | null | undefined)?.path
+  if (isFrame && body.frameRole === 'last' && ffPath) {
+    visualRefs.push({ label: 'Start Frame (0s)', path: ffPath })
+  }
+
   const wiredCharIds = [...new Set((body.refs ?? []).filter((r) => r.kind === 'character' && r.id).map((r) => r.id!))]
   const castIds = [...new Set([...wiredCharIds, ...sc.characterIds])]
   const wiredLocIds = [...new Set((body.refs ?? []).filter((r) => r.kind === 'location' && r.id).map((r) => r.id!))]
@@ -648,8 +758,10 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
   const kb =
     body.target === 'storyboard'
       ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md')
-      : isFrame || isI2V
-        ? knowledgeFor('pipeline_rules.md', 'shot_direction.md')
+      : isFrame
+        ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'frame_image.md')
+        : isI2V
+          ? knowledgeFor('pipeline_rules.md', 'shot_direction.md')
         : gemini || wan || magi2
           ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile)
           : knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile, 'video_prompt_examples.md')
@@ -691,7 +803,7 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     '## Series', seriesBrief(s, SCENE_MOOD_KEYS),
     `## Episode ${ep.number}: ${ep.title}`, String(ep.data.synopsis ?? ''),
     `## Scene: ${sc.title}`,
-    `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (do NOT write these in the video prompt).`,
+    `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (explicitly include clip duration pacing and ${aspect} framing/composition in the video prompt so it works standalone in external generators too).`,
     `What happens:\n${sc.description || '(not written)'}`,
     `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
     sc.notes ? `Notes: ${sc.notes}` : '',
@@ -728,15 +840,23 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     refLines.length ? refLines.join('\n') : '(no images wired — text-only prompt)',
     sbSection,
     takeLessons(sc),
+    visualRefs.length
+      ? [
+          '## Attached Visual References for Spatial & Appearance Inspection',
+          '- **Characters**: Match each character\'s actual face, hair, accessories, and outfit directly from their attached character image (unless a text-only scene outfit override is explicitly given) — if the text field conflicts with the character image, ALWAYS trust the character image.',
+          '- **Location / Landmark**: Observe exact object-to-environment contact/gaps, exact seat/object orientations (e.g., chairs facing each other across a table in side/three-quarter view vs. facing the camera), relative scale vs. characters, left/right layout, and blocked zones — explicitly forbid rotating chairs/seats or moving characters into blocked zones just to face the camera. Translate what you actually see into concrete scene-specific Spatial Consistency locks.',
+          `- **Aspect Ratio & Human-to-Architecture Scale**: NEVER mix a wide-room background with medium-shot or close-up characters (which shrinks the room like a dollhouse and makes characters look giant). For medium shots, medium two-shots, or close-ups (especially in ${aspect} when narrower than a wide reference), **explicitly state which distant elements (ceiling, far doorways, side counters/cabinets, distant walls/street edges) are CROPPED OUT OF FRAME** so only the immediate background directly behind the subjects appears at true 1:1 physical scale. Reserve full floor-to-ceiling or distant left-to-right landmarks strictly for true wide shots where characters are proportionally small.`,
+        ].join('\n')
+      : '',
     adapt ? `## Existing Prompt in This Node (to adapt)\n${body.currentPrompt!.trim()}` : '',
     body.userNote ? `## User's extra request\n${body.userNote}` : '',
     '## Task',
     body.target === 'storyboard'
-      ? `Write "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${grid}), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — spread evenly over ${sc.duration}s.${hasMood ? ' Reflect Mood & Tone and character acting.' : ''}${sheetStyle(model).caption ? ' Put captions ONLY in the strip under each picture.' : ' No text or labels anywhere in the image.'}\nReturn JSON: {"panels": ${layout.panels}, "storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
+      ? `Write "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${grid}), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — spread evenly over ${sc.duration}s.${hasMood ? ' Reflect Mood & Tone and character acting.' : ''}${sheetStyle(model).caption ? ' Put captions ONLY in the strip under each picture.' : ' No text or labels anywhere in the image.'} After the Characters line, inspect the attached visual reference(s) (if any) and include a "Spatial Lock:" line with concrete scene-specific Spatial Consistency rules (never vague phrases like "preserve fixed geometry" alone): object-to-environment contact/clearance, relative scale of key objects vs. characters, key object positions & orientations, character placement & physical boundaries, and "Adjust only the camera, never the scene layout."\nReturn JSON: {"panels": ${layout.panels}, "storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
       : isFrame
-        ? `Write "storyboardPrompt": English prompt for ONE single cinematic still frame at the ${body.frameRole === 'last' ? `END (${sc.duration}s)` : 'START (0s)'} of this scene, matching the series Visual Style, Mood & Tone, and the wired reference images (keep exact character faces/outfits, location, and props). NO storyboard grid, NO split panels, NO text or captions.\nReturn JSON: {"storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
+        ? `Write "storyboardPrompt": English prompt for ONE single cinematic still frame at the ${body.frameRole === 'last' ? `END (${sc.duration}s)` : 'START (0s)'} of this scene, following frame_image.md. Match the series Visual Style, Mood & Tone, and the wired reference images (keep exact character faces/outfits, location, and props). Never rely on vague phrases like "preserve fixed geometry" alone — inspect the attached visual reference(s) (if any) and include concrete scene-specific Spatial Consistency statements: object-to-environment contact/clearance, relative scale of key objects vs. characters, exact key object positions & orientations, character placement/facing & physical boundaries, and "Adjust only the camera, never the scene layout." NO storyboard grid, NO split panels, NO text or captions.\nReturn JSON: {"storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
         : isI2V
-          ? `Write "videoPrompt": English ${videoMode === 'start-end' ? 'Start-to-End' : 'single-image'} Image-to-Video motion prompt (no @img or @Image tags). Describe continuous motion, camera movement, lighting, facial/acting beats, exact dialogue (or no speech), and sound ${videoMode === 'start-end' ? `transitioning smoothly from Start Frame (0s) to End Frame (${sc.duration}s)` : `starting from the locked image over 0-${sc.duration}s`}. End with "No subtitles. No on-screen text."\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+          ? `Write "videoPrompt": English ${videoMode === 'start-end' ? 'Start-to-End' : 'single-image'} Image-to-Video motion prompt (no @img or @Image tags). Apply all 10 production locks from shot_direction.md (duration pacing ${sc.duration}s, ${aspect} framing, sequential action/dialogue timeline, spatial blocking, prop & tabletop inventory locks, 0.5-1s reaction pause, speaker-only lip movement, natural Thai voice direction, and explicit Start/End state) ${videoMode === 'start-end' ? `transitioning smoothly from Start Frame (0s) to End Frame (${sc.duration}s)` : `starting from the locked image over 0-${sc.duration}s`}. End with "No subtitles. No on-screen text."\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
           : wan
             ? `Write "videoPrompt" following video_prompt_wan.md exactly for ONLY the wired inputs listed above (cite wired refs as "Image N" in exact order; omit any unwired refs). End timeline beats at ${sc.duration}s or "Generate single shot." Include dialogue verbatim or "No dialogue." and negative list ending with no subtitles.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
             : magi2
@@ -748,13 +868,13 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     .filter(Boolean)
     .join('\n\n')
 
-  return { system, user, sc, refs, model, layout, videoMode }
+  return { system, user, sc, refs, visualRefs, model, layout, videoMode }
 }
 
 export async function suggestSceneForCanvas(sceneId: string, body: CanvasSuggestRequest): Promise<CanvasSuggestResponse> {
-  const { system, user, sc, refs, model, layout, videoMode } = buildCanvasScenePrompt(sceneId, body)
+  const { system, user, sc, refs, visualRefs, model, layout, videoMode } = buildCanvasScenePrompt(sceneId, body)
   if (body.target === 'storyboard' || body.target === 'frame') {
-    const out = await completeJson<{ panels?: number; storyboardPrompt?: string; notes?: string }>(system, user)
+    const out = await completeSceneJson<{ panels?: number; storyboardPrompt?: string; notes?: string }>(system, user, visualRefs)
     if (!out.storyboardPrompt?.trim()) throw new Error('AI ไม่ได้เขียน prompt กลับมา')
     return {
       storyboardPrompt: out.storyboardPrompt.trim(),
@@ -769,7 +889,7 @@ export async function suggestSceneForCanvas(sceneId: string, body: CanvasSuggest
       ? validateI2VPrompt(vp, sc.duration, videoMode === 'start-end')
       : validateForModel(model, vp, refs, sc.duration, (sc.audioIds ?? []).length)
 
-  let out = await completeJson<{ videoPrompt?: string; notes?: string }>(system, user)
+  let out = await completeSceneJson<{ videoPrompt?: string; notes?: string }>(system, user, visualRefs)
   let validation = check(out.videoPrompt ?? '')
   if (validation.errors.length) {
     const fix = [

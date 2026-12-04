@@ -1,7 +1,7 @@
 // Shared Scene Canvas Mode data model, wiring validation, deterministic @img ordering,
 // and initial seeding from existing scene data (1 Canvas = 1 Scene).
 import type { Asset, ImageRef, Scene } from './types.ts'
-import { normalizeVideoMode, type RefItem, type VideoMode } from './validate.ts'
+import { normalizeLocationImageMode, normalizeVideoMode, type RefItem, type VideoMode } from './validate.ts'
 import { landmarkImage, locationImageKind, mainImage, outfitImage, outfitList, sceneOutfit } from './mainImage.ts'
 import { viz3dAlbum } from './viz3d.ts'
 
@@ -437,14 +437,15 @@ export function seedCanvasFromScene(scene: Scene, pools: CanvasPools): SceneCanv
 
   if (scene.locationId) {
     const loc = findAsset(pools, 'locations', scene.locationId)
+    const locMode = normalizeLocationImageMode(scene.data.locationImageMode)
     if (loc) {
-      addImage(`img-loc-${loc.id}`, { source: { kind: 'asset', assetKind: 'locations', assetId: loc.id } }, true)
+      addImage(`img-loc-${loc.id}`, { source: { kind: 'asset', assetKind: 'locations', assetId: loc.id } }, locMode !== 'landmark')
       for (const [idx, lm] of scene.landmarks.entries()) {
         const hasImg = !!landmarkImage(loc, lm)
         addImage(
           `img-lm-${idx}-${loc.id}`,
           { source: { kind: 'asset', assetKind: 'locations', assetId: loc.id, landmark: lm } },
-          hasImg,
+          locMode !== 'main' && hasImg,
         )
       }
     }

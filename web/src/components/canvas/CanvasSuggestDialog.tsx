@@ -122,6 +122,9 @@ export function CanvasSuggestDialog({
         <Text size="small" className="muted">
           AI จะอ่านข้อมูลซีน, Mood &amp; Tone, อารมณ์ตัวละคร และรายการภาพที่ต่อสายเข้า Node นี้เท่านั้น (ไม่แก้ข้อมูลในหน้าฟอร์มซีน)
         </Text>
+        <Flash>
+          AI จะดูภาพอ้างอิงที่ต่อสายจริง (ตัวละคร สถานที่ Landmark สูงสุด 8 ภาพ) เพื่อล็อกชุด หน้าตา ตำแหน่งวัตถุ และสัดส่วนฉาก (ครอปขอบห้องอัตโนมัติในช็อตใกล้) · หากโมเดลแชตในตั้งค่าไม่รองรับการดูภาพ ระบบจะสลับไปใช้ข้อความอย่างเดียวอัตโนมัติ
+        </Flash>
 
         {wiredItems.length > 0 ? (
           <RefList refs={wiredItems} model={videoModel} />

@@ -19,6 +19,45 @@ export interface ValidationResult {
   warnings: string[]
 }
 
+/** Shared production-lock checks across all video models (duration budget, lens/focus, lip-sync, stability). */
+export function checkProductionLocks(prompt: string, duration: number, warnings: string[]) {
+  if (!prompt.trim()) return
+
+  // 1. Duration budget for spoken dialogue + reaction pauses + opening/ending breath (deduplicate repeated quotes)
+  const seenQuotes = new Set<string>()
+  const quotes: string[] = []
+  for (const m of prompt.matchAll(/"([^"\n]{2,300})"|“([^”\n]{2,300})”|\{([^}\n]{2,300})\}/g)) {
+    const q = (m[1] ?? m[2] ?? m[3] ?? '').trim()
+    const key = q.toLowerCase()
+    if (!q || seenQuotes.has(key)) continue
+    seenQuotes.add(key)
+    quotes.push(q)
+  }
+  if (quotes.length > 0) {
+    const speechSec = quotes.reduce((sum, q) => sum + Math.max(0.9, q.replace(/\s+/g, '').length * 0.12), 0)
+    const pauseSec = quotes.length > 1 ? (quotes.length - 1) * 0.5 : 0
+    const est = Math.round((speechSec + pauseSec + 1.5) * 10) / 10
+    if (est > duration + 0.8) {
+      warnings.push(
+        `บทพูด ${quotes.length} ช่วงอาจแน่นเกินไปสำหรับ ${duration} วิ (ประเมินจังหวะธรรมชาติ ~${est} วิ) — แนะนำเพิ่มความยาวซีนเป็น ${Math.ceil(est)} วิขึ้นไป หรือแยกเป็นคลิปละ 1 ประโยค (ไม่แนะนำให้เร่งความเร็วพูดภาษาไทย)`,
+      )
+    }
+    if (!/lip[- ]?sync|mouth.*closed|only .*lips move/i.test(prompt)) {
+      warnings.push('มีบทพูด แต่ยังไม่ได้ระบุการคุม lip sync / ห้ามคนฟังขยับปาก')
+    }
+  }
+
+  // 2. Camera lens & focus lock
+  if (!/\b\d+\s*mm\b|\blens\b|depth of field|\bfocus\b/i.test(prompt)) {
+    warnings.push('ยังไม่ได้ระบุระยะเลนส์หรือการคุมโฟกัส (เช่น 35mm lens, fixed focus)')
+  }
+
+  // 3. Temporal / anatomy consistency lock
+  if (!/morph|flicker|warp|anatom|distort|clipping|teleport/i.test(prompt)) {
+    warnings.push('ยังไม่ได้ระบุข้อห้ามด้านความเสถียร/กายวิภาค (เช่น no morphing, flickering, clipping)')
+  }
+}
+
 const REQUIRED = ['Generation Goal', 'Reference Asset Roles', 'Event Script']
 const RECOMMENDED = ['Visual Style', 'Subjects and Relationships', 'Sound', 'Maintain Consistency']
 
@@ -49,12 +88,10 @@ export function validateVideoPrompt(prompt: string, refs: RefItem[], duration: n
 
   // ---- forbidden parameters ----
   const forbidden: [RegExp, string][] = [
-    [/aspect ratio|\b(16:9|9:16|1:1|21:9|4:3|3:4)\b/i, 'สัดส่วนภาพ'],
     [/\b(360p|480p|720p|1080p|4k)\b|resolution/i, 'ความละเอียด'],
     [/frame rate|\b\d+\s*fps\b/i, 'frame rate'],
-    [/\b\d+[- ]?(second|sec|s)[- ]?(long )?(video|clip)\b|\bduration\b/i, 'ความยาวคลิป'],
   ]
-  for (const [re, what] of forbidden) if (re.test(prompt)) errors.push(`ห้ามเขียน${what}ใน prompt (ตั้งที่ค่าการเจนแทน)`)
+  for (const [re, what] of forbidden) if (re.test(prompt)) warnings.push(`ระบุ${what}ใน prompt (แอปจะใช้ค่าที่ตั้งใน Settings ตอนเจนผ่านระบบ)`)
 
   // ---- brand names: Gemini Omni drew an "ARRI" logo from "ARRI 35mm look" (real test 2026-11-29) ----
   const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
@@ -106,7 +143,15 @@ export function validateVideoPrompt(prompt: string, refs: RefItem[], duration: n
     if (ranges.length > 5) warnings.push(`มี ${ranges.length} ช่วง — แนะนำราว 3 จังหวะต่อคลิป`)
   }
 
+  checkProductionLocks(prompt, duration, warnings)
   return { errors, warnings }
+}
+
+export type LocationImageMode = 'both' | 'main' | 'landmark'
+
+export function normalizeLocationImageMode(raw: unknown): LocationImageMode {
+  if (raw === 'main' || raw === 'landmark') return raw
+  return 'both'
 }
 
 /** Fixed reference order for a scene: storyboard (unless switched off), characters, location, props. */
@@ -134,9 +179,14 @@ export function sceneRefs(
     })
   }
   if (scene.locationId) {
-    out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
+    const locMode = normalizeLocationImageMode(scene.data?.locationImageMode)
+    if (locMode !== 'landmark') {
+      out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
+    }
     const loc = assets?.[scene.locationId]
-    if (loc) for (const lm of scene.landmarks ?? []) if (landmarkImage(loc, lm)) out.push({ n: out.length + 1, kind: 'landmark', id: scene.locationId, name: lm })
+    if (loc && locMode !== 'main') {
+      for (const lm of scene.landmarks ?? []) if (landmarkImage(loc, lm)) out.push({ n: out.length + 1, kind: 'landmark', id: scene.locationId, name: lm })
+    }
   }
   for (const id of scene.propIds) out.push({ n: out.length + 1, kind: 'prop', id, name: names[id] ?? '?' })
   return out
@@ -157,12 +207,10 @@ export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: 
   if (/【[^】]+】/.test(prompt)) errors.push('Gemini Omni ไม่ใช้หัวข้อ 【】 — เขียนเป็นประโยคต่อกัน (หัวข้อแบบ Seedance)')
 
   const forbidden: [RegExp, string][] = [
-    [/aspect ratio|\b(16:9|9:16|1:1|21:9|4:3|3:4)\b/i, 'สัดส่วนภาพ'],
     [/\b(360p|480p|720p|1080p|4k)\b|resolution/i, 'ความละเอียด'],
     [/frame rate|\b\d+\s*fps\b/i, 'frame rate'],
-    [/\b\d+[- ]?(second|sec|s)[- ]?(long )?(video|clip)\b|\bduration\b/i, 'ความยาวคลิป'],
   ]
-  for (const [re, what] of forbidden) if (re.test(prompt)) errors.push(`ห้ามเขียน${what}ใน prompt (ตั้งที่ค่าการเจนแทน)`)
+  for (const [re, what] of forbidden) if (re.test(prompt)) warnings.push(`ระบุ${what}ใน prompt (แอปจะใช้ค่าที่ตั้งใน Settings ตอนเจนผ่านระบบ)`)
 
   const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
   if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — Gemini เคยวาดเป็นโลโก้บนภาพจริง ควรเขียนเป็นคำบรรยายลุคแทน`)
@@ -204,6 +252,7 @@ export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: 
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรปิดท้ายด้วย "No subtitles." กันซับขึ้นในภาพ')
   if (!/no on-screen text/i.test(prompt)) warnings.push('ควรปิดท้ายด้วย "No on-screen text."')
 
+  checkProductionLocks(prompt, duration, warnings)
   return { errors, warnings }
 }
 
@@ -262,6 +311,7 @@ export function validateWanPrompt(prompt: string, refs: RefItem[], duration: num
 
   if (!/"[^"]+"|“[^”]+”|no dialogue/i.test(prompt)) warnings.push('ไม่มีบทพูดและไม่ได้เขียน "No dialogue" — Wan จะตัดสินใจเองว่าจะให้ตัวละครพูดไหม')
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรมี "No subtitles" ในรายการสิ่งที่ไม่ต้องการ กันซับขึ้นในภาพ')
+  checkProductionLocks(prompt, duration, warnings)
   return { errors, warnings }
 }
 
@@ -316,6 +366,7 @@ export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: n
   }
 
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรระบุ "No subtitles." กันซับขึ้นในภาพ')
+  checkProductionLocks(prompt, duration, warnings)
   return { errors, warnings }
 }
 
@@ -354,12 +405,10 @@ export function validateI2VPrompt(prompt: string, duration: number, hasLastFrame
   }
 
   const forbidden: [RegExp, string][] = [
-    [/aspect ratio|\b(16:9|9:16|1:1|21:9|4:3|3:4)\b/i, 'สัดส่วนภาพ'],
     [/\b(360p|480p|720p|1080p|4k)\b|resolution/i, 'ความละเอียด'],
     [/frame rate|\b\d+\s*fps\b/i, 'frame rate'],
-    [/\b\d+[- ]?(second|sec|s)[- ]?(long )?(video|clip)\b|\bduration\b/i, 'ความยาวคลิป'],
   ]
-  for (const [re, what] of forbidden) if (re.test(prompt)) errors.push(`ห้ามเขียน${what}ใน prompt (ตั้งที่ค่าการเจนแทน)`)
+  for (const [re, what] of forbidden) if (re.test(prompt)) warnings.push(`ระบุ${what}ใน prompt (แอปจะใช้ค่าที่ตั้งใน Settings ตอนเจนผ่านระบบ)`)
 
   const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
   if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — โมเดลอาจวาดเป็นโลโก้บนภาพ ควรเขียนเป็นคำบรรยายลุคแทน`)
@@ -386,5 +435,6 @@ export function validateI2VPrompt(prompt: string, duration: number, hasLastFrame
     warnings.push('โหมด Start → End มีภาพเฟรมสิ้นสุด — แนะนำให้บรรยายจุดจบการเคลื่อนไหวให้สอดคล้องกับภาพปลายทาง')
   }
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรระบุ "No subtitles." กันซับขึ้นในภาพ')
+  checkProductionLocks(prompt, duration, warnings)
   return { errors, warnings }
 }

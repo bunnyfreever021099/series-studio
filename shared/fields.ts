@@ -109,7 +109,7 @@ export const SERIES_FIELDS: FieldGroup[] = [
         rows: 3,
         hint: 'ภาษาอังกฤษ เช่น "Photorealistic live-action drama, 35mm lens feel, soft natural light, gentle film grain."',
       },
-      { key: 'aspect', label: 'สัดส่วนภาพ', type: 'select', options: ['16:9', '9:16', '1:1', '21:9'] },
+      { key: 'aspect', label: 'สัดส่วนภาพ', type: 'select', options: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'] },
       {
         key: 'moodTags',
         label: 'อารมณ์ / โทนเรื่องพื้นฐาน (Mood & Tone)',

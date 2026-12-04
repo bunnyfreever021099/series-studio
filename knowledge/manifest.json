@@ -51,6 +51,14 @@
       "sources": []
     },
     {
+      "name": "frame_image.md",
+      "title": "กฎภาพเฟรมเดี่ยวและ Start→End",
+      "usedBy": [
+        "prompt ภาพเฟรมเดี่ยว (Image / Start→End)"
+      ],
+      "sources": []
+    },
+    {
       "name": "character_sheet.md",
       "title": "กฎ sheet ตัวละคร",
       "usedBy": [

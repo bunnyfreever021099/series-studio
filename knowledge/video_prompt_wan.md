@@ -9,23 +9,18 @@ Source: Alibaba Cloud Model Studio, "wan3.0 Video Generation Prompt Guide" and "
   gives you). The number must match that order, or the wrong picture is used. Up to 10 images.
 - With one image you may say "the reference image"; with two or more always use the number.
 - One image can be cited in several places (appearance in one sentence, its outfit in another).
-- Max 20,000 characters. Resolution, aspect ratio and clip length are set by the app; stating the length and the
-  pacing in the overall description is fine ("8 seconds, calm then sudden").
+- Max 20,000 characters. Resolution and frame rate are set by the app; you MAY state the clip duration, pacing (`8 seconds, calm then sudden`), and target aspect ratio framing (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`, etc.) so the prompt works standalone.
 
 ## Prompt formula (skip any part you do not need, keep this order)
-1. **Overall description** — one or two sentences: genre, theme, point of view, overall pacing and mood.
-2. **Reference citations** — say what each image is for, one clause per image:
-   "Lea's face, hair and outfit reference Image 2; the café references Image 3."
-3. **Shots** — "Shot 1 [0-3s] …", "Shot 2 [3-6s] …". Whole seconds, back to back from 0, the last one ending at the
-   clip length, each shot 2–5 seconds. For one take write "Generate single shot." on the first line instead.
-   Per shot: shot size and lens, camera move in plain words (static, push in, pull out, orbit, handheld follow), subject,
-   action and expression, setting details. End a shot with "hard cut" or "dissolve" when the change matters.
-4. **Dialogue** — `Lea says: "…"` / `Nina whispers: "…"`, one line per speaker, only the words the user wrote. Add
-   "Lip sync." when the mouth must match. When nobody speaks write "No dialogue." (otherwise the model may invent speech).
+1. **Overall description** — one or two sentences: genre, theme, target aspect ratio (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`, etc.) framing, clip duration pacing, and mood.
+2. **Reference citations & Continuity Lock** — say what each image is for, one clause per image, plus **Spatial Blocking & 180° Axis** (side, distance to table/chairs, eyeline, no position swapping) and **Prop & Tabletop Continuity** (exact count and `0s` starting placement of every prop, plate, cup, and object):
+   "Lea's face, hair and outfit reference Image 2; the café references Image 3. Lea sits at frame-left 30 cm from the table edge, maintaining the 180-degree axis; one coin rests center-table at 0s; all dishes and cups remain unchanged."
+3. **Shots** — "Shot 1 [0-3s] …", "Shot 2 [3-6s] …". Whole seconds, back to back from 0, the last one ending at the clip length, each shot 2–5 seconds. For one take write "Generate single shot." on the first line instead.
+   Per shot: shot size, equivalent lens focal length + depth of field + fixed focus (`35mm lens, fixed focus, no rack focus`), camera move in plain words, **Start state (`0s`)**, **sequential action/inline-dialogue sub-beats** (never collide action and speech), **0.5–1s silent reaction pause** before a listener replies, setting details, and **End state** (closing frame). End a shot with "hard cut" or "dissolve" when the change matters.
+4. **Dialogue, Lip-Sync & Voice Direction** — write each spoken line ONCE inline inside its `Shot` beat together with its Voice Direction (timbre, volume, emotion, natural unhurried Thai pace, e.g. `Lea speaks softly in a warm, natural unhurried Thai voice: "…"`). Do NOT repeat the quoted sentence again in a separate block (repeating lines can cause models to echo or double-speak). Add "Accurate phoneme-level lip sync; mouth movements begin and end cleanly with spoken audio; only the active speaker's lips move while listeners keep their mouths completely closed." When nobody speaks write "No dialogue." (otherwise the model may invent speech).
 5. **Sound** — describe ambience and effects by what happens in the frame; music as "BGM: …" or "No background music."
 6. **Style / mood** — art style, colour tone, mood (keywords or a sentence).
-7. **Negative list** — only what must not appear, e.g. "No subtitles, no watermark, no extra characters, no face
-   distortion, no costume changes." Do not repeat the positive prompt.
+7. **Negative list** — include anatomy, physics, and temporal locks: "No subtitles, no watermark, no extra characters, no face distortion or morphing, no flickering, no texture warping, no floating/clipping/teleporting props, no extra/missing dishes, no costume changes, no simultaneous lip movement by listeners, no voice swapping." Do not repeat the positive prompt.
 
 ## Reference images (what the app attaches)
 In this order: the storyboard sheet (when the scene uses one), the last frame of the previous scene (when attached),

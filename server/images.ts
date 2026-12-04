@@ -10,7 +10,7 @@ import { secrets } from './secrets.ts'
 import { getSettings, imageProviderOf, type ImageProviderId } from './settings.ts'
 import { placeholderPng } from './png.ts'
 import type { ImageRef, Scene } from '../shared/types.ts'
-import { normalizeVideoMode } from '../shared/validate.ts'
+import { normalizeLocationImageMode, normalizeVideoMode } from '../shared/validate.ts'
 import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, castImage, sceneOutfit, defaultOutfitPrompt } from '../shared/mainImage.ts'
 import { parseSceneCanvas, type CanvasImageOverride, type CanvasRefInput, type SceneCanvas } from '../shared/canvas.ts'
 import { viz3dAlbum } from '../shared/viz3d.ts'
@@ -111,7 +111,39 @@ function collectSceneAssetRefs(sc: Scene, warnings: string[]) {
   const refs: { path: string; name: string }[] = []
   const legend: string[] = []
   const KIND = { characters: 'character', locations: 'location', props: 'prop', audios: 'audio' } as const
+  const locMode = normalizeLocationImageMode(sc.data.locationImageMode)
   for (const a of scAssets) {
+    if (a.kind === 'locations') {
+      if (locMode !== 'landmark') {
+        const m = mainImage(a)
+        if (!m) {
+          warnings.push(`${a.name} ยังไม่มีภาพหลัก — จะวาดจากคำบรรยายอย่างเดียว`)
+        } else {
+          refs.push({ path: m.path, name: a.name })
+          legend.push(
+            locationImageKind(a) === 'layout'
+              ? `Image ${refs.length}: location "${a.name}" (isometric layout map — preserve exact geometry and object placement, not the camera view)`
+              : `Image ${refs.length}: location "${a.name}" (preserve exact layout, object contact, and relative scale; do not mirror)`,
+          )
+        }
+      }
+      let attachedLandmarks = 0
+      if (locMode !== 'main') {
+        for (const lm of sc.landmarks) {
+          const p = landmarkImage(a, lm)
+          if (!p) continue
+          attachedLandmarks++
+          refs.push({ path: p.path, name: `${a.name} · ${lm}` })
+          legend.push(
+            `Image ${refs.length}: landmark "${lm}" (exact spot inside "${a.name}" — preserve exact layout, object contact, and relative scale; do not mirror)`,
+          )
+        }
+      }
+      if (locMode === 'landmark' && attachedLandmarks === 0) {
+        warnings.push(`${a.name}: เลือกใช้ภาพ Landmark อย่างเดียว แต่ยังไม่ได้เลือก Landmark ที่มีภาพ`)
+      }
+      continue
+    }
     const outfit = a.kind === 'characters' ? sceneOutfit(sc, a) : null
     const m: { path: string; byText?: boolean } | null = a.kind === 'characters' ? castImage(sc, a) : mainImage(a)
     if (!m) {
@@ -121,16 +153,15 @@ function collectSceneAssetRefs(sc: Scene, warnings: string[]) {
       refs.push({ path: m.path, name: outfit && !m.byText ? `${a.name} · ${outfit.name}` : a.name })
       legend.push(
         `Image ${refs.length}: ${KIND[a.kind]} "${a.name}"` +
-          (!outfit ? '' : m.byText ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image` : ` in ${wear}`),
+          (a.kind !== 'characters'
+            ? ''
+            : !outfit
+              ? ' (copy exact face, hair, and outfit)'
+              : m.byText
+                ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image`
+                : ` in ${wear} (copy exact face, hair, and outfit)`),
       )
     }
-    if (a.kind === 'locations')
-      for (const lm of sc.landmarks) {
-        const p = landmarkImage(a, lm)
-        if (!p) continue
-        refs.push({ path: p.path, name: `${a.name} · ${lm}` })
-        legend.push(`Image ${refs.length}: landmark "${lm}" (one spot inside location "${a.name}")`)
-      }
   }
   return { refs, legend }
 }
@@ -237,16 +268,22 @@ function buildCanvasStoryboardRefs(
       const wear = r.outfit ? `the outfit "${r.outfit}"${r.outfitByText ? ` (${r.outfitByText})` : ''}` : ''
       legend.push(
         `Image ${n}: character "${r.name}"` +
-          (!wear ? '' : r.outfitByText ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image` : ` in ${wear}`),
+          (!wear
+            ? ' (copy exact face, hair, and outfit)'
+            : r.outfitByText
+              ? ` — use it only for the face, hair and body; in this scene they wear ${wear}, not the clothes in this image`
+              : ` in ${wear} (copy exact face, hair, and outfit)`),
       )
     } else if (r.kind === 'location') {
       legend.push(
         r.locationKind === 'layout'
-          ? `Image ${n}: location "${r.name}" (isometric layout map — layout/materials only, not the camera view)`
-          : `Image ${n}: location "${r.name}"`,
+          ? `Image ${n}: location "${r.name}" (isometric layout map — preserve exact geometry and object placement, not the camera view)`
+          : `Image ${n}: location "${r.name}" (preserve exact layout, object contact, and relative scale; do not mirror)`,
       )
     } else if (r.kind === 'landmark') {
-      legend.push(`Image ${n}: landmark "${r.name}"`)
+      legend.push(
+        `Image ${n}: landmark "${r.name}" (exact spot reference — preserve exact layout, object contact, and relative scale; do not mirror)`,
+      )
     } else if (r.kind === 'prop') {
       legend.push(`Image ${n}: prop "${r.name}"`)
     } else if (r.kind === 'prevframe') {
@@ -365,7 +402,7 @@ export function planImage(targetKind: Target, targetId: string, canvas?: CanvasI
     legend.length = Math.min(legend.length, caps.maxRefs)
     if (prompt && legend.length)
       prompt = [
-        'Reference images (keep each subject\'s exact face, hair, outfit, proportions, prop design and location look from these images; render as ONE single cinematic still frame matching the series visual style — NO storyboard grid, NO split panels, NO text or captions):',
+        'Reference images (copy each character\'s exact face, hair, and outfit from their character image; preserve exact spatial layout, object contact, and relative scale from the location/landmark image — adjust only the camera, never move, resize, or mirror the layout; crop distant room/environment edges out of frame in medium/close-up shots so the background stays at true 1:1 scale; render as ONE single cinematic still frame matching the series visual style — NO storyboard grid, NO split panels, NO text or captions):',
         ...legend,
         '',
         prompt,
@@ -413,8 +450,8 @@ export function planImage(targetKind: Target, targetId: string, canvas?: CanvasI
     if (prompt && legend.length)
       prompt = [
         isCanvasFrame
-          ? 'Reference images (keep each subject\'s exact face, hair, outfit, proportions, prop design and location look from these images; render as ONE single cinematic still frame matching the series visual style — NO storyboard grid, NO split panels, NO text or captions):'
-          : `Reference images (use them only for each subject's shapes, proportions, hairstyle, outfit and layout; still draw everything as ${sheetStyle(s.videoModel).look}):`,
+          ? 'Reference images (copy each character\'s exact face, hair, and outfit from their character image; preserve exact spatial layout, object contact, and relative scale from the location/landmark image — adjust only the camera, never move, resize, or mirror the layout; crop distant room/environment edges out of frame in medium/close-up shots so the background stays at true 1:1 scale; render as ONE single cinematic still frame matching the series visual style — NO storyboard grid, NO split panels, NO text or captions):'
+          : `Reference images (copy each character's shapes, proportions, hairstyle, and outfit silhouette; preserve exact spatial layout, object contact, and relative scale from the location/landmark image — adjust only the camera, never move, resize, or mirror the layout; still draw everything as ${sheetStyle(s.videoModel).look}):`,
         ...legend,
         '',
         prompt,

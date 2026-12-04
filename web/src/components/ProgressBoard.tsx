@@ -2,8 +2,8 @@ import { useMemo, useState, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { Checkbox, Label, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, CircleIcon, DashIcon } from '@primer/octicons-react'
-import { mainImage, castImage } from '../../../shared/mainImage.ts'
-import { normalizeVideoMode, sceneRefs, validateForModel, validateI2VPrompt } from '../../../shared/validate.ts'
+import { mainImage, castImage, landmarkImage } from '../../../shared/mainImage.ts'
+import { normalizeLocationImageMode, normalizeVideoMode, sceneRefs, validateForModel, validateI2VPrompt } from '../../../shared/validate.ts'
 import { thumbProps, type TakeRef, type VersionRef } from '../api.ts'
 import { BatchQueue } from './BatchQueue.tsx'
 import { BudgetCard } from './Budget.tsx'
@@ -26,8 +26,15 @@ type ColKey = (typeof COLS)[number]['key']
 /** What each scene still needs, step by step. A scene is "ready" when every step is done (or skipped). */
 function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Record<string, string>, model: string): Record<ColKey, Cell> {
   const assets = [...sc.characterIds, ...(sc.locationId ? [sc.locationId] : []), ...sc.propIds].map((id) => byId[id]).filter(Boolean)
+  const locMode = normalizeLocationImageMode(sc.data.locationImageMode)
   // a character in a scene outfit uses the outfit picture, or the main image when the outfit has none
-  const missing = assets.filter((a) => !(a.kind === 'characters' ? castImage(sc, a) : mainImage(a))).map((a) => a.name)
+  const missing = assets
+    .filter((a) => {
+      if (a.kind === 'characters') return !castImage(sc, a)
+      if (a.kind === 'locations' && locMode === 'landmark') return !sc.landmarks.some((m) => !!landmarkImage(a, m))
+      return !mainImage(a)
+    })
+    .map((a) => a.name)
   const firstFrame = (sc.data.firstFrame as { path?: string } | null | undefined) ?? null
   const lastFrame = (sc.data.lastFrame as { path?: string } | null | undefined) ?? null
   const videoMode = normalizeVideoMode(sc.data.videoMode, !!lastFrame?.path)
