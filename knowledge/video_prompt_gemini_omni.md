@@ -52,6 +52,24 @@ shows: framing, action, acting, the lines and the sound.
 - Plain cues ("After three seconds, cut to …", "For the last two seconds, …") are fine for one or two moments inside a
   single shot.
 
+## Fidelity to the storyboard (hard rules)
+- **One shot per distinct camera setup.** Merge consecutive panels only when their shot size, angle and axis are identical.
+  Never merge panels with different angles into one invented composition; use more shots instead (up to 4 in 10 s). Write
+  "hard cut" at each change of setup, and "no cut" inside a shot.
+- **Timing is per shot, not per frame.** Give each shot one whole-second range. Inside a shot, write the action as an
+  ordered sequence ("first… then… finally…"). No sub-second timestamps (0.5s, 1.2s, 6.6s).
+- **One Spatial Lock paragraph.** Copy the storyboard's Spatial Lock in full, in one block, right after the references:
+  relative positions, sizes and heights, gaps, what is between objects, and what is cropped out of frame. Never drop items.
+- **Describe facing by room geometry, not by frame direction.** Say who faces which real object (the wall, the foot of the
+  bed, the balcony door), then say how the camera sees it ("seen from the room side, so the cat's face points at the
+  background wall"). Never combine "faces the wall" with "faces frame-right" for the same subject; if the storyboard does,
+  keep the room geometry and let the camera decide the side.
+- **Reference priority.** When references disagree, add one sentence: storyboard for shot order and composition, the
+  location/landmark images for layout, the character sheets for faces and outfits, the prop image for the prop.
+- **Pace budget.** A 3 s shot holds at most two actions. If the last shot has more, cut or merge actions rather than speed
+  them up, and keep "slow, still pace" consistent with that.
+- **Focus.** Say which faces stay sharp per shot; "fixed focus" means no rack focus, so the focus plane may follow a moving subject.
+
 ## Dialogue and voice
 - Use ONLY the dialogue the user wrote, word for word, inside double quotes, and direct the **Voice** concretely (timbre, volume, emotion, natural unhurried Thai conversational rhythm):
   Lea pauses for a beat, smiles softly, and says to Nina in a warm, natural unhurried Thai voice: "มาแล้วเหรอ"
