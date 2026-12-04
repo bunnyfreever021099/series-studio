@@ -23,12 +23,14 @@
     const box = promptBox()
     if (!box) return 'ไม่พบช่องพิมพ์ prompt ของ Flow — เปิดหน้าโปรเจ็กต์ใน Flow ก่อน'
     box.focus()
-    // replace whatever is there: select all, then paste as plain text (ProseMirror handles paste events)
+    // replace whatever is there, then type line by line with real paragraph breaks (a plain paste or a single
+    // insertText can collapse newlines into one run-on block)
     document.execCommand('selectAll')
-    const dt = new DataTransfer()
-    dt.setData('text/plain', text)
-    const pasted = box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
-    if (pasted && !box.innerText.includes(text.slice(0, 20))) document.execCommand('insertText', false, text)
+    document.execCommand('delete')
+    text.split('\n').forEach((line, i) => {
+      if (i > 0) document.execCommand('insertParagraph')
+      if (line) document.execCommand('insertText', false, line)
+    })
     return box.innerText.includes(text.slice(0, 20)) ? null : 'ใส่ prompt ไม่สำเร็จ — คัดลอกจากแผงแล้ววางเอง'
   }
 

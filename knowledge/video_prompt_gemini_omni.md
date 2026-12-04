@@ -52,6 +52,12 @@ shows: framing, action, acting, the lines and the sound.
 - Plain cues ("After three seconds, cut to …", "For the last two seconds, …") are fine for one or two moments inside a
   single shot.
 
+## Layout of the prompt text
+- Separate every block with ONE BLANK LINE (a real paragraph break), never one run-on block. Blocks in order: references;
+  Spatial Lock; overview (duration, aspect, pace, shot count, 0 s and end state); each shot on its own paragraph
+  (`[0-2s] …`); setting; lighting and look; audio; exclusions.
+- Inside a block use plain sentences; no markdown, bullets or headings.
+
 ## Fidelity to the storyboard (hard rules)
 - **One shot per distinct camera setup.** Merge consecutive panels only when their shot size, angle and axis are identical.
   Never merge panels with different angles into one invented composition; use more shots instead (up to 4 in 10 s). Write
