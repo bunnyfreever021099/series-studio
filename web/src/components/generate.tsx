@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
-import { AlertIcon, CheckCircleFillIcon, ImageIcon, StarFillIcon, StarIcon, TrashIcon, SparklesFillIcon } from '@primer/octicons-react'
+import { AlertIcon, CheckCircleFillIcon, ImageIcon, ScreenFullIcon, StarFillIcon, StarIcon, TrashIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { SceneBudgetNote } from './Budget.tsx'
 import { api3, fileUrl, thumbProps, thumbUrl, type Generation, type ImagePlan, type VersionRef, type ImageTarget } from '../api.ts'
 import type { CanvasImageOverride } from '../../../shared/canvas.ts'
@@ -166,13 +166,15 @@ export function GenerateImageDialog({
 
 /** Version strip: every generated image; the one equal to `active` carries the star (none when the pick is elsewhere). */
 export function VersionGallery({
-  versions, active, onSetActive, onDelete, emptyText, activeNote = 'ภาพนี้คือตัวที่ใช้อยู่ — หลังลบจะใช้เวอร์ชันล่าสุดที่เหลือแทน',
+  versions, active, onSetActive, onDelete, onOpenFull, emptyText, activeNote = 'ภาพนี้คือตัวที่ใช้อยู่ — หลังลบจะใช้เวอร์ชันล่าสุดที่เหลือแทน',
 }: {
   versions: VersionRef[]
   active?: string
   onSetActive: (path: string) => void
   /** delete one version (after the user confirms) */
   onDelete?: (path: string) => Promise<void>
+  /** open full-screen storyboard lightbox instead of raw image link */
+  onOpenFull?: () => void
   emptyText: string
   activeNote?: string
 }) {
@@ -183,9 +185,21 @@ export function VersionGallery({
   const cur = versions.find((v) => v.path === active) ?? versions[versions.length - 1]
   return (
     <div className="versions">
-      <a href={fileUrl(cur.path)} target="_blank" rel="noreferrer" className="version-main">
-        <img src={thumbUrl(cur.path, 1280)} decoding="async" alt={cur.name} />
-      </a>
+      {onOpenFull ? (
+        <button
+          type="button"
+          className="version-main version-main-btn"
+          onClick={onOpenFull}
+          title="คลิกเพื่อดูเต็มจอและกดเปลี่ยนซีน"
+        >
+          <img src={thumbUrl(cur.path, 1280)} decoding="async" alt={cur.name} />
+          <span className="version-main-hint"><ScreenFullIcon size={12} /> ดูเต็มจอ / เปลี่ยนซีน</span>
+        </button>
+      ) : (
+        <a href={fileUrl(cur.path)} target="_blank" rel="noreferrer" className="version-main">
+          <img src={thumbUrl(cur.path, 1280)} decoding="async" alt={cur.name} />
+        </a>
+      )}
       <div className="version-strip">
         {[...versions].reverse().map((v) => {
           const on = v.path === active

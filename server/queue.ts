@@ -88,6 +88,7 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
       const firstFrame = (sc.data.firstFrame as { path?: string } | null | undefined) ?? null
       const lastFrame = (sc.data.lastFrame as { path?: string } | null | undefined) ?? null
       const videoMode = normalizeVideoMode(sc.data.videoMode, !!lastFrame?.path)
+      const useSb = sc.data.useStoryboard !== false
       const sbPrompt = String(sc.data.storyboardPrompt ?? '').trim()
       const firstFramePrompt = String(sc.data.firstFramePrompt ?? '').trim()
       const lastFramePrompt = String(sc.data.lastFramePrompt ?? '').trim()
@@ -100,7 +101,7 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
           : null
       const has =
         videoMode === 'reference'
-          ? Boolean(vPrompt && sbPrompt && !(validation?.errors.length))
+          ? Boolean(vPrompt && (!useSb || sbPrompt) && !(validation?.errors.length))
           : videoMode === 'image'
             ? Boolean(vPrompt && (firstFramePrompt || firstFrame?.path) && !(validation?.errors.length))
             : Boolean(vPrompt && (firstFramePrompt || firstFrame?.path) && (lastFramePrompt || lastFrame?.path) && !(validation?.errors.length))

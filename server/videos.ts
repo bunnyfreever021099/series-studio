@@ -195,8 +195,9 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
   } else {
     const all = [...D.listAssets(series.id, 'characters'), ...D.listAssets(series.id, 'locations'), ...D.listAssets(series.id, 'props')]
     const byId = Object.fromEntries(all.map((a) => [a.id, a]))
-    const sb = activeStoryboard(sc.data)
-    hasCleanFailedSb = sb.cleanFailed
+    const useSb = sc.data.useStoryboard !== false
+    const sb = useSb ? activeStoryboard(sc.data) : { path: null, cleaned: false, cleanFailed: false }
+    hasCleanFailedSb = useSb && sb.cleanFailed
     refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId).map((r) => ({
       ...r,
       ...(r.kind === 'storyboard' && sb.cleaned ? { note: 'ตัดแถบข้อความแล้ว' } : {}),

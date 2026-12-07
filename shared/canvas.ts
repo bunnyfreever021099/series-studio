@@ -570,7 +570,9 @@ export function seedCanvasFromScene(scene: Scene, pools: CanvasPools): SceneCanv
   })
 
   let order = 0
-  edges.push({ id: `e-${sbId}-${vidId}`, source: sbId, target: vidId, order: order++ })
+  if (scene.data.useStoryboard !== false) {
+    edges.push({ id: `e-${sbId}-${vidId}`, source: sbId, target: vidId, order: order++ })
+  }
   for (const srcId of eligibleIds) {
     edges.push({ id: `e-${srcId}-${vidId}`, source: srcId, target: vidId, order: order++ })
   }

@@ -38,6 +38,7 @@ function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Re
   const firstFrame = (sc.data.firstFrame as { path?: string } | null | undefined) ?? null
   const lastFrame = (sc.data.lastFrame as { path?: string } | null | undefined) ?? null
   const videoMode = normalizeVideoMode(sc.data.videoMode, !!lastFrame?.path)
+  const useSb = sc.data.useStoryboard !== false
   const sbs = (sc.data.storyboards as VersionRef[] | undefined) ?? []
   const sbPick = (sc.data.activeStoryboard as string | undefined) ?? sbs.at(-1)?.path
   const firstFramePrompt = String(sc.data.firstFramePrompt ?? '').trim()
@@ -55,9 +56,11 @@ function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Re
 
   const sbPromptCell: Cell =
     videoMode === 'reference'
-      ? String(sc.data.storyboardPrompt ?? '').trim()
-        ? { state: 'done', text: 'มีแล้ว', anchor: 'sc-storyboard' }
-        : { state: 'todo', text: 'ยังไม่มี', anchor: 'sc-storyboard' }
+      ? !useSb
+        ? { state: 'skip', text: 'ไม่ใช้ SB', anchor: 'sc-video' }
+        : String(sc.data.storyboardPrompt ?? '').trim()
+          ? { state: 'done', text: 'มีแล้ว', anchor: 'sc-storyboard' }
+          : { state: 'todo', text: 'ยังไม่มี', anchor: 'sc-storyboard' }
       : videoMode === 'image'
         ? firstFrame?.path && !firstFramePrompt
           ? { state: 'skip', text: 'ใช้ภาพอัปโหลด', anchor: 'sc-storyboard' }
@@ -74,9 +77,11 @@ function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Re
 
   const sbCell: Cell =
     videoMode === 'reference'
-      ? sbPick
-        ? { state: 'done', text: `${sbs.length} เวอร์ชัน`, thumb: sbPick, anchor: 'sc-storyboard' }
-        : { state: 'todo', text: 'ยังไม่สร้าง', anchor: 'sc-storyboard' }
+      ? !useSb
+        ? { state: 'skip', text: 'ไม่ใช้ SB', anchor: 'sc-video' }
+        : sbPick
+          ? { state: 'done', text: `${sbs.length} เวอร์ชัน`, thumb: sbPick, anchor: 'sc-storyboard' }
+          : { state: 'todo', text: 'ยังไม่สร้าง', anchor: 'sc-storyboard' }
       : videoMode === 'image'
         ? firstFrame?.path
           ? { state: 'done', text: 'พร้อม 1/1', thumb: firstFrame.path, anchor: 'sc-storyboard' }

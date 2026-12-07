@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Button, Heading, IconButton, Label, Spinner, Text } from '@primer/react'
-import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, WorkflowIcon } from '@primer/octicons-react'
+import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, ScreenFullIcon, WorkflowIcon } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { SceneCard, type Pools } from './EpisodePage.tsx'
 import { LoadError } from '../components/dialogs.tsx'
-import { api, DATA_CHANGED } from '../api.ts'
+import { StoryboardViewer } from '../components/StoryboardViewer.tsx'
+import { api, api3, DATA_CHANGED } from '../api.ts'
 import { useLoad } from '../hooks.ts'
 import type { Scene } from '../../../shared/types.ts'
 
@@ -15,6 +16,7 @@ export default function ScenePage() {
   const { series, episodes } = useSeries()
   const nav = useNavigate()
   const { data: scenes, setData: setScenes, error, reload } = useLoad(() => api.listScenes(eid), [eid])
+  const [sbViewerOpen, setSbViewerOpen] = useState(false)
   const [poolsKey, setPoolsKey] = useState(0)
   const { data: pools, error: poolsError } = useLoad<Pools>(
     async () => {
@@ -72,6 +74,9 @@ export default function ScenePage() {
           <Text className="muted">· {scene.duration} วิ</Text>
         </div>
         <nav className="row-gap" aria-label="ซีนอื่นในตอนนี้">
+          <Button size="small" leadingVisual={ScreenFullIcon} onClick={() => setSbViewerOpen(true)}>
+            ดู Storyboard
+          </Button>
           <Button size="small" leadingVisual={WorkflowIcon} onClick={() => nav(`${back}/scenes/${scene.id}/canvas`)}>
             Canvas Mode
           </Button>
@@ -106,6 +111,7 @@ export default function ScenePage() {
             pools={pools}
             open
             dragging={false}
+            onOpenStoryboardViewer={() => setSbViewerOpen(true)}
             onToggle={() => nav(back)}
             onChange={(ns: Scene) => setScenes(scenes.map((x) => (x.id === ns.id ? ns : x)))}
             onDelete={async () => {
@@ -115,6 +121,19 @@ export default function ScenePage() {
           />
         </div>
       </section>
+
+      {sbViewerOpen && (
+        <StoryboardViewer
+          scenes={scenes}
+          initialSceneId={scene.id}
+          episodeBaseUrl={back}
+          onSetActiveStoryboard={async (sceneId, path) => {
+            await api3.setActive('scene', sceneId, path)
+            setScenes(scenes.map((x) => (x.id === sceneId ? { ...x, data: { ...x.data, activeStoryboard: path } } : x)))
+          }}
+          onClose={() => setSbViewerOpen(false)}
+        />
+      )}
     </div>
   )
 }

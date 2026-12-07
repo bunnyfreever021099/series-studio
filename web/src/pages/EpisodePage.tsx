@@ -6,7 +6,7 @@ import {
 import {
   ChevronDownIcon, ChevronRightIcon, PlusIcon, TrashIcon, GrabberIcon, ListUnorderedIcon, AppsIcon,
   ImageIcon, SparklesFillIcon, PlayIcon, ClockIcon, FileIcon, VideoIcon, UploadIcon, ChecklistIcon, AlertIcon,
-  CheckCircleFillIcon, StarFillIcon, StarIcon, WorkflowIcon, XIcon,
+  CheckCircleFillIcon, ScreenFullIcon, StarFillIcon, StarIcon, WorkflowIcon, XIcon,
 } from '@primer/octicons-react'
 import { useSeries } from './SeriesLayout.tsx'
 import { ChipsInput, SaveIndicator } from '../components/inputs.tsx'
@@ -16,6 +16,7 @@ import { PromptHistoryButton } from '../components/PromptHistory.tsx'
 import { ContinueFromPrev } from '../components/ContinueFromPrev.tsx'
 import { GenerateVideoDialog, TakesGallery } from '../components/video.tsx'
 import { TakeReview } from '../components/TakeReview.tsx'
+import { StoryboardViewer } from '../components/StoryboardViewer.tsx'
 import { api4, fileUrl, frameTarget, thumbProps, type TakeNote, type TakeRef, type TakeReviewResult, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError } from '../components/dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
@@ -194,6 +195,7 @@ export default function EpisodePage() {
     [series.id, eid, poolsKey],
   )
   const [open, setOpen] = useState<string | null>(null)
+  const [sbViewerSceneId, setSbViewerSceneId] = useState<string | null>(null)
   const [params, setParams] = useSearchParams()
   type Tab = 'details' | 'scenes' | 'progress' | 'watch'
   const tab: Tab = (['details', 'progress', 'watch'] as const).find((t) => t === params.get('tab')) ?? 'scenes'
@@ -318,6 +320,15 @@ export default function EpisodePage() {
               {scenes.length > 1 && <span className="hint"> · ลากเพื่อสลับลำดับ</span>}
             </Text>
             <span className="spacer" />
+            {scenes.length > 0 && (
+              <Button
+                size="small"
+                leadingVisual={ScreenFullIcon}
+                onClick={() => setSbViewerSceneId(ordered.find((s) => !!sceneThumb(s))?.id ?? ordered[0]?.id ?? null)}
+              >
+                ดู Storyboard ทุกซีน
+              </Button>
+            )}
             <SegmentedControl aria-label="มุมมองซีน" size="small" onChange={(i) => setView(i === 0 ? 'list' : 'grid')}>
               <SegmentedControl.IconButton icon={ListUnorderedIcon} aria-label="แบบรายการ" selected={view === 'list'} />
               <SegmentedControl.IconButton icon={AppsIcon} aria-label="แบบตาราง" selected={view === 'grid'} />
@@ -348,6 +359,7 @@ export default function EpisodePage() {
                   dragging={sortable.dragId === s.id}
                   sortHandlers={sortable.handlers(s.id)}
                   onKeyMove={(e) => sortable.keyMove(s.id, e)}
+                  onOpenStoryboardViewer={() => setSbViewerSceneId(s.id)}
                   onToggle={() => setOpen(open === s.id ? null : s.id)}
                   onChange={(ns) => setScenes(scenes.map((x) => (x.id === ns.id ? ns : x)))}
                   onDelete={async () => {
@@ -380,6 +392,17 @@ export default function EpisodePage() {
                         <div className="scene-tile-meta">{[loc?.name, cast.join(', ')].filter(Boolean).join(' · ') || <span className="muted">ยังไม่ได้เลือกสถานที่และตัวละคร</span>}</div>
                       </div>
                     </Link>
+                    {thumb && (
+                      <button
+                        type="button"
+                        className="tile-sb-btn"
+                        aria-label={`ดู Storyboard เต็มจอของซีน ${i + 1}`}
+                        title="ดู Storyboard เต็มจอ / เลื่อนดูทุกซีน"
+                        onClick={() => setSbViewerSceneId(s.id)}
+                      >
+                        <ScreenFullIcon size={13} />
+                      </button>
+                    )}
                     <span
                       className="grip tile-grip"
                       data-grip
@@ -408,6 +431,19 @@ export default function EpisodePage() {
             await reloadEpisodes()
             nav('../../details', { relative: 'path' })
           }}
+        />
+      )}
+
+      {sbViewerSceneId !== null && (
+        <StoryboardViewer
+          scenes={ordered}
+          initialSceneId={sbViewerSceneId}
+          episodeBaseUrl={`/series/${series.id}/episodes/${eid}`}
+          onSetActiveStoryboard={async (sceneId, path) => {
+            await api3.setActive('scene', sceneId, path)
+            setScenes(scenes.map((x) => (x.id === sceneId ? { ...x, data: { ...x.data, activeStoryboard: path } } : x)))
+          }}
+          onClose={() => setSbViewerSceneId(null)}
         />
       )}
     </div>
@@ -478,10 +514,12 @@ const tabFromHash = (h: string): SceneTab =>
   h === '#sc-storyboard' ? 'storyboard' : h === '#sc-video' ? 'video' : h === '#sc-review' ? 'review' : 'setup'
 
 export function SceneCard({
-  scene, index, pools, open, dragging, sortHandlers, onKeyMove, onToggle, onChange, onDelete, bare = false,
+  scene, index, pools, open, dragging, sortHandlers, onKeyMove, onToggle, onChange, onDelete, onOpenStoryboardViewer, bare = false,
 }: {
   /** render only the editor body (the scene page) */
   bare?: boolean
+  /** open full-screen storyboard viewer starting on this scene */
+  onOpenStoryboardViewer?: () => void
   scene: Scene
   index: number
   pools: Pools
@@ -1154,10 +1192,26 @@ export function SceneCard({
               {videoMode === 'reference' ? (
                 <>
                   <div className="scene-stage-bar">
-                    <Text size="small" className="muted">
-                      โหมด Reference: ใช้ภาพหลายภาพ (ตัวละคร สถานที่ พร็อพ) ร่วมกับ Storyboard ในการสร้างวิดีโอ
-                    </Text>
+                    <div className="row-gap wrap">
+                      <label className="check-chip small-chip" title="เอาเครื่องหมายออกเพื่อสร้างวิดีโอโดยไม่แนบภาพ Storyboard (ส่งเฉพาะตัวละคร สถานที่ และพร็อพ)">
+                        <Checkbox
+                          checked={useSb}
+                          onChange={(e) => patch({ data: { useStoryboard: e.target.checked } })}
+                        />
+                        ใช้ Storyboard
+                      </label>
+                      <Text size="small" className="muted">
+                        {useSb
+                          ? 'โหมด Reference: ใช้ภาพหลายภาพ (ตัวละคร สถานที่ พร็อพ) ร่วมกับ Storyboard ในการสร้างวิดีโอ'
+                          : 'ปิดการแนบ Storyboard สำหรับซีนนี้แล้ว — ตอนสร้างวิดีโอจะส่งเฉพาะภาพตัวละคร สถานที่ และพร็อพ'}
+                      </Text>
+                    </div>
                     <span className="row-gap wrap">
+                      {onOpenStoryboardViewer && (
+                        <Button size="small" leadingVisual={ScreenFullIcon} onClick={onOpenStoryboardViewer}>
+                          ดูเต็มจอทุกซีน
+                        </Button>
+                      )}
                       <Button size="small" leadingVisual={UploadIcon} disabled={sbBusy} onClick={() => sbFileInput.current?.click()}>
                         {sbBusy ? 'กำลังอัปโหลด…' : 'อัปโหลดภาพ'}
                       </Button>
@@ -1196,6 +1250,7 @@ export function SceneCard({
                         <VersionGallery
                           versions={sbVersions}
                           active={activeSbPath}
+                          onOpenFull={onOpenStoryboardViewer}
                           emptyText='ยังไม่มีภาพ storyboard — กด "อัปโหลดภาพ", ลากรูปมาวาง, วางภาพจากคลิปบอร์ด หรือสร้างจาก prompt ด้านซ้าย'
                           onSetActive={async (path) => {
                             await api3.setActive('scene', scene.id, path)
@@ -1241,11 +1296,18 @@ export function SceneCard({
                 </>
               ) : (
                 <div className="frame-stage">
-                  <Text size="small" className="muted">
-                    {videoMode === 'image'
-                      ? 'โหมด Image: อัปโหลดภาพ 1 ภาพ หรือให้ระบบสร้างภาพเดียวจากองค์ประกอบซีน (ตัวละคร + สถานที่ + พร็อพ) เพื่อใช้สร้างวิดีโอ'
-                      : 'โหมด Start → End: เตรียมภาพ 2 ภาพ (เริ่มต้นและสิ้นสุด) โดยอัปโหลดหรือให้ระบบสร้างจากองค์ประกอบซีน'}
-                  </Text>
+                  <div className="scene-stage-bar">
+                    <Text size="small" className="muted">
+                      {videoMode === 'image'
+                        ? 'โหมด Image: อัปโหลดภาพ 1 ภาพ หรือให้ระบบสร้างภาพเดียวจากองค์ประกอบซีน (ตัวละคร + สถานที่ + พร็อพ) เพื่อใช้สร้างวิดีโอ'
+                        : 'โหมด Start → End: เตรียมภาพ 2 ภาพ (เริ่มต้นและสิ้นสุด) โดยอัปโหลดหรือให้ระบบสร้างจากองค์ประกอบซีน'}
+                    </Text>
+                    {onOpenStoryboardViewer && (
+                      <Button size="small" leadingVisual={ScreenFullIcon} onClick={onOpenStoryboardViewer}>
+                        ดูเต็มจอทุกซีน
+                      </Button>
+                    )}
+                  </div>
                   {frameErr && <Flash variant="danger">{frameErr}</Flash>}
                   {([
                     {
@@ -1351,7 +1413,16 @@ export function SceneCard({
               <div className="scene-stage-bar">
                 <div className="row-gap wrap">
                   {videoMode === 'reference' ? (
-                    <ContinueFromPrev scene={scene} onChange={onChange} />
+                    <>
+                      <label className="check-chip small-chip" title="เอาเครื่องหมายออกเพื่อสร้างวิดีโอโดยไม่แนบภาพ Storyboard (ส่งเฉพาะตัวละคร สถานที่ และพร็อพ)">
+                        <Checkbox
+                          checked={useSb}
+                          onChange={(e) => patch({ data: { useStoryboard: e.target.checked } })}
+                        />
+                        ใช้ Storyboard
+                      </label>
+                      <ContinueFromPrev scene={scene} onChange={onChange} />
+                    </>
                   ) : (
                     <Text size="small" className="muted">
                       {videoMode === 'image' ? 'โหมด Image: ส่งภาพตั้งต้น 1 ภาพไปสร้างวิดีโอ' : 'โหมด Start → End: ส่งภาพเริ่มต้นและสิ้นสุด 2 ภาพไปสร้างวิดีโอ'}

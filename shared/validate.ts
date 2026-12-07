@@ -163,7 +163,7 @@ export function sceneRefs(
 ): RefItem[] {
   const out: RefItem[] = []
   const mode = normalizeVideoMode(scene.data?.videoMode, !!(scene.data?.lastFrame as { path?: string } | null | undefined)?.path)
-  if (mode === 'reference' || scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
+  if (mode === 'reference' && scene.data?.useStoryboard !== false) out.push({ n: 1, kind: 'storyboard', id: null, name: 'storyboard' })
   // last frame of the previous scene ("continue from the previous scene")
   const pf = scene.data?.prevFrame as { path?: string; fromTitle?: string } | null | undefined
   if (pf?.path) out.push({ n: out.length + 1, kind: 'prevframe', id: null, name: pf.fromTitle ?? 'ซีนก่อนหน้า' })
