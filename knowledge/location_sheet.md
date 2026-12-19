@@ -1,4 +1,4 @@
-# Location sheet rules (isometric cutaway + landmarks)
+# Location sheet rules (isometric cutaway or atmosphere picture + landmarks)
 
 Method: one isometric cutaway sheet of the whole place, then point at landmarks inside it (a common AI-video technique),
 plus the `locations` skill (`sources/locations.SKILL.md`). Optional: a plain photo of the place works too (see video_prompt_rules.md).
@@ -22,6 +22,14 @@ then in video prompts point at landmarks inside it instead of using it as a back
 Style and materials: <style>, <materials>, <palette and light>.
 Clearly distinct landmarks: <landmark 1>, <landmark 2>, …
 Empty set: no people. No text, no labels, no numbers. 16:9, <style line>."
+
+## Atmosphere picture (the location's look picture)
+
+A location can have both pictures: the isometric map above (its shapes and layout) and an atmosphere picture (its look):
+a normal view of the place that may be used as it looks. The user generates each one from its own tab. For an atmosphere picture write the prompt as one view of the
+place as a camera inside it would see it, with the landmarks the story uses in view. The general rules above still
+apply: empty set (no people), no text or labels, 16:9, style/materials/palette matching the series, and the same
+handling of a reference photo. Do not write "isometric", "cutaway" or "diorama" in it.
 
 ## Landmark list
 

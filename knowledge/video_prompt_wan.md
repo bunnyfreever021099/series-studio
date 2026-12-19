@@ -1,37 +1,36 @@
 # Video prompt rules — Wan 3.0 (alibaba/wan-3.0)
 
-Source: Alibaba Cloud Model Studio, "wan3.0 Video Generation Prompt Guide" and "Wan3.0 Video Generation API Reference"
-(read 2026-12-01). Used instead of video_prompt_rules.md whenever the video model in Settings is Wan 3.0.
+Aligned with Pika's Wan 3.0 Prompt Guide (`pika.art/learn/wan-3-0-prompt-guide`) and Alibaba Model Studio's Wan 3.0 API reference (up to 30s, 480p / 720p / 1080p, up to 10 reference images).
 
-## How this model reads a prompt
-- English (or Chinese) prose. NO 【】 headings and NO @img tags — the Seedance format does not apply here.
-- Attached images are cited as **Image 1, Image 2, …** in the order the app sends them (the reference list the app
-  gives you). The number must match that order, or the wrong picture is used. Up to 10 images.
-- With one image you may say "the reference image"; with two or more always use the number.
-- One image can be cited in several places (appearance in one sentence, its outfit in another).
-- Max 20,000 characters. Resolution and frame rate are set by the app; you MAY state the clip duration, pacing (`8 seconds, calm then sudden`), and target aspect ratio framing (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`, etc.) so the prompt works standalone.
+## Core Principles — Concise, Complete, Clear
+- **Do NOT pad prompts.** Long, repetitive prompts or long negative-keyword essays confuse the model. Keep prompts tight, vivid, and under 3,500 chars whenever possible (API limit 20,000 chars).
+- **English prose only.** NO `【】` headings and NO `@img` tags.
+- **Cite attached images as `Image 1`, `Image 2`, …** in send order (each gets ONE clear job: what to keep and what to ignore). With one image, `"the reference image"` or `Image 1` works; keep active speaking characters concise (ideally ≤ 2).
+- **Never write camera brand names** (ARRI, Sony, Canon, Kodak…) or resolution/fps into the prompt.
 
-## Prompt formula (skip any part you do not need, keep this order)
-1. **Overall description** — one or two sentences: genre, theme, target aspect ratio (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`, etc.) framing, clip duration pacing, and mood.
-2. **Reference citations & Continuity Lock** — say what each image is for, one clause per image, plus **Spatial Blocking & 180° Axis** (side, distance to table/chairs, eyeline, no position swapping) and **Prop & Tabletop Continuity** (exact count and `0s` starting placement of every prop, plate, cup, and object):
-   "Lea's face, hair and outfit reference Image 2; the café references Image 3. Lea sits at frame-left 30 cm from the table edge, maintaining the 180-degree axis; one coin rests center-table at 0s; all dishes and cups remain unchanged."
-3. **Shots** — "Shot 1 [0-3s] …", "Shot 2 [3-6s] …". Whole seconds, back to back from 0, the last one ending at the clip length, each shot 2–5 seconds. For one take write "Generate single shot." on the first line instead.
-   Per shot: shot size, equivalent lens focal length + depth of field + fixed focus (`35mm lens, fixed focus, no rack focus`), camera move in plain words, **Start state (`0s`)**, **sequential action/inline-dialogue sub-beats** (never collide action and speech), **0.5–1s silent reaction pause** before a listener replies, setting details, and **End state** (closing frame). End a shot with "hard cut" or "dissolve" when the change matters.
-4. **Dialogue, Lip-Sync & Voice Direction** — write each spoken line ONCE inline inside its `Shot` beat together with its Voice Direction (timbre, volume, emotion, natural unhurried Thai pace, e.g. `Lea speaks softly in a warm, natural unhurried Thai voice: "…"`). Do NOT repeat the quoted sentence again in a separate block (repeating lines can cause models to echo or double-speak). Add "Accurate phoneme-level lip sync; mouth movements begin and end cleanly with spoken audio; only the active speaker's lips move while listeners keep their mouths completely closed." When nobody speaks write "No dialogue." (otherwise the model may invent speech).
-5. **Sound** — describe ambience and effects by what happens in the frame; music as "BGM: …" or "No background music."
-6. **Style / mood** — art style, colour tone, mood (keywords or a sentence).
-7. **Negative list** — include anatomy, physics, and temporal locks: "No subtitles, no watermark, no extra characters, no face distortion or morphing, no flickering, no texture warping, no floating/clipping/teleporting props, no extra/missing dishes, no costume changes, no simultaneous lip movement by listeners, no voice swapping." Do not repeat the positive prompt.
+## Structure (Overview → References → Shots → Audio → Style → Consistency)
+1. **Overview (1–2 sentences):** Target aspect framing (`16:9`, `9:16`, etc.), clip length/pacing, and the core story beat.
+2. **References (1 crisp sentence per attached `Image N`):**
+   - **Storyboard:** `"Use Image 1 only as shot guidance; do not show its sketch style, borders or panel layout."`
+   - **Character:** `"Image N is <Name> (keep face, hair and outfit; ignore sheet background)."`
+   - **Location:** `"Image N is <place> (keep layout, materials and light)."` (Add `"film at eye level"` if isometric sheet.)
+   - **Previous frame:** `"Image N is the previous scene's final frame; open directly from it."`
+3. **Shots (`Shot 1 [0-4s]:` or `0-4s:`):**
+   - Whole seconds from `0` to clip length (`2–5s` per shot). Give each beat **one clear action**, **framing + one camera move** (or static), and where the shot settles.
+   - To avoid unwanted cuts, write `"Generate a single shot, one continuous take."` explicitly.
+   - Show emotion through observable behaviour (gaze, breath, posture), and lock key spatial positions/props once.
+4. **Audio:** Name voice (speaker, language, emotion, pace, timbre) + quoted line once (`"..."`), sound effects (object + action), ambience, and music mood (say when music starts/stops). Explicitly write `"No dialogue."` / `"No background music."` if unwanted so Wan does not invent them. With 2+ speakers, state turn-taking and that listeners keep mouths closed.
+5. **Style & Rules (1–2 sentences):** Light, palette, film look (no brands), what stays consistent, and end cleanly with `"No subtitles. No on-screen text."`
 
-## Reference images (what the app attaches)
-In this order: the storyboard sheet (when the scene uses one), the last frame of the previous scene (when attached),
-each character, the location and its landmark pictures, then each prop.
-- Storyboard: "Use Image 1 only as shot guidance; do not generate video from it as a single image." Say the grid
-  ("6 panels, 3 columns × 2 rows, read left to right, top to bottom"), then restate the panels in order inside your
-  shots — a shot may cover several consecutive panels; shots need not map one-to-one to panels. Keep the pencil-sketch
-  style, borders and panel layout out of the video. Alibaba's own example uses a 3×3 (9-panel) sheet.
-- Character sheet: "<Name> is the person in Image N" — face, hair, body and outfit. When the reference list says the
-  outfit is given in words, use the image only for face, hair and body and describe the clothes yourself.
-- Location: say whether it is a photo of the place (look and layout) or a layout map (positions only, never shown).
-- Previous scene's last frame: the clip starts from exactly that moment (same positions, facing, outfits, light).
-- Lock appearance only: "the woman in Image 2 stands in the café of Image 3" — say what to take from each image so
-  features do not bleed between subjects.
+## Frames Mode (`Image` and `Start → End`)
+The still image(s) already define the subject, setting, and style — **omit `Image N` tags** and describe ONLY movement (breath, hair/cloth breeze, eye/hand motion, speed), camera (`static shot` or one move), and sound.
+
+## Example (Concise Format, 8s)
+```text
+Generate an 8-second, 16:9 drama scene with subtle natural film grain: Nina enters a quiet morning book café and spots Lea reading by the window.
+Use Image 1 only as shot guidance (no sketch lines or borders). Image 2 is Nina (face, hair, outfit). Image 3 is Lea (face, hair, outfit). Image 4 is the sunlit café interior.
+Shot 1 [0-4s]: Medium wide shot, gentle handheld follow from the doorway. Nina steps inside holding her canvas tote and pauses mid-step, glancing frame-left toward the window.
+Shot 2 [4-8s]: Hard cut to medium close-up, static 35mm framing on Lea by the window. Lea turns one page of her book, briefly lifts her eyes, and says softly in calm Thai: "มาแล้วเหรอ". Hold on her gaze.
+Audio: Quiet café room tone, soft footsteps, page turn; no background music. Only Lea speaks; Nina keeps her mouth closed.
+Consistency: Keep the same cast, outfits, and café layout throughout. No subtitles. No on-screen text.
+```

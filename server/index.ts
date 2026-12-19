@@ -15,6 +15,7 @@ import * as AUD from './audios.ts'
 import * as AI from './ai.ts'
 import * as K from './knowledge.ts'
 import * as P from './prompts.ts'
+import * as PP from './promptPart.ts'
 import * as IMG from './images.ts'
 import * as LM from './landmarks.ts'
 import * as VIZ from './viz3d.ts'
@@ -405,9 +406,11 @@ app.patch('/api/assets/:id/landmarks', async (c) => {
   const a = D.getAsset(c.req.param('id'))
   if (!a || a.kind !== 'locations') return c.json(notFound, 404)
   try {
-    const b = await c.req.json<{ name: string; prompt?: string; moveTo?: string; drop?: boolean; viz3dRef?: string | null }>()
+    const b = await c.req.json<{ name: string; prompt?: string; moveTo?: string; drop?: boolean; viz3dRef?: string | null; renameTo?: string; remove?: boolean}>()
     const name = String(b.name ?? '')
     if (!name) return c.json({ error: 'ไม่ได้ระบุ landmark' }, 400)
+    if (typeof b.renameTo === 'string') return c.json(LM.renameSpot(a.id, name, b.renameTo))
+    if (b.remove) return c.json(LM.deleteSpot(a.id, name))
     if (b.drop) return c.json(LM.dropView(a.id, name))
     if (b.moveTo) return c.json(LM.moveView(a.id, name, String(b.moveTo)))
     if (b.viz3dRef !== undefined) {
@@ -604,6 +607,22 @@ app.post('/api/scenes/:id/canvas/images', async (c) => {
   writeFileSync(file, Buffer.from(await raw.arrayBuffer()))
   const rel = relative(D.DATA_DIR, file).split(sep).join('/')
   return c.json({ path: rel, name: raw.name || `canvas${ext}` }, 201)
+})
+app.get('/api/scenes/:id/part-refs', (c) => {
+  try {
+    return c.json(PP.scenePartRefs(c.req.param('id')))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
+})
+app.post('/api/scenes/:id/suggest-part', async (c) => {
+  try {
+    const body = await c.req.json<{ target: PP.PartTarget; note?: string }>()
+    if (body.target !== 'video' && body.target !== 'storyboard') return c.json({ error: 'target ต้องเป็น video หรือ storyboard' }, 400)
+    return c.json(await PP.suggestScenePart(c.req.param('id'), body))
+  } catch (e) {
+    return c.json({ error: (e as Error).message }, 400)
+  }
 })
 app.post('/api/scenes/:id/canvas/suggest', async (c) => {
   try {
@@ -1154,9 +1173,10 @@ app.post('/api/scenes/:id/review', async (c) => {
 // ---------- whole-episode player + export (see server/export.ts) ----------
 app.get('/api/episodes/:id/clips', (c) => c.json(EXP.episodeClips(c.req.param('id'))))
 app.get('/api/episodes/:id/export', (c) => c.json({ job: EXP.getJob(c.req.param('id')), files: EXP.listExports(c.req.param('id')) }))
-app.post('/api/episodes/:id/export', (c) => {
+app.post('/api/episodes/:id/export', async (c) => {
   try {
-    return c.json(EXP.startExport(c.req.param('id')), 202)
+    const body = await c.req.json<{ masterAudioId?: string | null }>().catch(() => ({}))
+    return c.json(EXP.startExport(c.req.param('id'), body), 202)
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }
@@ -1244,6 +1264,23 @@ app.get('/api/events', (c) =>
     await new Promise<void>((resolve) => sse.onAbort(() => resolve()))
     clearInterval(ping)
     NOTE.appEvents.off('event', h)
+  }),
+)
+
+// ONE live stream for the whole app: notification events and every series' events (proposal cards, permissions…).
+// The browser keeps only one of these open for all its tabs (web/src/live.ts): a browser allows ~6 connections to
+// one host, and one long-lived stream per feature per tab used them all up, leaving every other request pending.
+app.get('/api/stream', (c) =>
+  streamSSE(c, async (sse) => {
+    const onApp = (e: unknown) => void sse.writeSSE({ data: JSON.stringify({ kind: 'app', event: e }) })
+    const onSeries = (sid: string, e: unknown) => void sse.writeSSE({ data: JSON.stringify({ kind: 'series', sid, event: e }) })
+    NOTE.appEvents.on('event', onApp)
+    AG.seriesEvents.on('*', onSeries)
+    const ping = setInterval(() => void sse.writeSSE({ event: 'ping', data: '' }), 25_000)
+    await new Promise<void>((resolve) => sse.onAbort(() => resolve()))
+    clearInterval(ping)
+    NOTE.appEvents.off('event', onApp)
+    AG.seriesEvents.off('*', onSeries)
   }),
 )
 

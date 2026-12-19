@@ -11,12 +11,13 @@ import * as H from './history.ts'
 import { secrets } from './secrets.ts'
 import { getSettings, videoProviderOf, type VideoProviderId } from './settings.ts'
 import * as WS from './wavespeed.ts'
-import { mainImage, landmarkImage, castImage, mainAudio } from '../shared/mainImage.ts'
+import { mainImage, landmarkImage, castImage, mainAudio, locRefImage } from '../shared/mainImage.ts'
 import { assertSeriesMediaPath, dataUrl, finish, getGeneration, patchCanvasNodeOutput, type Generation } from './images.ts'
 import { maybeAutoReview } from './review.ts'
 import { layoutById } from '../shared/storyboardLayout.ts'
 import type { CanvasReviewSnapshot, CanvasVideoOverride } from '../shared/canvas.ts'
-import { sceneRefs, validateForModel, validateI2VPrompt, normalizeLocationImageMode, normalizeVideoMode, GEMINI_OMNI, WAN_30, MAGI_2, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
+import { isMvProject, sceneHasSongAudio } from '../shared/fields.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, refTag, GEMINI_OMNI, WAN_30, MAGI_2, HAPPY_WAN, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 const run = promisify(execFile)
@@ -70,6 +71,14 @@ export const VIDEO_CAPS: Record<string, {
     audioOptional: true,
     perSecond: () => 0.08,
     priceNote: 'WaveSpeed AI · 1080p คงที่ $0.08/วินาที (ไม่คิดค่าเสียงและภาพอ้างอิงเพิ่ม)',
+  },
+  [HAPPY_WAN]: {
+    durations: [2, 45],
+    resolutions: ['480p', '720p', '1080p'],
+    aspects: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+    audioOptional: true,
+    perSecond: (res) => ({ '480p': 0.0475, '720p': 0.095, '1080p': 0.19 })[res] ?? 0.095,
+    priceNote: 'WaveSpeed AI · ราคาต่อวินาทีตามความละเอียด (480p $0.0475 · 720p $0.095 · 1080p $0.19 · ไม่คิดค่าเสียงและภาพอ้างอิงเพิ่ม)',
   },
 }
 
@@ -209,6 +218,7 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
           : r.kind === 'landmark'
             ? (r.id && byId[r.id] ? (landmarkImage(byId[r.id], r.name)?.path ?? null) : null)
             : r.kind === 'character' && r.id && byId[r.id] ? (castImage(sc, byId[r.id])?.path ?? null) // the scene's outfit
+            : r.kind === 'location' && r.id && byId[r.id] ? (locRefImage(byId[r.id], r.layer)?.path ?? null) // the layer picture
             : r.id && byId[r.id] ? (mainImage(byId[r.id])?.path ?? null) : null,
     }))
   }
@@ -235,12 +245,13 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
       })
   const problems: string[] = []
   const warnings: string[] = []
+  const isMv = isMvProject(series.data) || sceneHasSongAudio(sc.audioIds, audioById)
   const validation =
     mode === 'image'
-      ? validateI2VPrompt(prompt, duration, false)
+      ? validateI2VPrompt(prompt, duration, false, isMv)
       : mode === 'start-end'
-        ? validateI2VPrompt(prompt, duration, true)
-        : validateForModel(s.videoModel, prompt, refs, duration, audioRefs.length)
+        ? validateI2VPrompt(prompt, duration, true, isMv)
+        : validateForModel(s.videoModel, prompt, refs, duration, audioRefs.length, isMv)
 
   if (!prompt) problems.push('ยังไม่มี prompt วิดีโอ')
   if (validation.errors.length) problems.push(`prompt ไม่ผ่านตัวตรวจ ${validation.errors.length} ข้อ — แก้ก่อน`)
@@ -252,13 +263,31 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
   } else {
     if (hasCleanFailedSb)
       warnings.push('ตัดแถบข้อความใต้ช่องของ storyboard นี้อัตโนมัติไม่สำเร็จ — จะส่งภาพต้นฉบับที่มีข้อความไปให้โมเดลวิดีโอ (โมเดลอาจคัดลอกข้อความเข้าวิดีโอ แนะนำให้สร้าง storyboard ใหม่)')
-    if (!canvas && sc.locationId && normalizeLocationImageMode(sc.data.locationImageMode) === 'landmark' && !refs.some((r) => r.kind === 'landmark')) {
-      warnings.push('เลือกใช้ภาพ Landmark อย่างเดียว แต่ยังไม่ได้เลือก Landmark ที่มีภาพ')
+    if (!canvas && sc.locationId && !refs.some((r) => r.kind === 'location' || r.kind === 'landmark')) {
+      warnings.push('ไม่ได้ส่งภาพของสถานที่เลย (ไม่ได้ติ๊กส่งภาพชั้นไหน และไม่มีจุดที่ส่งรูป)')
     }
-    for (const r of refs) if (!r.path) problems.push(`@img${r.n} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : r.kind === 'custom' ? `ภาพอัปโหลด ${r.name}` : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
+    for (const r of refs) if (!r.path) problems.push(`${refTag(s.videoModel, r.n) ?? `ภาพที่ ${r.n}`} ยังไม่มีภาพ (${r.kind === 'storyboard' ? 'storyboard' : r.kind === 'prevframe' ? 'เฟรมสุดท้ายของซีนก่อนหน้า — ดึงใหม่' : r.kind === 'custom' ? `ภาพอัปโหลด ${r.name}` : `ภาพหลักของ ${r.name} — อัปโหลดหรือสร้าง sheet ในหน้าของมัน`})`)
     if (s.videoModel === MAGI_2) {
       if (audioRefs.length > 5) problems.push(`MAGI-2 รับไฟล์เสียงอ้างอิงได้ไม่เกิน 5 ไฟล์ (ซีนนี้แนบ ${audioRefs.length})`)
       for (const ar of audioRefs) if (!ar.path) problems.push(`@Audio${ar.n} (${ar.name}) ยังไม่มีไฟล์เสียง — อัปโหลดในหน้าเสียงก่อน`)
+    } else if (s.videoModel === HAPPY_WAN) {
+      if (refs.length === 0 && audioRefs.length === 0) {
+        problems.push('HappyWan Reference-to-Video ต้องแนบภาพหรือเสียงอ้างอิงอย่างน้อย 1 ไฟล์')
+      }
+      if (audioRefs.length > 10) problems.push(`HappyWan รับไฟล์เสียงอ้างอิงได้ไม่เกิน 10 ไฟล์ (ซีนนี้แนบ ${audioRefs.length})`)
+      let totalAudioSec = 0
+      for (const ar of audioRefs) {
+        if (!ar.path) problems.push(`<Audio ${ar.n}> (${ar.name}) ยังไม่มีไฟล์เสียง — อัปโหลดในหน้าเสียงก่อน`)
+        if (ar.duration != null) {
+          totalAudioSec += ar.duration
+          if (ar.duration < 2 || ar.duration > 45) {
+            warnings.push(`<Audio ${ar.n}> (${ar.name}) ยาว ${ar.duration} วิ — HappyWan แนะนำไฟล์เสียงละ 2–45 วิ`)
+          }
+        }
+      }
+      if (totalAudioSec > 45) {
+        warnings.push(`ความยาวไฟล์เสียงรวมกัน ${totalAudioSec.toFixed(1)} วิ (HappyWan รับรวมไม่เกิน 45 วิ — ส่วนเกินอาจถูกตัดระหว่างประมวลผล)`)
+      }
     } else if (audioRefs.length > 0) {
       warnings.push(`โมเดล ${s.videoModel} ไม่รองรับการแนบไฟล์เสียงอ้างอิงตรงๆ — ระบบจะใช้คำบรรยายเสียงใน prompt แทน`)
     }
@@ -271,6 +300,7 @@ export function planVideo(sceneId: string, canvas?: CanvasVideoOverride): VideoP
   if (s.videoModel === GEMINI_OMNI && refs.length > 10) problems.push(`Gemini Omni รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
   if (s.videoModel === WAN_30 && refs.length > 10) problems.push(`Wan 3.0 รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
   if (s.videoModel === MAGI_2 && refs.length > 10) problems.push(`MAGI-2 รับภาพอ้างอิงได้ไม่เกิน 10 ภาพ (ซีนนี้แนบ ${refs.length})`)
+  if (s.videoModel === HAPPY_WAN && refs.length > 50) problems.push(`HappyWan รับภาพอ้างอิงได้ไม่เกิน 50 ภาพ (ซีนนี้แนบ ${refs.length})`)
   if (caps.resolutions.length > 1 && s.videoResolution !== resolution) problems.push(`โมเดลนี้ไม่มี ${s.videoResolution} — เปลี่ยนที่หน้าตั้งค่า`)
   const hasKey = provider === 'wavespeed' ? !!secrets.getWavespeedKey() : !!secrets.getOpenRouterKey()
   if (!hasKey && !s.mockGeneration) {
@@ -345,9 +375,9 @@ function setParams(id: string, patch: Record<string, unknown>) {
   D.db.prepare('UPDATE generations SET params=? WHERE id=?').run(JSON.stringify({ ...g.params, ...patch }), id)
 }
 
-/** Wan 3.0 rejects PNGs with an alpha channel (Alibaba API reference): send those as JPEG copies (kept in data/tmp). */
+/** Wan 3.0 / HappyWan reject PNGs with an alpha channel: send those as JPEG copies (kept in data/tmp). */
 export async function opaqueRef(path: string, model: string) {
-  if (model !== WAN_30 || !/\.png$/i.test(path)) return path
+  if ((model !== WAN_30 && model !== HAPPY_WAN) || !/\.png$/i.test(path)) return path
   const abs = resolve(D.DATA_DIR, path)
   const head = readFileSync(abs).subarray(0, 26)
   if (head[25] !== 4 && head[25] !== 6) return path // PNG colour type 4/6 = has alpha
@@ -360,6 +390,39 @@ export async function opaqueRef(path: string, model: string) {
 
 async function submit(id: string, plan: VideoPlan) {
   if (plan.provider === 'wavespeed') {
+    if (plan.model === HAPPY_WAN) {
+      if (plan.mode !== 'reference') {
+        const firstP = await opaqueRef(plan.frames!.first!.path, plan.model)
+        const lastP = plan.mode === 'start-end' && plan.frames?.last?.path ? await opaqueRef(plan.frames.last.path, plan.model) : undefined
+        const { jobId } = await WS.submitHappyWanI2V({
+          prompt: plan.prompt,
+          firstImageAbsPath: resolve(D.DATA_DIR, firstP),
+          ...(lastP ? { lastImageAbsPath: resolve(D.DATA_DIR, lastP) } : {}),
+          resolution: plan.resolution,
+          duration: plan.duration,
+          aspect: plan.aspect,
+          audio: plan.audio,
+        })
+        setParams(id, { jobId })
+        await pollWavespeed(id, jobId, plan.estimate.usd)
+        return
+      }
+      const refPaths = await Promise.all(plan.refs.map((r) => opaqueRef(r.path!, plan.model)))
+      const imageAbsPaths = refPaths.map((p) => resolve(D.DATA_DIR, p))
+      const audioAbsPaths = plan.audioRefs.filter((a) => a.path).map((a) => resolve(D.DATA_DIR, a.path!))
+      const { jobId } = await WS.submitHappyWan({
+        prompt: plan.prompt,
+        imageAbsPaths,
+        audioAbsPaths,
+        resolution: plan.resolution,
+        duration: plan.duration,
+        aspect: plan.aspect,
+        audio: plan.audio,
+      })
+      setParams(id, { jobId }) // stored so polling can resume after a server restart
+      await pollWavespeed(id, jobId, plan.estimate.usd)
+      return
+    }
     if (plan.mode !== 'reference') {
       const { jobId } = await WS.submitMagi2I2V({
         prompt: plan.prompt,

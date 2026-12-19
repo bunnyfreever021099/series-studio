@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import * as D from './db.ts'
 import { completeJson, completeJsonWithImages, type Part } from './ai.ts'
 import { ASSET_META } from '../shared/fields.ts'
-import { landmarkViews, mainImage } from '../shared/mainImage.ts'
+import { landmarkViews, locLayerImage, LOC_LAYERS } from '../shared/mainImage.ts'
 import { normalizeScene3D, SCENE3D_SCHEMA_GUIDE, viz3dAlbum, type LocationScene3D, type Viz3dShot } from '../shared/viz3d.ts'
 
 function requireLocation(assetId: string) {
@@ -60,9 +60,12 @@ export async function generateLocation3D(assetId: string, userNote?: string): Pr
     .filter(Boolean)
     .join('\n\n')
 
+  // the layer pictures first (look, isometric, plan: what it looks like, its shapes, where things are), then other uploads
   const refPaths: string[] = []
-  const m = mainImage(a)
-  if (m) refPaths.push(m.path)
+  for (const layer of LOC_LAYERS) {
+    const m = locLayerImage(a, layer)
+    if (m && !refPaths.includes(m.path)) refPaths.push(m.path)
+  }
   for (const img of a.images) {
     if (!refPaths.includes(img.path)) refPaths.push(img.path)
     if (refPaths.length >= 4) break

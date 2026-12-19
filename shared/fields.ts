@@ -32,6 +32,21 @@ export const MOOD_OPTIONS = [
   'กดดัน (Oppressive)',
 ]
 
+export const PROJECT_TYPES = ['ซีรีส์ / หนังสั้น (Series)', 'มิวสิกวิดีโอ (MV)'] as const
+export const MV_PROJECT_TYPE = 'มิวสิกวิดีโอ (MV)'
+export const SONG_AUDIO_CATEGORY = 'เพลงมาสเตอร์ / เสียงร้อง (Song / Vocals)'
+
+export const isMvProject = (seriesData?: Record<string, unknown>): boolean =>
+  seriesData?.projectType === MV_PROJECT_TYPE
+
+export const isSongAudio = (audioData?: Record<string, unknown>): boolean =>
+  audioData?.category === SONG_AUDIO_CATEGORY
+
+export const sceneHasSongAudio = (
+  audioIds: string[] | undefined,
+  audioById: Record<string, { data: Record<string, unknown> }>,
+): boolean => (audioIds ?? []).some((id) => isSongAudio(audioById[id]?.data))
+
 export interface ResolvedMood {
   tags: string[]
   note: string
@@ -78,6 +93,13 @@ export const SERIES_FIELDS: FieldGroup[] = [
   {
     title: 'เรื่องโดยรวม',
     fields: [
+      {
+        key: 'projectType',
+        label: 'ประเภทโปรเจกต์',
+        type: 'select',
+        options: [...PROJECT_TYPES],
+        hint: 'เลือก "มิวสิกวิดีโอ (MV)" เพื่อให้ AI เขียน prompt เน้นร้องตามเพลงต้นฉบับ/ลิปซิงก์ และเปลี่ยนช่องบทพูดเป็นเนื้อร้อง',
+      },
       { key: 'logline', label: 'Logline (เรื่องย่อ 1–2 ประโยค)', type: 'textarea', rows: 2 },
       { key: 'synopsis', label: 'เนื้อเรื่องโดยรวม', type: 'textarea', rows: 8 },
       {
@@ -204,7 +226,7 @@ export const AUDIO_FIELDS: FieldGroup[] = [
         key: 'category',
         label: 'ประเภทเสียง',
         type: 'select',
-        options: ['เสียงพูดตัวละคร (Voice)', 'เสียงประกอบ (SFX)', 'เสียงบรรยากาศ (Ambient)', 'ดนตรีประกอบ (BGM)', 'อื่นๆ'],
+        options: [SONG_AUDIO_CATEGORY, 'เสียงพูดตัวละคร (Voice)', 'เสียงประกอบ (SFX)', 'เสียงบรรยากาศ (Ambient)', 'ดนตรีประกอบ (BGM)', 'อื่นๆ'],
       },
       { key: 'description', label: 'คำบรรยายเสียง', type: 'textarea', rows: 4, placeholder: 'เช่น เสียงฝีเท้าบนพื้นไม้, เสียงพูดนุ่มลึกของผู้ชาย, เสียงฝนตกกระทบกระจก' },
       { key: 'mood', label: 'อารมณ์ / จังหวะ', type: 'text', placeholder: 'เช่น อบอุ่น, ตึงเครียด, เงียบสงบ' },

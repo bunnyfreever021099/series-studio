@@ -1658,9 +1658,15 @@ div:has(> [class*='Overlay-Overlay']),
 .scene-notes-fold > summary { cursor: pointer; font-size: var(--text-body-size-small); font-weight: 600; color: var(--fgColor-muted); }
 .scene-notes-fold[open] > summary { margin-bottom: var(--base-size-8); color: var(--fgColor-default); }
 .import-err { flex-basis: 100%; }
-.layout-picker { display: flex; flex-direction: column; gap: 4px; }
-.layout-picker p { margin: 0; }
-.layout-picker label { color: var(--fgColor-muted); }
+/* Storyboard tab: set-up → prompt → create, gallery beside */
+.sb-work { gap: var(--base-size-16); }
+.sb-setup { display: flex; flex-direction: column; gap: var(--base-size-12); }
+.sb-setup > p { margin: 0; }
+.sb-split { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.sb-split .mode-card { padding: var(--base-size-8) var(--base-size-12); }
+.mode-card.disabled { cursor: not-allowed; opacity: 0.6; }
+.sb-inline-link { align-self: flex-start; margin-top: -6px; }
+.box-header.row-between { display: flex; align-items: center; justify-content: space-between; gap: var(--base-size-8); }
 
 /* ---------- 3D Viz Studio & Landmark album picker ---------- */
 .viz3d-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--base-size-16); align-items: start; }
@@ -2418,3 +2424,143 @@ dialog.sb-viewer::backdrop {
   }
   .sbv-thumb { flex-basis: 112px; }
 }
+
+/* Scene page: tab row carries the page-wide actions (no separate top bar) */
+.scene-tabrow { display: flex; align-items: flex-end; gap: var(--base-size-8); border-bottom: 1px solid var(--borderColor-default); }
+.scene-tabrow .scene-tablist { flex: 1 1 auto; min-width: 0; border-bottom: 0; }
+.scene-tabrow-actions { display: flex; align-items: center; gap: var(--base-size-8); padding-bottom: 6px; flex: none; }
+@media (max-width: 640px) {
+  .scene-tabrow { flex-direction: column-reverse; align-items: stretch; }
+  .scene-tabrow-actions { justify-content: flex-end; padding-bottom: 0; }
+}
+.scene-panel:focus, .scene-panel:focus-visible { outline: none; }
+.scene-panel { padding-top: var(--base-size-4); }
+.source-pick { grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); }
+.source-pick .mode-card { padding: var(--base-size-8) var(--base-size-12); }
+.sb-mismatch { display: flex; flex-wrap: wrap; align-items: center; gap: var(--base-size-8); padding: var(--base-size-8) var(--base-size-12); border: 1px solid var(--borderColor-attention-muted, var(--borderColor-default)); border-radius: var(--borderRadius-medium); background: var(--bgColor-attention-muted); }
+.video-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--base-size-8); }
+.video-actions .flow-bar { margin: 0; }
+.source-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.empty-takes { display: flex; align-items: center; justify-content: center; min-height: 160px; padding: var(--base-size-16); text-align: center; border: 1px dashed var(--borderColor-default); border-radius: var(--borderRadius-medium); }
+.scene-pager { white-space: nowrap; }
+.scene-tablist { scrollbar-width: none; }
+@media (max-width: 640px) {
+  .scene-tabrow { flex-direction: column; align-items: stretch; }
+  .scene-tabrow-actions { justify-content: flex-end; padding: 6px 0; }
+  .scene-tabrow-actions:empty { display: none; }
+}
+@media (max-width: 480px) {
+  .scene-tab { padding: 8px 8px; }
+  .scene-tab-badge { display: none; }
+}
+.scene-group-title { margin: var(--base-size-8) 0 calc(-1 * var(--base-size-4)); font-size: var(--text-title-size-small, 16px); font-weight: 600; }
+.scene-group-title:first-child { margin-top: 0; }
+.source-summary { justify-content: space-between; padding: var(--base-size-8) var(--base-size-12); border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); background: var(--bgColor-muted); }
+.source-summary-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.scene-mood { border: 0; }
+.landmark-panel { border: 0; }
+.chips-more > summary { cursor: pointer; color: var(--fgColor-accent); font-size: var(--text-body-size-small); width: fit-content; }
+.chips-more > summary:hover { text-decoration: underline; }
+.scene-acting-input textarea { min-height: 0; }
+@media (max-width: 640px) {
+  .sb-gallery { order: -1; }
+}
+/* round 5 */
+.scene-panel textarea:not(.mono-area) { field-sizing: content; min-height: 4.5em; }
+.scene-acting-input textarea { field-sizing: content; min-height: 3.2em; }
+.landmark-panel { background: var(--bgColor-muted); }
+@container (min-width: 721px) { .scene-grid { grid-template-columns: 2fr 1fr 1fr; } }
+.scene-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--base-size-8); }
+.scene-group-title { font-size: var(--text-body-size-medium); }
+.sent-refs { display: flex; flex-direction: column; gap: 4px; padding: var(--base-size-8) var(--base-size-12); border-radius: var(--borderRadius-medium); background: var(--bgColor-muted); }
+.sent-refs p { margin: 0; }
+.version-tile .star { padding: 6px; }
+.empty-takes { min-height: 240px; }
+/* round 6 */
+.scene-panel .mono-area textarea { field-sizing: fixed; max-height: 18lh; overflow-y: auto; }
+.scene-group-title { font-size: var(--text-title-size-small, 16px); }
+.scene-group-head, h3.scene-group-title:not(.scene-group-head *) { margin-top: var(--base-size-16); padding-top: var(--base-size-16); border-top: 1px solid var(--borderColor-muted, var(--borderColor-default)); }
+.scene-panel > .scene-group-head:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.scene-group-head .scene-group-title { margin: 0; padding: 0; border: 0; }
+@media (max-width: 480px) {
+  .landmark-panel .row-between > .row-gap { flex-wrap: wrap; width: 100%; }
+  .landmark-panel .row-between > .row-gap > * { white-space: nowrap; }
+}
+
+/* location spots: a row = toggle + rename + delete; rename edits in place */
+.lm-headrow { display: flex; align-items: center; gap: var(--base-size-4); padding-right: var(--base-size-8); }
+.lm-headrow .lm-head { flex: 1; min-width: 0; }
+.lm-row.open .lm-headrow { background: var(--bgColor-muted); }
+.lm-head.lm-rename { cursor: default; flex-wrap: wrap; }
+.lm-head.lm-rename:hover { background: none; }
+.lm-head.lm-rename .TextInput-wrapper, .lm-head.lm-rename > span[class*="TextInput"] { flex: 1; min-width: 160px; }
+/* the location picture kind: one choice per line so the explanation stays readable */
+.loc-kind { flex-direction: column; align-items: flex-start; }
+.loc-kind legend { float: none; margin-bottom: var(--base-size-4); }
+/* scene: "send the overall picture" */
+.loc-send-main { display: flex; align-items: center; gap: var(--base-size-8); font-size: var(--text-body-size-medium); cursor: pointer; }
+.nowrap { white-space: nowrap; }
+/* scene: spots in this scene, each with its own "send picture" box */
+.spot-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.spot-row { display: flex; align-items: center; justify-content: space-between; gap: var(--base-size-8); padding: 4px var(--base-size-8); border-radius: var(--borderRadius-medium); }
+.spot-row.on { background: var(--bgColor-default); }
+.spot-name { display: flex; align-items: center; gap: var(--base-size-8); min-width: 0; cursor: pointer; font-size: var(--text-body-size-small); }
+.spot-pic { display: flex; align-items: center; gap: var(--base-size-4); font-size: var(--text-body-size-small); white-space: nowrap; cursor: pointer; }
+.lm-chip-thumb.empty { display: inline-block; background: var(--bgColor-muted); }
+
+/* spot camera: place the camera on a top-down plan drawn from the 3D scene, preview what it sees */
+.spotcam { display: flex; flex-direction: column; gap: var(--base-size-12); }
+.spotcam-dialog { width: min(1180px, calc(100vw - 32px)) !important; max-width: none !important; max-height: calc(100dvh - 32px) !important; }
+/* wide: plan left (spans), preview + choices right · narrow: preview stays on top while the plan scrolls under it */
+.spotcam-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-areas: "plan view" "plan choices"; gap: var(--base-size-12) var(--base-size-16); align-items: start; }
+.spotcam-plan { grid-area: plan; }
+.spotcam-view { grid-area: view; }
+.spotcam-choices { grid-area: choices; display: flex; flex-direction: column; gap: var(--base-size-8); }
+@media (max-width: 760px) {
+  .spotcam-dialog { width: calc(100vw - 12px) !important; max-height: calc(100dvh - 12px) !important; }
+  .spotcam-grid { grid-template-columns: 1fr; grid-template-areas: "view" "plan" "choices"; }
+  .spotcam-view { position: sticky; top: 0; z-index: 2; background: var(--overlay-bgColor, var(--bgColor-default)); padding-bottom: var(--base-size-8); }
+  .spotcam-plan svg { max-height: 46vh; }
+}
+.spotcam figure { margin: 0; display: flex; flex-direction: column; gap: var(--base-size-8); }
+.spotcam figcaption { font-size: var(--text-body-size-small); font-weight: 600; }
+.spotcam-plan svg { width: 100%; height: auto; max-height: 70vh; background: var(--bgColor-inset); border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); touch-action: none; cursor: crosshair; }
+.spotcam-floor { fill: #3b4a3a; }
+.spotcam-obj { stroke: rgba(255, 255, 255, 0.35); stroke-width: 0.03; opacity: 0.9; }
+.spotcam-obj.mine { stroke: #ffd33d; stroke-width: 0.09; opacity: 1; }
+.spotcam-label { font-size: 0.5px; fill: #fff; paint-order: stroke; stroke: rgba(0, 0, 0, 0.75); stroke-width: 0.12px; text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+.spotcam-label.mine { fill: #ffd33d; font-weight: 700; }
+.spotcam-cone { fill: rgba(255, 80, 80, 0.22); stroke: #ff5050; stroke-width: 0.05; }
+.spotcam-aim { stroke: #ff5050; stroke-width: 0.14; stroke-linecap: round; }
+.spotcam-cam { fill: #ff5050; stroke: #fff; stroke-width: 0.07; cursor: grab; }
+.spotcam-turn { display: flex; align-items: center; gap: var(--base-size-8); }
+.spotcam-viewport { aspect-ratio: 16 / 9; border-radius: var(--borderRadius-medium); overflow: hidden; border: 1px solid var(--borderColor-default); }
+.spotcam-choice { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--base-size-8); }
+.spotcam-choice legend { float: left; margin-right: var(--base-size-4); padding: 0; font-size: var(--text-body-size-small); font-weight: 600; }
+.lm-album-link { align-self: flex-start; }
+/* the dialog's preview box is already 16:9 = exactly the captured picture, so no extra frame guide */
+.spotcam-viewport .viz3d-frame-overlay { display: none; }
+.spotcam-viewport .viz3d-stage { height: 100%; min-height: 0; aspect-ratio: auto; }
+
+.spotcam-plan svg:focus-visible { outline: 2px solid var(--focus-outlineColor, var(--borderColor-accent-emphasis)); outline-offset: 2px; }
+
+/* location tab 2: the whole place seen from above with every spot camera */
+.loc-plan { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: var(--base-size-16); align-items: start; }
+.loc-plan-svg { width: 100%; height: auto; max-height: 460px; border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); background: var(--bgColor-inset); }
+.loc-plan-side { display: flex; flex-direction: column; gap: var(--base-size-8); align-items: flex-start; }
+.plan-cam-hit { cursor: pointer; }
+.plan-cam-hit:hover circle { stroke-width: 0.14; }
+@media (max-width: 760px) { .loc-plan { grid-template-columns: 1fr; } }
+
+/* location layer tabs (look / isometric / plan / camera) */
+.location-layer .layer-head { margin: 0 0 var(--base-size-12); padding: var(--base-size-8) var(--base-size-12); border-left: 3px solid var(--borderColor-accent-emphasis); background: var(--bgColor-muted); border-radius: var(--borderRadius-small); }
+.location-layer .layer-move { display: flex; align-items: center; gap: var(--base-size-8); flex-wrap: wrap; margin-top: var(--base-size-8); }
+.location-layer .loc-plan-svg { display: block; margin-bottom: var(--base-size-8); }
+/* scene: one "send" box per location layer */
+.loc-send-layers { display: flex; flex-wrap: wrap; gap: var(--base-size-8); }
+.loc-send-layers .loc-send-main { padding: var(--base-size-4) var(--base-size-8); border: 1px solid var(--borderColor-default); border-radius: var(--borderRadius-medium); }
+.loc-send-layers .loc-send-main.on { border-color: var(--borderColor-accent-emphasis); background: var(--bgColor-accent-muted); }
+
+/* 3D view when the browser cannot draw WebGL */
+.viz3d-nogl { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: var(--base-size-8); padding: var(--base-size-16); text-align: center; font-size: var(--text-body-size-small); color: var(--fgColor-default); background: var(--bgColor-muted); }
+.viz3d-nogl code { font-size: inherit; padding: 0 var(--base-size-4); border-radius: var(--borderRadius-small); background: var(--bgColor-neutral-muted); }

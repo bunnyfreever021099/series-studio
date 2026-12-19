@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Button, Flash, IconButton, Label, Text } from '@primer/react'
+import { Button, Flash, FormControl, IconButton, Label, Select, Text } from '@primer/react'
 import { DownloadIcon, PlayIcon, TrashIcon, VideoIcon } from '@primer/octicons-react'
 import { api7, fileUrl, thumbProps, type ExportFile, type ExportJob, type TakeRef, type VersionRef } from '../api.ts'
 import { ConfirmDelete } from './dialogs.tsx'
-import type { Scene } from '../../../shared/types.ts'
+import { mainAudio } from '../../../shared/mainImage.ts'
+import type { Asset, Scene } from '../../../shared/types.ts'
 
 /** The clip a scene contributes: its chosen take, else the newest one (same rule as the export). */
 function clipOf(sc: Scene) {
@@ -17,7 +18,7 @@ const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).
 const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`
 
 /** Watch the whole episode: the chosen take of every scene, one after another; and export it as one MP4. */
-export function EpisodePlayer({ episodeId, scenes }: { episodeId: string; scenes: Scene[] }) {
+export function EpisodePlayer({ episodeId, scenes, audios = [], isMv = false }: { episodeId: string; scenes: Scene[]; audios?: Asset[]; isMv?: boolean }) {
   const list = scenes.map((sc, i) => ({ sc, n: i + 1, clip: clipOf(sc) }))
   const playable = list.filter((x) => x.clip)
   const [cur, setCur] = useState(0) // index into playable
@@ -92,16 +93,18 @@ export function EpisodePlayer({ episodeId, scenes }: { episodeId: string; scenes
           ข้าม {missing.length} ซีนที่ยังไม่มีวิดีโอ: {missing.map((x) => <Link key={x.sc.id} to={`scenes/${x.sc.id}#sc-video`}>{x.n}. {x.sc.title}</Link>).reduce<React.ReactNode[]>((a, el, i) => (i ? [...a, ', ', el] : [el]), [])}
         </Text>
       )}
-      <ExportBox episodeId={episodeId} disabled={!playable.length} />
+      <ExportBox episodeId={episodeId} disabled={!playable.length} audios={audios} isMv={isMv} />
     </div>
   )
 }
 
-function ExportBox({ episodeId, disabled }: { episodeId: string; disabled: boolean }) {
+function ExportBox({ episodeId, disabled, audios, isMv }: { episodeId: string; disabled: boolean; audios: Asset[]; isMv: boolean }) {
   const [job, setJob] = useState<ExportJob | null>(null)
   const [files, setFiles] = useState<ExportFile[]>([])
   const [err, setErr] = useState<string | null>(null)
   const [del, setDel] = useState<ExportFile | null>(null)
+  const [masterAudioId, setMasterAudioId] = useState('')
+  const audioChoices = audios.filter((a) => !!mainAudio(a)?.path)
   const load = async () => {
     const r = await api7.exports(episodeId)
     setJob(r.job)
@@ -127,7 +130,7 @@ function ExportBox({ episodeId, disabled }: { episodeId: string; disabled: boole
           onClick={async () => {
             setErr(null)
             try {
-              setJob(await api7.startExport(episodeId))
+              setJob(await api7.startExport(episodeId, masterAudioId || null))
             } catch (e) {
               setErr((e as Error).message)
             }
@@ -140,11 +143,34 @@ function ExportBox({ episodeId, disabled }: { episodeId: string; disabled: boole
         <Text as="p" size="small" className="muted">
           ต่อ take ที่เลือกของทุกซีนตามลำดับ ตัดชนตรง ๆ ไม่ใส่ fade หรือเอฟเฟกต์ · คลิปขนาดต่างกันจะถูกย่อให้พอดีกรอบของคลิปที่ใหญ่ที่สุด (ไม่ยืดภาพ) · คลิปที่ไม่มีเสียงจะใส่ความเงียบแทน
         </Text>
+        {audioChoices.length > 0 && (
+          <FormControl>
+            <FormControl.Label>เสียงตอน Export (MV / Master Audio)</FormControl.Label>
+            <Select block value={masterAudioId} onChange={(e) => setMasterAudioId(e.target.value)}>
+              <Select.Option value="">ใช้เสียงจากคลิปแต่ละซีนตามเดิม</Select.Option>
+              {audioChoices.map((a) => (
+                <Select.Option key={a.id} value={a.id}>
+                  วางเสียงมาสเตอร์ทับทั้งตอน: {a.name}
+                </Select.Option>
+              ))}
+            </Select>
+            {isMv && (
+              <FormControl.Caption>
+                โหมด MV: เลือกไฟล์เพลงมาสเตอร์ฉบับเต็มเพื่อให้เสียงคมชัดไร้รอยต่อเวลาตัดข้ามซีน
+              </FormControl.Caption>
+            )}
+          </FormControl>
+        )}
         {err && <Flash variant="danger">{err}</Flash>}
         {running && job && (
           <div className="pb-bar export-bar" role="progressbar" aria-valuenow={Math.round(job.progress * 100)} aria-valuemin={0} aria-valuemax={100} aria-label="ความคืบหน้าการ export">
             <span style={{ width: `${Math.round(job.progress * 100)}%` }} />
           </div>
+        )}
+        {job?.status === 'done' && job.masterAudioName && (
+          <Text as="p" size="small" className="muted">
+            Export ล่าสุดวางเสียงมาสเตอร์: {job.masterAudioName}
+          </Text>
         )}
         {job?.status === 'error' && <Flash variant="danger">Export ไม่สำเร็จ: {job.error}</Flash>}
         {job && job.skipped.length > 0 && job.status !== 'error' && (

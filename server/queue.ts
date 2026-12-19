@@ -10,6 +10,7 @@ import { suggestScene, type SuggestMode } from './prompts.ts'
 import { currentAiModelLabel } from './ai.ts'
 import { getSettings } from './settings.ts'
 import { withSource } from './history.ts'
+import { isMvProject, sceneHasSongAudio } from '../shared/fields.ts'
 import { normalizeVideoMode, sceneRefs, validateForModel, validateI2VPrompt } from '../shared/validate.ts'
 import type { Data, ImageRef } from '../shared/types.ts'
 
@@ -77,6 +78,8 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
   let quota = false
   const rows: BatchRow[] = []
   if (kind === 'prompt') {
+    const series = D.getSeries(ep.seriesId)
+    const audioById = Object.fromEntries(D.listAssets(ep.seriesId, 'audios').map((a) => [a.id, a]))
     const all = [...D.listAssets(ep.seriesId, 'characters'), ...D.listAssets(ep.seriesId, 'locations'), ...D.listAssets(ep.seriesId, 'props')]
     const byId = Object.fromEntries(all.map((a) => [a.id, a]))
     const names = Object.fromEntries(all.map((a) => [a.id, a.name]))
@@ -93,11 +96,12 @@ export function planBatch(episodeId: string, kind: QueueKind): { kind: QueueKind
       const firstFramePrompt = String(sc.data.firstFramePrompt ?? '').trim()
       const lastFramePrompt = String(sc.data.lastFramePrompt ?? '').trim()
       const vPrompt = String(sc.data.videoPrompt ?? '').trim()
+      const isMv = isMvProject(series?.data) || sceneHasSongAudio(sc.audioIds, audioById)
       const validation =
         vPrompt && videoModel
           ? videoMode === 'reference'
-            ? validateForModel(videoModel, vPrompt, refs, sc.duration, (sc.audioIds ?? []).length)
-            : validateI2VPrompt(vPrompt, sc.duration, videoMode === 'start-end')
+            ? validateForModel(videoModel, vPrompt, refs, sc.duration, (sc.audioIds ?? []).length, isMv)
+            : validateI2VPrompt(vPrompt, sc.duration, videoMode === 'start-end', isMv)
           : null
       const has =
         videoMode === 'reference'

@@ -8,12 +8,12 @@ import type { AssistantMessage, Context, Message, Tool, ToolCall } from '@earend
 import * as D from './db.ts'
 import { streamChat } from './ai.ts'
 import { knowledgeFor, listKnowledge, readKnowledge } from './knowledge.ts'
-import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, sceneMood, type AssetKind } from '../shared/fields.ts'
+import { ASSET_META, EPISODE_FIELDS, SERIES_FIELDS, isMvProject, sceneHasSongAudio, sceneMood, type AssetKind } from '../shared/fields.ts'
 import type { Data, Scene } from '../shared/types.ts'
 import * as H from './history.ts'
-import { mainImage, landmarkImage, locationImageKind, outfitList, outfitImage, audioFiles, mainAudio } from '../shared/mainImage.ts'
-import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, promptStyle, refTag } from '../shared/validate.ts'
-import { sceneLayout, gridLine, panelFormat, sheetStyle } from '../shared/storyboardLayout.ts'
+import { mainImage, landmarkImage, locationImageKind, outfitList, outfitImage, audioFiles, mainAudio, locRefKind, locLayerImage } from '../shared/mainImage.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, promptStyle, refTag, audioRefTag } from '../shared/validate.ts'
+import { sceneLayout, gridLine, panelFormat, sheetStyle, scenePick, panelRule, scenePanelMode } from '../shared/storyboardLayout.ts'
 import { getSettings } from './settings.ts'
 import { withSkills, type FileRef } from '../shared/skills.ts'
 import * as ATT from './attachments.ts'
@@ -42,6 +42,15 @@ if (!(D.db.prepare('PRAGMA table_info(proposals)').all() as { name: string }[]).
 /** Live events per series (proposal cards from MCP clients, decisions) for the web app's event stream. */
 export const seriesEvents = new EventEmitter()
 seriesEvents.setMaxListeners(100)
+// every series event is also sent as '*' (series id, event), for the app's one shared live stream (/api/stream)
+{
+  const baseEmit = seriesEvents.emit.bind(seriesEvents)
+  seriesEvents.emit = ((name: string | symbol, ...args: unknown[]) => {
+    const r = baseEmit(name, ...args)
+    if (name !== '*') baseEmit('*', name, ...args)
+    return r
+  }) as typeof seriesEvents.emit
+}
 
 // ---------------------------------------------------------------- tools
 const KIND_OF: Record<string, AssetKind> = { character: 'characters', location: 'locations', prop: 'props', audio: 'audios' }
@@ -188,8 +197,8 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   // the storyboard grid of this scene (picked in the scene, or automatic by clip length for the video model)
   const { layout } = sceneLayout(sc, getSettings().videoModel)
   const vm = getSettings().videoModel
-  const st = sheetStyle(vm)
-  const storyboardGrid = { panels: layout.panels, columns: layout.cols, rows: layout.rows, style: st.look, captionStrip: st.caption, firstSentence: gridLine(layout, aspect, vm), panelLine: panelFormat(vm) }
+  const st = sheetStyle(vm, scenePick(sc))
+  const storyboardGrid = { panels: layout.panels, columns: layout.cols, rows: layout.rows, style: st.look, captionStrip: st.caption, firstSentence: gridLine(layout, aspect, vm, scenePick(sc)), panelLine: panelFormat(vm, scenePick(sc)) }
   const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
   const byId = Object.fromEntries(all.map((a) => [a.id, a]))
   const mood = sceneMood(sc.data, s.data)
@@ -213,7 +222,7 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
       ...(hasMood ? { moodAndTone } : {}),
       attachedImages: plan.refs.map((r, i) => `Image ${i + 1}: ${r.name}`),
       missingMainImages: plan.warnings,
-      note: `The app writes the numbered image legend above your prompt by itself: do not write image numbers. Write ONLY the English storyboard prompt: start with storyboardGrid.firstSentence word for word, then exactly ${layout.panels} lines written like storyboardGrid.panelLine, "Panel 1" to "Panel ${layout.panels}" (one key moment each, spread evenly over ${sc.duration} s). ${hasMood ? "Reflect moodAndTone in each character's facial expression, gaze, posture and shadow/mood framing. " : ''}${st.caption ? 'Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : 'Include NO text, letters, numbers or captions anywhere in the image.'}`,
+      note: `The app writes the numbered image legend above your prompt by itself: do not write image numbers. Write ONLY the English storyboard prompt: start with storyboardGrid.firstSentence word for word, then exactly ${layout.panels} lines written like storyboardGrid.panelLine, "Panel 1" to "Panel ${layout.panels}" (${panelRule(scenePanelMode(sc), sc.duration)}). ${hasMood ? "Reflect moodAndTone in each character's facial expression, gaze, posture and shadow/mood framing. " : ''}${st.caption ? 'Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : 'Include NO text, letters, numbers or captions anywhere in the image.'}`,
       currentPrompt: String(sc.data.storyboardPrompt ?? ''),
       rules: knowledgeFor('storyboard.md'),
     }
@@ -223,11 +232,13 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   const gemini = style === 'gemini'
   const refs = sceneRefs(sc, Object.fromEntries(all.map((a) => [a.id, a.name])), byId)
   const audioById = Object.fromEntries(D.listAssets(seriesId, 'audios').map((a) => [a.id, a]))
+  const isMv = isMvProject(s.data) || sceneHasSongAudio(sc.audioIds, audioById)
   const attachedAudios = (sc.audioIds ?? []).map((id, i) => {
     const a = audioById[id]
     const f = a ? mainAudio(a) : null
+    const aTag = audioRefTag(model, i + 1)
     return {
-      ...(style === 'magi2' ? { tag: `@Audio${i + 1}` } : { order: i + 1 }),
+      ...(aTag ? { tag: aTag } : { order: i + 1 }),
       name: a?.name ?? id,
       category: typeof a?.data.category === 'string' ? a.data.category : undefined,
       description: typeof a?.data.description === 'string' ? a.data.description : undefined,
@@ -237,8 +248,17 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
   const hasFirstFrame = !!(sc.data.firstFrame as { path?: string } | null | undefined)?.path
   const hasLastFrame = !!(sc.data.lastFrame as { path?: string } | null | undefined)?.path
   const videoMode = normalizeVideoMode(sc.data.videoMode, hasLastFrame)
+  const modelRulesFile = gemini
+    ? 'video_prompt_gemini_omni.md'
+    : style === 'wan'
+      ? 'video_prompt_wan.md'
+      : style === 'happywan'
+        ? 'video_prompt_happywan.md'
+        : style === 'magi2'
+          ? 'video_prompt_magi2.md'
+          : 'video_prompt_rules.md'
   return {
-    kind, scene: sc.title, duration: sc.duration, aspect, videoModel: model, videoMode,
+    kind, projectMode: isMv ? 'mv' : 'series', scene: sc.title, duration: sc.duration, aspect, videoModel: model, videoMode,
     ...(videoMode !== 'reference' ? {} : { storyboardGrid: { panels: layout.panels, columns: layout.cols, rows: layout.rows, note: 'each shot covers one or more consecutive panels — say which' } }),
     ...(hasMood ? { moodAndTone } : {}),
     ...(videoMode !== 'reference'
@@ -252,30 +272,32 @@ export function promptGuide(seriesId: string, sceneId: string, kind: 'storyboard
           attachedReferences: refs.map((r) => ({
             ...(gemini ? { order: r.n } : { tag: refTag(model, r.n) }), kind: r.kind, name: r.name,
             ...(r.outfit ? { outfit: r.outfit, ...(r.outfitByText ? { outfitInWords: r.outfitByText } : {}) } : {}),
-            ...(r.kind === 'location' && r.id && byId[r.id] ? { imageKind: locationImageKind(byId[r.id]) } : {}),
+            ...(r.kind === 'location' ? { imageKind: locRefKind(r.layer) } : {}),
           })),
           ...(attachedAudios.length ? { attachedAudios } : {}),
         }),
     note: (videoMode === 'image'
-      ? 'Image mode (1 locked starting image): do NOT write @img or @Image tags; describe motion, camera, acting, dialogue and sound starting from that single locked image.'
+      ? 'Image mode (1 locked starting image): the still image already sets subject, place and style — do NOT write @img or @Image tags; describe ONLY motion, one camera move (or static shot), acting, exact dialogue (or "No dialogue.") and sound concisely.'
       : videoMode === 'start-end'
-        ? 'Start → End mode (2 locked frames): do NOT write @img or @Image tags; describe the smooth motion, camera, acting, dialogue and sound transitioning from the Start Frame to the End Frame.'
+        ? 'Start → End mode (2 locked frames): both frames already set subject, place and style — do NOT write @img or @Image tags; describe ONLY the motion, camera, acting, dialogue (or "No dialogue.") and sound bridging them concisely.'
         : gemini
           ? 'Gemini Omni: name each image in words, never @img or numbers. Lines go with the dialogue the user wrote, word for word.'
           : style === 'wan'
             ? 'Wan 3.0: cite each image as "Image N" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word; write "No dialogue." when nobody speaks.'
-            : style === 'magi2'
-              ? 'MAGI-2: cite each image as "@ImageN" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word.'
-              : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.') +
+            : style === 'happywan'
+              ? 'HappyWan Reference-to-Video: cite each image as "<Image N>" and each attached audio as "<Audio N>" exactly as numbered here (never @img; no 【】 headings). Lines go with the dialogue the user wrote, word for word; write "No dialogue." when nobody speaks.'
+              : style === 'magi2'
+                ? 'MAGI-2: cite each image as "@ImageN" exactly as numbered here (never @img). Lines go with the dialogue the user wrote, word for word.'
+                : 'Seedance: use exactly these @img tags, no others. Lines go with the dialogue the user wrote, word for word.') +
+      (isMv
+        ? ' MV MODE: treat scene dialogue/lyrics as sung lyrics ALREADY in the master song track — play the attached audio verbatim 0-Ns at original speed as sole soundtrack & vocal track, direct singing & lip-sync (never speaks/whisper), and forbid generated music, spoken dialogue or loud SFX.'
+        : '') +
+      ' Keep the prompt concise, complete, and clear — state each rule once and do not repeat details shown in attached images/frames.' +
       (hasMood ? ' Translate moodAndTone (tags, note, per-character acting) into concrete expressions, posture, lighting, color temperature and ambient sound.' : ''),
     currentPrompt: String(sc.data.videoPrompt ?? ''),
-    rules: gemini
-      ? knowledgeFor('shot_direction.md', 'video_prompt_gemini_omni.md')
-      : style === 'wan'
-        ? knowledgeFor('shot_direction.md', 'video_prompt_wan.md')
-        : style === 'magi2'
-          ? knowledgeFor('shot_direction.md', 'video_prompt_magi2.md')
-          : knowledgeFor('shot_direction.md', 'video_prompt_rules.md', 'video_prompt_examples.md'),
+    rules: style === 'seedance'
+      ? knowledgeFor('shot_direction.md', modelRulesFile, ...(isMv ? ['mv_music_video.md'] : []), 'video_prompt_examples.md')
+      : knowledgeFor('shot_direction.md', modelRulesFile, ...(isMv ? ['mv_music_video.md'] : [])),
     extraGuides: ['camera_and_lighting.md', 'acting_and_staging.md'],
   }
 }
@@ -331,6 +353,7 @@ export function overview(seriesId: string) {
         ...(k === 'locations'
           ? {
               mainImageKind: locationImageKind(a),
+              layerPictures: { look: !!locLayerImage(a, 'look'), isometric: !!locLayerImage(a, 'iso'), plan: !!locLayerImage(a, 'plan') },
               landmarksWithPicture: ((a.data.landmarks as string[] | undefined) ?? []).filter((n) => landmarkImage(a, n)),
               hasScene3d: !!a.data.scene3d,
               viz3dShots: viz3dAlbum(a).length,
@@ -524,12 +547,15 @@ export function propose(seriesId: string, call: Pick<ToolCall, 'name' | 'argumen
     // tell the writer what the prompt checker says (the card is still made; the user decides)
     if (prompts.videoPrompt) {
       const model = getSettings().videoModel
+      const series = D.getSeries(seriesId)
+      const audioById = Object.fromEntries(D.listAssets(seriesId, 'audios').map((x) => [x.id, x]))
       const all = [...D.listAssets(seriesId, 'characters'), ...D.listAssets(seriesId, 'locations'), ...D.listAssets(seriesId, 'props')]
       const target = { ...(sc ?? { characterIds: [], locationId: null, propIds: [], landmarks: [], data: {} }), ...patch } as Scene
+      const isMv = isMvProject(series?.data) || sceneHasSongAudio(target.audioIds, audioById)
       const vm = normalizeVideoMode(target.data?.videoMode, !!(target.data?.lastFrame as { path?: string } | null | undefined)?.path)
       const v = vm === 'reference'
-        ? validateForModel(model, prompts.videoPrompt, sceneRefs(target, Object.fromEntries(all.map((x) => [x.id, x.name])), Object.fromEntries(all.map((x) => [x.id, x]))), target.duration ?? 8)
-        : validateI2VPrompt(prompts.videoPrompt, target.duration ?? 8, vm === 'start-end')
+        ? validateForModel(model, prompts.videoPrompt, sceneRefs(target, Object.fromEntries(all.map((x) => [x.id, x.name])), Object.fromEntries(all.map((x) => [x.id, x]))), target.duration ?? 8, (target.audioIds ?? []).length, isMv)
+        : validateI2VPrompt(prompts.videoPrompt, target.duration ?? 8, vm === 'start-end', isMv)
       if (v.errors.length) checkerNote = ` Prompt checker found ${v.errors.length} error(s) for ${model}: ${v.errors.join(' | ')} — fix them with a new proposal.`
       else if (v.warnings.length) checkerNote = ` Prompt checker warnings: ${v.warnings.join(' | ')}`
     }

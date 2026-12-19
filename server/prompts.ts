@@ -5,12 +5,12 @@ import { extname, resolve } from 'node:path'
 import * as D from './db.ts'
 import { completeJson, completeJsonWithImages, type Part } from './ai.ts'
 import { knowledgeFor } from './knowledge.ts'
-import { ASSET_META, MOOD_OPTIONS, SERIES_FIELDS, sceneMood } from '../shared/fields.ts'
-import { sceneRefs, validateForModel, validateI2VPrompt, normalizeLocationImageMode, normalizeVideoMode, promptStyle, refTag, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
+import { ASSET_META, MOOD_OPTIONS, SERIES_FIELDS, isMvProject, sceneHasSongAudio, sceneMood } from '../shared/fields.ts'
+import { sceneRefs, validateForModel, validateI2VPrompt, normalizeVideoMode, promptStyle, refTag, audioRefTag, type RefItem, type ValidationResult, type VideoMode } from '../shared/validate.ts'
 import { toRefItems, type CanvasRefInput } from '../shared/canvas.ts'
 import { getSettings } from './settings.ts'
-import { locationImageKind, mainImage, landmarkImage, castImage, sceneOutfit, mainAudio } from '../shared/mainImage.ts'
-import { sceneLayout, gridLine, panelFormat, sheetStyle } from '../shared/storyboardLayout.ts'
+import { locationSheetKind, landmarkImage, castImage, sceneOutfit, mainAudio, sceneLocSend, locLayerImage, locRefKind, LOC_LAYERS, LAYER_KIND } from '../shared/mainImage.ts'
+import { sceneLayout, gridLine, panelFormat, sheetStyle, scenePick, panelRule, scenePanelMode } from '../shared/storyboardLayout.ts'
 import type { Asset, Data, Scene, Series } from '../shared/types.ts'
 
 const KNOWLEDGE_BY_KIND = {
@@ -82,6 +82,22 @@ function assetBrief(a: Asset): string {
   return lines.join('\n')
 }
 
+
+// How a location layer picture is named to the prompt writer: look = a photo of the place, isometric = layout map, plan = top-down plan
+type LocPicKind = 'photo' | 'layout' | 'plan' | null | undefined
+const locShort = (k: LocPicKind) => (k === 'photo' ? 'location PHOTO' : k === 'plan' ? 'location top-down PLAN' : 'location isometric SHEET')
+const locWords = (k: LocPicKind) => (k === 'photo' ? 'photo' : k === 'plan' ? 'top-down plan' : 'isometric layout map')
+const locLong = (k: LocPicKind, name: string, tagN: string, short = false) =>
+  k === 'photo'
+    ? short
+      ? `${tagN} = location PHOTO of ${name} (real place photo — use look, light, layout; may be background)`
+      : `${tagN} = location PHOTO of ${name} (a normal picture of the real place — use its look, light and layout; it may be the background)`
+    : k === 'plan'
+      ? `${tagN} = top-down plan of ${name} (seen from directly above — where things are and which way they face; not a background, not the camera view)`
+      : short
+        ? `${tagN} = location sheet of ${name} (isometric cutaway — layout reference only, not a background)`
+        : `${tagN} = location sheet of ${name} (isometric cutaway — layout reference only, not a background)`
+
 export interface AssetSuggestion {
   fields: Data
   prompt: string
@@ -140,7 +156,15 @@ export async function suggestAsset(assetId: string, userNote?: string, mode: Sug
       notes: typeof out.notes === 'string' ? out.notes : undefined,
     }
   }
-  const sheetKind = a.kind === 'locations' ? 'location sheet (isometric cutaway)' : a.kind === 'props' ? 'prop sheet' : 'character sheet'
+  // a location picture is written for the layer the user works on (look = atmosphere picture, iso = isometric sheet)
+  const locKind = a.kind === 'locations' ? locationSheetKind(a) : null
+  const writePrompt = a.kind !== 'locations' || !!locKind
+  const sheetKind =
+    a.kind === 'locations'
+      ? locKind === 'photo'
+        ? 'location atmosphere picture (one wide eye-level view of the place; see "Atmosphere picture" in the rules file)'
+        : 'location sheet (isometric cutaway)'
+      : a.kind === 'props' ? 'prop sheet' : 'character sheet'
   const existingLm = (a.data.landmarks as string[] | undefined) ?? []
 
   const system = [
@@ -168,7 +192,9 @@ export async function suggestAsset(assetId: string, userNote?: string, mode: Sug
     targets.length
       ? `Suggest values for these fields: ${targets.map((f) => `${f.key} (${f.label})`).join(', ')}.`
       : 'All fields are filled; return "fields": {}.',
-    `Then write the ${sheetKind} image prompt in English following the rules file, using ${mode === 'follow' ? 'the filled-in fields plus your suggestions for the empty ones' : 'your suggested values'}.`,
+    writePrompt
+      ? `Then write the ${sheetKind} image prompt in English following the rules file, using ${mode === 'follow' ? 'the filled-in fields plus your suggestions for the empty ones' : 'your suggested values'}.`
+      : 'Do NOT write an image prompt yet (the user has not chosen the picture kind); return "prompt": "".',
     a.kind === 'locations'
       ? mode === 'follow'
         ? `Also return "landmarks": a list of 4–10 short Thai landmark names visible in the sheet; keep the user's existing landmarks first, unchanged${existingLm.length ? ` (${existingLm.join(', ')})` : ''}.`
@@ -183,10 +209,10 @@ export async function suggestAsset(assetId: string, userNote?: string, mode: Sug
   const allowed = new Set(targets.map((f) => f.key))
   const fields: Data = {}
   for (const [k, v] of Object.entries(out.fields ?? {})) if (allowed.has(k) && v !== '' && v != null) fields[k] = v
-  if (typeof out.prompt !== 'string' || !out.prompt.trim()) throw new Error('AI ไม่ได้เขียน prompt กลับมา')
+  if (writePrompt && (typeof out.prompt !== 'string' || !out.prompt.trim())) throw new Error('AI ไม่ได้เขียน prompt กลับมา')
   return {
     fields,
-    prompt: out.prompt.trim(),
+    prompt: writePrompt ? String(out.prompt).trim() : '',
     landmarks: Array.isArray(out.landmarks) ? out.landmarks.map(String).filter(Boolean) : undefined,
     notes: typeof out.notes === 'string' ? out.notes : undefined,
   }
@@ -260,9 +286,8 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
   const names = Object.fromEntries(all.map((a) => [a.id, a.name]))
   const refs = sceneRefs(sc, names, byId)
   const loc = sc.locationId ? byId[sc.locationId] : null
-  const locKind = loc ? locationImageKind(loc) : null // 'photo' | 'layout' | null (no image)
   const locLandmarks = (loc?.data.landmarks as string[] | undefined) ?? []
-  const locImageMode = normalizeLocationImageMode(sc.data.locationImageMode)
+  const locSend = loc ? sceneLocSend(sc, loc) : { look: false, iso: false, plan: false }
   const aspect = String(s.data.aspect ?? '16:9')
   // the video prompt follows the rules of the model chosen in Settings
   const model = getSettings().videoModel
@@ -270,15 +295,18 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
   const gemini = style === 'gemini'
   const wan = style === 'wan'
   const magi2 = style === 'magi2'
-  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'
-  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : magi2 ? 'video_prompt_magi2.md' : 'video_prompt_rules.md'
+  const happywan = style === 'happywan'
+  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : happywan ? 'HappyWan Reference-to-Video' : 'Seedance 2.5'
+  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : magi2 ? 'video_prompt_magi2.md' : happywan ? 'video_prompt_happywan.md' : 'video_prompt_rules.md'
   const audioAssets = D.listAssets(s.id, 'audios')
   const audioById = Object.fromEntries(audioAssets.map((a) => [a.id, a]))
+  const isMv = isMvProject(s.data) || sceneHasSongAudio(sc.audioIds, audioById)
   const audioLines = (sc.audioIds ?? []).map((id, i) => {
     const a = audioById[id]
     if (!a) return ''
     const f = mainAudio(a)
-    const tag = magi2 ? `@Audio${i + 1} = ` : ''
+    const aTag = audioRefTag(model, i + 1)
+    const tag = aTag ? `${aTag} = ` : ''
     const dur = f?.duration ? ` (${f.duration}s)` : ''
     return `${tag}${a.name}${dur}\n${assetBrief(a)}`
   }).filter(Boolean)
@@ -310,9 +338,10 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
   const videoMode = normalizeVideoMode(sc.data.videoMode, hasLastFrame)
 
   const visualRefs: VisualRef[] = []
+  const off = new Set(Array.isArray(sc.data.refOff) ? (sc.data.refOff as string[]) : []) // images the user switched off for this scene
   for (const id of sc.characterIds) {
     const a = byId[id]
-    if (!a) continue
+    if (!a || off.has(`character:${id}`)) continue
     const m = castImage(sc, a)
     if (m && !m.byText) {
       visualRefs.push({
@@ -321,23 +350,22 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
       })
     }
   }
-  if (loc && locImageMode !== 'landmark') {
-    const m = mainImage(loc)
-    if (m) {
-      visualRefs.push({
-        label: `Location "${loc.name}" (${locKind === 'layout' ? 'isometric layout map' : 'photo'})`,
-        path: m.path,
-      })
+  if (loc) {
+    for (const layer of LOC_LAYERS) {
+      if (!locSend[layer]) continue
+      const m = locLayerImage(loc, layer)
+      if (m) visualRefs.push({ label: `Location "${loc.name}" (${locWords(LAYER_KIND[layer])})`, path: m.path })
     }
   }
-  if (loc && locImageMode !== 'main') {
+  if (loc) {
     for (const lm of sc.landmarks) {
+      if (off.has(`landmark:${loc.id}:${lm}`)) continue
       const p = landmarkImage(loc, lm)
       if (p) visualRefs.push({ label: `Landmark "${lm}" inside "${loc.name}"`, path: p.path })
     }
   }
   const pfPath = (sc.data.prevFrame as { path?: string } | null | undefined)?.path
-  if (pfPath) visualRefs.push({ label: 'Previous scene last frame', path: pfPath })
+  if (pfPath && !off.has('prevframe')) visualRefs.push({ label: 'Previous scene last frame', path: pfPath })
 
   const system = [
     `You are a film director and ${modelName} prompt writer for a Thai creator. Reply in JSON.`,
@@ -346,16 +374,20 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
       : videoMode === 'start-end'
         ? 'You suggest empty/requested directing fields ("moodTags", "moodNote", per-character "acting" in Thai) and write three English prompts for ONE scene (= one video clip in Start → End Image-to-Video mode): "firstFramePrompt" for the opening frame, "lastFramePrompt" for the closing frame, and "videoPrompt" for the smooth transition between them.'
         : `You suggest empty/requested directing fields ("moodTags", "moodNote", per-character "acting" in Thai) and write two English prompts for ONE scene (= one video clip): a storyboard sheet image prompt and the ${modelName} video prompt.`,
-    'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue. If there is no dialogue, the characters do not speak.',
+    isMv
+      ? 'This is a MUSIC VIDEO (MV) scene: treat any lines written under scene dialogue/lyrics as sung lyrics ALREADY recorded in the attached master song track — direct singing & lip-sync word-for-word, NEVER spoken dialogue, and never invent lyrics. If empty, the clip is instrumental only with mouths naturally closed.'
+      : 'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue. If there is no dialogue, the characters do not speak.',
     'Story facts come only from the series, episode and scene text. Do not add characters that are not in the scene.',
+    'Keep every videoPrompt concise, complete, and clear — do NOT pad, repeat details already shown in attached reference images/frames, or pile up long negative-keyword lists that confuse the video model. State each rule once.',
     mode === 'follow'
       ? 'In follow mode, any scene Mood & Tone or character acting cues already filled in by the user are FINAL — keep them faithfully, suggest only the empty directing fields requested below, and match the generated prompts to all of them.'
       : 'In fresh mode, propose a cohesive new scene Mood & Tone, atmosphere/lighting/sound note, and per-character acting cues that elevate the scene, and align the generated prompts with them.',
     (() => {
       const imageRules = videoMode === 'reference' ? 'storyboard.md' : 'frame_image.md'
-      return gemini || wan || magi2
-        ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', imageRules, rulesFile)
-        : knowledgeFor('pipeline_rules.md', 'shot_direction.md', imageRules, rulesFile, 'video_prompt_examples.md')
+      const extraMv = isMv ? ['mv_music_video.md'] : []
+      return gemini || wan || magi2 || happywan
+        ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', imageRules, rulesFile, ...extraMv)
+        : knowledgeFor('pipeline_rules.md', 'shot_direction.md', imageRules, rulesFile, ...extraMv, 'video_prompt_examples.md')
     })(),
   ].join('\n\n')
 
@@ -365,14 +397,14 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
       const a = r.id ? byId[r.id] : null
       const worn = a && r.kind === 'character' ? sceneOutfit(sc, a) : null // the outfit sheet shows these clothes
       const look = a ? [a.data.hair, worn ? `${worn.name}: ${worn.description ?? ''}` : a.data.outfit, a.data.description].filter((v) => typeof v === 'string' && v).join('; ') : ''
-      if (r.kind === 'storyboard') return `Image ${r.n} (in send order): the pencil-sketch storyboard sheet you are designing now`
+      if (r.kind === 'storyboard') return `Image ${r.n} (in send order): the ${scenePick(sc)?.startsWith('photo') ? 'photorealistic' : 'pencil-sketch'} storyboard sheet you are designing now`
       if (r.kind === 'prevframe') return `Image ${r.n} (in send order): the LAST FRAME of the previous scene "${r.name}" — this clip starts right where that one ended`
       if (r.kind === 'landmark') return `Image ${r.n} (in send order): picture of the landmark "${r.name}" — one spot inside the location ${loc?.name ?? ''}`
       if (r.kind === 'location')
-        return `Image ${r.n} (in send order): ${locKind === 'photo' ? 'location PHOTO' : 'location SHEET (isometric cutaway layout)'} of ${r.name}${look ? ` — shows: ${look}` : ''}`
+        return `Image ${r.n} (in send order): ${locShort(locRefKind(r.layer))} of ${r.name}${look ? ` — shows: ${look}` : ''}`
       return `Image ${r.n} (in send order): ${r.kind} main image of ${r.name}${look ? ` — shows: ${look}` : ''}`
     }
-    if (r.kind === 'storyboard') return `${tag(r.n)} = the ${wan || magi2 ? 'soft pencil' : 'line-art'} storyboard sheet you are designing now (${grid}, read left to right, top to bottom; one panel per key moment)`
+    if (r.kind === 'storyboard') return `${tag(r.n)} = the ${scenePick(sc)?.startsWith('photo') ? 'photorealistic colour' : scenePick(sc) === 'pencil' || scenePick(sc) === 'sketch-story' || (!scenePick(sc) && (wan || magi2 || happywan)) ? 'soft pencil' : 'line-art'} storyboard sheet you are designing now (${grid}, read left to right, top to bottom; one panel per key moment)`
     if (r.kind === 'prevframe') return `${tag(r.n)} = the LAST FRAME of the previous scene "${r.name}" — start this clip continuing from it (same positions, facing, outfits and light)`
     if (r.kind === 'character')
       return `${tag(r.n)} = character sheet of ${r.name}` +
@@ -380,10 +412,7 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
           ? ` (main-outfit picture: use it only for the face, hair and body; in this scene they wear the outfit "${r.outfit}": ${r.outfitByText} — describe these clothes in the prompt)`
           : ` in the outfit "${r.outfit}" (this sheet shows the clothes worn in this scene)`)
     if (r.kind === 'landmark') return `${tag(r.n)} = picture of the landmark "${r.name}" (one spot inside ${loc?.name ?? 'the location'} — the exact look of that spot; use it when the action is there)`
-    if (r.kind === 'location')
-      return locKind === 'photo'
-        ? `${tag(r.n)} = location PHOTO of ${r.name} (a normal picture of the real place — use its look, light and layout; it may be the background)`
-        : `${tag(r.n)} = location sheet of ${r.name} (isometric cutaway — layout reference only, not a background)`
+    if (r.kind === 'location') return locLong(locRefKind(r.layer), r.name, tag(r.n))
     return `${tag(r.n)} = prop sheet of ${r.name}`
   })
 
@@ -418,7 +447,9 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
     `## Scene: ${sc.title}`,
     `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (explicitly include clip duration pacing and ${aspect} framing/composition in the video prompt so it works standalone in external generators too).`,
     `What happens:\n${sc.description || '(not written)'}`,
-    `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
+    isMv
+      ? `Lyrics / Singing lines in this clip (already recorded in the attached song track — direct singing & lip-sync, NOT spoken dialogue; if empty, instrumental only):\n${sc.dialogue || '(instrumental — no vocals/lyrics)'}`
+      : `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
     sc.notes ? `Notes: ${sc.notes}` : '',
     (mode === 'follow' && (mood.tags.length || mood.note))
       ? [
@@ -446,22 +477,25 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
     loc
       ? [
           assetBrief(loc),
-          locImageMode === 'landmark'
-            ? 'Scene setting: Landmark-only image mode (main location image is NOT attached; use the attached landmark picture(s) for visuals and the text above for context).'
-            : locImageMode === 'main'
-              ? 'Scene setting: Main-location-only image mode (landmark pictures are NOT attached; use only the main location image).'
-              : '',
-          locKind === 'photo' ? 'Its main image is a PHOTO of the place (not an isometric sheet).' : locKind === 'layout' ? 'Its main image is an isometric location SHEET (layout only).' : 'It has no image; describe it from the text.',
+          !LOC_LAYERS.some((l) => locSend[l] && locLayerImage(loc, l))
+            ? sc.landmarks.some((lm) => landmarkImage(loc, lm))
+              ? 'Scene setting: Landmark-only image mode (no picture of the whole location is attached; use the attached landmark picture(s) for visuals and the text above for context).'
+              : 'No picture of the location is attached; describe it from the text.'
+            : `Attached pictures of the whole location: ${LOC_LAYERS.filter((l) => locSend[l] && locLayerImage(loc, l)).map((l) => locWords(LAYER_KIND[l])).join(', ')}.`,
           locLandmarks.length
-            ? `Landmarks used in this scene: ${sc.landmarks.join(', ') || '(not chosen — pick fitting ones from the list)'}`
+            ? `Landmarks used in this scene: ${sc.landmarks.join(', ') || '(none chosen by the user)'}`
             : 'This location has NO landmark list: do not invent named landmarks; place people relative to what the location image/text shows (e.g. "by the window", "at the counter").',
         ].join('\n')
       : '(none)',
     '## Props', sc.propIds.map((id) => (byId[id] ? assetBrief(byId[id]) : '')).join('\n\n') || '(none)',
     audioLines.length
-      ? (magi2
-          ? '## Audio attached to the video (cite each as "@AudioN" in 【Reference Asset Roles】 and 【Sound】)'
-          : '## Audio in this scene (describe these sounds in 【Sound】 / Audio section)') + '\n' + audioLines.join('\n\n')
+      ? (isMv && (magi2 || happywan)
+          ? `## Master Audio attached to the MV (${audioRefTag(model, 1)} — contains the music AND any vocals)\nInstruct the model to play ${audioRefTag(model, 1)} verbatim from 0s to ${sc.duration}s at its original tempo/pitch as the SOLE soundtrack & vocal track (do NOT generate new music, spoken dialogue, or loud SFX; direct singing/lip-sync to it)`
+          : magi2
+            ? '## Audio attached to the video (cite each as "@AudioN" in 【Reference Asset Roles】 and 【Sound】)'
+            : happywan
+              ? '## Audio attached to the video, in send order (cite each as "<Audio N>" exactly as numbered here — never @img)'
+              : '## Audio in this scene (describe these sounds in 【Sound】 / Audio section)') + '\n' + audioLines.join('\n\n')
       : '',
     videoMode === 'image'
       ? '## Video Mode: Image (Single Starting Frame → Video)\nDo NOT use @img or @Image tags in videoPrompt. The user can upload or generate ONE still frame from the scene\'s character/location/prop references, and the video model animates directly from that single image.'
@@ -471,9 +505,11 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
           ? '## Images attached to the video (name each one in plain words in the prompt — never write @img or a number)'
           : wan
             ? '## Images attached to the video, in send order (cite each as "Image N" exactly as numbered here — never @img)'
-            : magi2
-              ? '## Images attached to the video, in send order (cite each as "@ImageN" exactly as numbered here — never @img)'
-              : '## Attached references for the video (fixed numbering — use exactly these, no others)',
+            : happywan
+              ? '## Images attached to the video, in send order (cite each as "<Image N>" exactly as numbered here — never @img)'
+              : magi2
+                ? '## Images attached to the video, in send order (cite each as "@ImageN" exactly as numbered here — never @img)'
+                : '## Attached references for the video (fixed numbering — use exactly these, no others)',
     videoMode === 'image'
       ? (hasFirstFrame ? 'Starting Image: locked.' : '(Starting Image not uploaded/generated yet)')
       : videoMode === 'start-end'
@@ -490,32 +526,39 @@ export function buildScenePrompt(sceneId: string, userNote?: string, mode: Sugge
       ? `1. Decide the shots: either one continuous shot, or up to 4 shots with whole-second timecodes covering 0-${sc.duration}s.`
       : wan
         ? `1. Decide the shots: "Generate single shot." or shots of 2-5 s each with whole-second ranges covering 0-${sc.duration}s.`
-        : magi2
-          ? `1. Decide the shots: either a single continuous shot or whole-second timeline beats (e.g. 0-3s, 3-${sc.duration}s) covering 0-${sc.duration}s.`
-          : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
+        : happywan
+          ? `1. Decide the shots: "Generate single shot." or shots of 2-6 s each with whole-second ranges covering 0-${sc.duration}s.`
+          : magi2
+            ? `1. Decide the shots: either a single continuous shot or whole-second timeline beats (e.g. 0-3s, 3-${sc.duration}s) covering 0-${sc.duration}s.`
+            : `1. Decide the shots (about 3 beats, max 5 shots, whole-second ranges covering 0-${sc.duration}s).`,
     videoMode === 'image'
       ? `2. "firstFramePrompt": English prompt for ONE single cinematic still frame depicting the opening moment (0s) of this scene, following frame_image.md. Match the series Visual Style, Mood & Tone, characters (with scene outfits), location/landmarks, props, and camera framing. ${SINGLE_FRAME_SPATIAL_REQUIREMENT} Write ONLY the scene description (the app automatically attaches reference images above it). NO storyboard grid, NO split panels, NO text or captions.`
       : videoMode === 'start-end'
         ? `2. "firstFramePrompt" & "lastFramePrompt": English prompts for TWO single cinematic still frames — "firstFramePrompt" at the START (0s) and "lastFramePrompt" at the END (${sc.duration}s) of this scene, following frame_image.md. Keep the exact same characters, outfits, location, lighting temperature, and series Visual Style across both frames, while changing pose, expression, spatial position, and camera framing to show how the scene begins and ends. In BOTH prompts, ${SINGLE_FRAME_SPATIAL_REQUIREMENT} so camera/action changes without moving or resizing the scene layout. Write ONLY the scene descriptions (the app automatically attaches reference images; and when generating the End Frame, it also attaches the Start Frame). NO storyboard grid, NO split panels, NO text or captions.`
-        : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — one key moment each, spread evenly over the ${sc.duration} seconds.${hasMood ? " Convey the scene Mood & Tone and each character's emotional expression, gaze, posture, and atmospheric shadow/composition in the panels." : ''}${sheetStyle(model).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} After the Characters line, inspect the attached location/landmark image(s) (if any) and include ${STORYBOARD_SPATIAL_REQUIREMENT} Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.`,
+        : `2. "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model, scenePick(sc)).look}) with EXACTLY ${layout.panels} panels (${layout.cols} columns × ${layout.rows} rows), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model, scenePick(sc))}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model, scenePick(sc))} — ${panelRule(scenePanelMode(sc), sc.duration)}.${hasMood ? " Convey the scene Mood & Tone and each character's emotional expression, gaze, posture, and atmospheric shadow/composition in the panels." : ''}${sheetStyle(model, scenePick(sc)).caption ? ' Put the short English caption ONLY in the strip under each picture; never put names, numbers or text inside the pictures themselves (the app crops the caption strips off before sending the sheet to the video model).' : ' No text, letters, numbers or captions anywhere in the image.'} After the Characters line, inspect the attached location/landmark image(s) (if any) and include ${STORYBOARD_SPATIAL_REQUIREMENT} ${scenePanelMode(sc) === 'shot' ? 'The video prompt has exactly one shot per panel.' : 'Each video shot covers one or more consecutive panels; say in the video prompt which panels each shot covers.'}`,
     videoMode === 'image'
-      ? `3. "videoPrompt": English single-image Image-to-Video motion prompt (no @img or @Image tags). Apply all 10 production locks from shot_direction.md (duration pacing ${sc.duration}s, ${aspect} framing, sequential action/dialogue timeline, spatial blocking relative to table/chairs, prop & tabletop inventory locks, 0.5-1s reaction pause before replying, strict speaker-only lip movement with listeners' mouths closed, natural Thai voice direction, and explicit Start/End state) covering 0-${sc.duration}s. End with "No subtitles. No on-screen text."`
+      ? `3. "videoPrompt": concise English Image-to-Video prompt (no @img or @Image tags). The attached still image already locks subject, setting, and style — describe ONLY motion/acting over 0-${sc.duration}s (${aspect}), one clear camera move (or static shot), brief start → end beat, exact dialogue (or "No dialogue."), sound, and "No subtitles. No on-screen text."`
       : videoMode === 'start-end'
-        ? `3. "videoPrompt": English Start-to-End Image-to-Video prompt (no @img or @Image tags). Apply all 10 production locks from shot_direction.md (duration pacing ${sc.duration}s, ${aspect} framing, sequential action/dialogue timeline, spatial blocking relative to table/chairs, prop & tabletop inventory locks, 0.5-1s reaction pause before replying, strict speaker-only lip movement with listeners' mouths closed, natural Thai voice direction, and explicit Start → End transition) from Start Frame (0s) to End Frame (${sc.duration}s). End with "No subtitles. No on-screen text."`
+        ? `3. "videoPrompt": concise English Start-to-End prompt (no @img or @Image tags). Start Frame (0s) and End Frame (${sc.duration}s) already lock subject, setting, and style — describe ONLY the smooth motion, camera move, acting beats, dialogue (or "No dialogue."), and sound bridging them in ${aspect}. End with "No subtitles. No on-screen text."`
         : wan
-        ? `3. "videoPrompt": the Wan 3.0 prompt following video_prompt_wan.md exactly (overall description; what each "Image N" is for; "Shot N [a-bs]" lines ending at ${sc.duration}s or "Generate single shot."; dialogue lines or "No dialogue."; sound matching the scene mood; style, atmosphere, lighting, color and mood from the series Visual Style and the scene's Mood & Tone, with specific facial expressions and body language for every character's acting cue; negative list ending with no subtitles).`
-        : magi2
-          ? `3. "videoPrompt": the MAGI-2 Reference-to-Video prompt following video_prompt_magi2.md exactly (Seedance-style 【heading】 sections in order: 【Generation Goal】, 【Visual Style】 infused with the scene's Mood & Tone lighting and color, 【Reference Asset Roles】 with one "@ImageN" per line, 【Subjects and Relationships】 reflecting emotional tension/warmth between characters and props/place, 【Event Script】 ending at ${sc.duration}s with specific micro-expressions and acting beats, 【Emotion】 synthesizing the scene's Mood & Tone and each character's acting cue, 【Sound】 matching the mood's ambient atmosphere, 【Maintain Consistency】 ending with "No subtitles. No on-screen text.", 【Final Tone】; no camera brand names).`
-          : gemini
-            ? `3. "videoPrompt": the Gemini Omni prompt following video_prompt_gemini_omni.md exactly (plain prose: one reference sentence per attached image, then subject with emotional expression/posture matching any acting cue, action, setting, camera, atmospheric lighting and color tone matching Mood & Tone, audio matching the mood, exclusions; timecode lines [a-bs] ending at ${sc.duration}s if there are several shots). The look must follow the series Visual Style, written in words without brand names.`
-            : `3. "videoPrompt": the Seedance prompt following video_prompt_rules.md exactly (headings each on their own line, one asset per line, one time range per line, Event Script ends at ${sc.duration}s). Visual Style must use the series Visual Style line when given. Infuse Event Script with each character's acting/micro-expressions and infuse Emotion, Sound, and Visual Style atmosphere/lighting/color from the scene's Mood & Tone so characters and environment feel emotionally connected.`,
+          ? `3. "videoPrompt": concise, complete Wan 3.0 prompt following video_prompt_wan.md (1–2 sentence overview; 1 crisp job per "Image N"; "Shot N [a-bs]" or "0-Ns:" beats ending at ${sc.duration}s, or "Generate a single shot, one continuous take."; exact dialogue or "No dialogue."; sound matching mood; look/consistency without camera brand names; "No subtitles. No on-screen text."). Never pad or repeat details shown in images.`
+          : happywan
+            ? `3. "videoPrompt": concise, complete HappyWan prompt following video_prompt_happywan.md (short reference roles for each "<Image N>" / "<Audio N>"; 1-sentence ${aspect} ${sc.duration}s story; timed beats "0-4s:" / "Shot 1 [0-4s]:" ending at ${sc.duration}s or "One continuous take, no cuts."; Look; Sound with exact dialogue/speaker or "No dialogue."; brief Rules ending with "No subtitles. No on-screen text."). Never pad or repeat image details.`
+            : magi2
+              ? `3. "videoPrompt": concise MAGI-2 prompt following video_prompt_magi2.md (crisp Seedance-style 【heading】 sections — 1–3 sentences each; "@ImageN" / "@AudioN" per line; whole-second 【Event Script】 ending at ${sc.duration}s; Observable 【Emotion】 & 【Sound】; 【Maintain Consistency】 ending with "No subtitles. No on-screen text."; no camera brands or redundant image descriptions).`
+              : gemini
+                ? `3. "videoPrompt": Gemini Omni prompt following video_prompt_gemini_omni.md (plain prose, short — the proven prompt was about 150 words: the storyboard sentence (how its panels map to the shots), one short line per character, one line of invariants for this clip (one copy of each recurring object and where it is, each character appears once per shot, postures that carry across cuts), then [a-bs] lines ending at ${sc.duration}s, each holding only action and the dialogue spoken in that shot, one line of look matching Mood & Tone, one line of sound, then "No subtitles. No on-screen text."). Mention only the images listed above; never re-describe what the panels show.`
+                : `3. "videoPrompt": concise Seedance 2.5 prompt following video_prompt_rules.md (each 【heading】 on its own line, 1–3 crisp sentences per section, 1 "@imgN" per role line, whole-second 【Event Script】 ending at ${sc.duration}s, concise acting/mood/sound matching Mood & Tone, no brand names, never re-describe outfit/room details already in attached sheets).`,
+    videoMode === 'reference' && scenePanelMode(sc) === 'shot' && sc.data.useStoryboard !== false
+      ? `The storyboard is ONE PANEL = ONE SHOT: write exactly ${layout.panels} shots (one timecode range per panel, in order); each shot starts at its panel's picture, and each shot after the first says it is a hard cut to the Nth panel. Never merge two panels into one shot.`
+      : '',
     '4. "notes": one short Thai sentence.',
     `Return: {${returnFields.join(', ')}}`,
   ]
     .filter(Boolean)
     .join('\n\n')
 
-  return { system, user, sc, refs, visualRefs, model, layout, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode }
+  return { system, user, sc, refs, visualRefs, model, layout, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode, isMv }
 }
 
 /** Normalize LLM-suggested moodTags, moodNote and acting cues (accepting exact id or character-name keys). */
@@ -565,7 +608,7 @@ export function normalizeSceneMoodSuggestion(
 }
 
 export async function suggestScene(sceneId: string, userNote?: string, mode: SuggestMode = 'follow'): Promise<SceneSuggestion> {
-  const { system, user, sc, refs, visualRefs, model, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode } = buildScenePrompt(sceneId, userNote, mode)
+  const { system, user, sc, refs, visualRefs, model, suggestMoodTags, suggestMoodNote, suggestActingIds, castById, videoMode, isMv } = buildScenePrompt(sceneId, userNote, mode)
 
   type RawSceneOut = {
     panels?: number
@@ -580,8 +623,8 @@ export async function suggestScene(sceneId: string, userNote?: string, mode: Sug
   }
   const check = (vp: string) =>
     videoMode === 'reference'
-      ? validateForModel(model, vp, refs, sc.duration, (sc.audioIds ?? []).length)
-      : validateI2VPrompt(vp, sc.duration, videoMode === 'start-end')
+      ? validateForModel(model, vp, refs, sc.duration, (sc.audioIds ?? []).length, isMv)
+      : validateI2VPrompt(vp, sc.duration, videoMode === 'start-end', isMv)
   let out = await completeSceneJson<RawSceneOut>(system, user, visualRefs)
   let validation = check(out.videoPrompt ?? '')
 
@@ -654,26 +697,29 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
   const byId = Object.fromEntries(all.map((a) => [a.id, a]))
   const audioAssets = D.listAssets(s.id, 'audios')
   const audioById = Object.fromEntries(audioAssets.map((a) => [a.id, a]))
-  const canvasAudioLines = (sc.audioIds ?? []).map((id, i) => {
-    const a = audioById[id]
-    if (!a) return ''
-    const f = mainAudio(a)
-    const tag = magi2 ? `@Audio${i + 1} = ` : ''
-    const dur = f?.duration ? ` (${f.duration}s)` : ''
-    return `${tag}${a.name}${dur}\n${assetBrief(a)}`
-  }).filter(Boolean)
+  const isMv = isMvProject(s.data) || sceneHasSongAudio(sc.audioIds, audioById)
   const model = getSettings().videoModel
   const style = promptStyle(model)
   const gemini = style === 'gemini'
   const wan = style === 'wan'
   const magi2 = style === 'magi2'
-  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : 'Seedance 2.5'
-  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : magi2 ? 'video_prompt_magi2.md' : 'video_prompt_rules.md'
+  const happywan = style === 'happywan'
+  const modelName = gemini ? 'Gemini Omni Flash 1.2' : wan ? 'Wan 3.0' : magi2 ? 'MAGI-2 Reference-to-Video' : happywan ? 'HappyWan Reference-to-Video' : 'Seedance 2.5'
+  const rulesFile = gemini ? 'video_prompt_gemini_omni.md' : wan ? 'video_prompt_wan.md' : magi2 ? 'video_prompt_magi2.md' : happywan ? 'video_prompt_happywan.md' : 'video_prompt_rules.md'
   const tag = (n: number) => refTag(model, n) ?? `Image ${n}`
+  const canvasAudioLines = (sc.audioIds ?? []).map((id, i) => {
+    const a = audioById[id]
+    if (!a) return ''
+    const f = mainAudio(a)
+    const aTag = audioRefTag(model, i + 1)
+    const tagStr = aTag ? `${aTag} = ` : ''
+    const dur = f?.duration ? ` (${f.duration}s)` : ''
+    return `${tagStr}${a.name}${dur}\n${assetBrief(a)}`
+  }).filter(Boolean)
 
   const refs = toRefItems(body.refs ?? [])
   const rawByN = new Map((body.refs ?? []).map((r, i) => [i + 1, r]))
-  const layoutScene = body.layout ? { duration: sc.duration, data: { storyboardLayout: body.layout } } : sc
+  const layoutScene = body.layout ? { duration: sc.duration, data: { storyboardLayout: body.layout, shotCount: sc.data.shotCount } } : sc
   const { layout } = sceneLayout(layoutScene, model)
   const grid = `${layout.panels} panels, ${layout.cols} columns × ${layout.rows} rows`
   const hasSbRef = refs.some((r) => r.kind === 'storyboard')
@@ -692,7 +738,7 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
         return `Image ${r.n}: character "${r.name}"` + (!r.outfit ? '' : r.outfitByText ? ` (main sheet only — wear "${r.outfit}": ${r.outfitByText})` : ` in outfit "${r.outfit}"`)
       }
       if (r.kind === 'location') {
-        return `Image ${r.n}: location "${r.name}" (${raw?.locationKind === 'photo' ? 'location PHOTO' : 'location isometric SHEET'})`
+        return `Image ${r.n}: location "${r.name}" (${locShort(raw?.locationKind)})`
       }
       if (r.kind === 'landmark') return `Image ${r.n}: landmark "${r.name}"`
       if (r.kind === 'prop') return `Image ${r.n}: prop "${r.name}"`
@@ -708,7 +754,7 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
       if (r.kind === 'storyboard') return `Image ${r.n} (in send order): storyboard sheet (${body.storyboardContext?.prompt ? 'panels provided below' : 'user-uploaded visual shot guide'})`
       if (r.kind === 'prevframe') return `Image ${r.n} (in send order): the LAST FRAME of the previous scene "${r.name}" — this clip starts right where that one ended`
       if (r.kind === 'landmark') return `Image ${r.n} (in send order): picture of the landmark "${r.name}"`
-      if (r.kind === 'location') return `Image ${r.n} (in send order): ${raw?.locationKind === 'photo' ? 'location PHOTO' : 'location SHEET (isometric cutaway layout)'} of ${r.name}${look ? ` — shows: ${look}` : ''}`
+      if (r.kind === 'location') return `Image ${r.n} (in send order): ${locShort(raw?.locationKind)} of ${r.name}${look ? ` — shows: ${look}` : ''}`
       if (r.kind === 'custom') return `Image ${r.n} (in send order): user-provided custom reference image "${r.name}" — match its visual subject/framing/mood as appropriate`
       return `Image ${r.n} (in send order): ${r.kind} main image of ${r.name}${look ? ` — shows: ${look}` : ''}`
     }
@@ -724,11 +770,7 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
           : ` in the outfit "${r.outfit}" (this sheet shows the clothes worn in this scene)`)
     }
     if (r.kind === 'landmark') return `${tag(r.n)} = picture of landmark "${r.name}"`
-    if (r.kind === 'location') {
-      return raw?.locationKind === 'photo'
-        ? `${tag(r.n)} = location PHOTO of ${r.name} (real place photo — use look, light, layout; may be background)`
-        : `${tag(r.n)} = location sheet of ${r.name} (isometric cutaway — layout reference only, not a background)`
-    }
+    if (r.kind === 'location') return locLong(raw?.locationKind, r.name, tag(r.n), true)
     if (r.kind === 'prop') return `${tag(r.n)} = prop sheet of ${r.name}`
     return `${tag(r.n)} = user-provided custom reference image "${r.name}" (integrate this reference cleanly into the scene)`
   })
@@ -747,7 +789,7 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     }
     if (r.kind === 'location' || r.kind === 'landmark' || r.kind === 'prevframe' || r.kind === 'custom' || (body.target === 'video' && r.kind === 'storyboard')) {
       visualRefs.push({
-        label: r.kind === 'location' ? `Location "${r.name}" (${r.locationKind === 'layout' ? 'isometric layout map' : 'photo'})` : `${r.kind}: ${r.name}`,
+        label: r.kind === 'location' ? `Location "${r.name}" (${locWords(r.locationKind)})` : `${r.kind}: ${r.name}`,
         path: r.path,
       })
     }
@@ -764,16 +806,17 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
   const wiredPropIds = [...new Set((body.refs ?? []).filter((r) => r.kind === 'prop' && r.id).map((r) => r.id!))]
   const propIds = [...new Set([...wiredPropIds, ...sc.propIds])]
 
+  const extraMv = isMv ? ['mv_music_video.md'] : []
   const kb =
     body.target === 'storyboard'
       ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'storyboard.md')
       : isFrame
         ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', 'frame_image.md')
         : isI2V
-          ? knowledgeFor('pipeline_rules.md', 'shot_direction.md')
-        : gemini || wan || magi2
-          ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile)
-          : knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile, 'video_prompt_examples.md')
+          ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...extraMv)
+        : gemini || wan || magi2 || happywan
+          ? knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile, ...extraMv)
+          : knowledgeFor('pipeline_rules.md', 'shot_direction.md', ...(hasSbRef ? ['storyboard.md'] : []), rulesFile, ...extraMv, 'video_prompt_examples.md')
 
   const system = [
     body.target === 'storyboard'
@@ -783,8 +826,11 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
         : isI2V
           ? 'You are a film director and Image-to-Video motion prompt writer for a Thai creator working inside Canvas Mode. Reply in JSON.'
           : `You are a film director and ${modelName} prompt writer for a Thai creator working inside Canvas Mode. Reply in JSON.`,
-    'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue.',
+    isMv
+      ? 'This is a MUSIC VIDEO (MV) scene: treat any lines written under scene dialogue/lyrics as sung lyrics ALREADY recorded in the attached master song track — direct singing & lip-sync word-for-word, NEVER spoken dialogue, and never invent lyrics. If empty, the clip is instrumental only with mouths naturally closed.'
+      : 'Use ONLY the dialogue the user wrote, word for word. Do not invent dialogue.',
     'Keep series/scene Mood & Tone and acting cues faithfully; do not invent fields outside the requested JSON keys.',
+    'Keep every videoPrompt concise, complete, and clear — do NOT pad, repeat details already shown in attached reference images/frames, or pile up long negative-keyword lists that confuse the video model. State each rule once.',
     adapt
       ? 'The user chose ADAPT mode: revise the existing prompt in this node so it matches the wired references below, while preserving the user\'s beats, timing, and artistic choices.'
       : 'Write a fresh, cohesive prompt matching the scene context and ONLY the exact wired references listed below.',
@@ -814,7 +860,9 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     `## Scene: ${sc.title}`,
     `Clip length: ${sc.duration} s (whole seconds). Aspect: ${aspect} (explicitly include clip duration pacing and ${aspect} framing/composition in the video prompt so it works standalone in external generators too).`,
     `What happens:\n${sc.description || '(not written)'}`,
-    `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
+    isMv
+      ? `Lyrics / Singing lines in this clip (already recorded in the attached song track — direct singing & lip-sync, NOT spoken dialogue; if empty, instrumental only):\n${sc.dialogue || '(instrumental — no vocals/lyrics)'}`
+      : `Dialogue (exact, Thai with phonetic spelling):\n${sc.dialogue || '(no dialogue)'}`,
     sc.notes ? `Notes: ${sc.notes}` : '',
     mood.tags.length || mood.note
       ? [
@@ -841,9 +889,13 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     '## Locations & Props Context',
     [...locIds, ...propIds].map((id) => (byId[id] ? assetBrief(byId[id]) : '')).filter(Boolean).join('\n\n') || '(none)',
     canvasAudioLines.length
-      ? (magi2
-          ? '## Audio attached to the video (cite each as "@AudioN" in 【Reference Asset Roles】 and 【Sound】)'
-          : '## Audio in this scene (describe these sounds in 【Sound】 / Audio section)') + '\n' + canvasAudioLines.join('\n\n')
+      ? (isMv && (magi2 || happywan)
+          ? `## Master Audio attached to the MV (${audioRefTag(model, 1)} — contains the music AND any vocals)\nInstruct the model to play ${audioRefTag(model, 1)} verbatim from 0s to ${sc.duration}s at its original tempo/pitch as the SOLE soundtrack & vocal track (do NOT generate new music, spoken dialogue, or loud SFX; direct singing/lip-sync to it)`
+          : magi2
+            ? '## Audio attached to the video (cite each as "@AudioN" in 【Reference Asset Roles】 and 【Sound】)'
+            : happywan
+              ? '## Audio attached to the video, in send order (cite each as "<Audio N>" exactly as numbered here — never @img)'
+              : '## Audio in this scene (describe these sounds in 【Sound】 / Audio section)') + '\n' + canvasAudioLines.join('\n\n')
       : '',
     `## Wired Inputs for this ${body.target === 'storyboard' ? 'Storyboard' : isFrame ? 'Frame Image' : 'Video'} Node (${refs.length} image(s) in exact order)`,
     refLines.length ? refLines.join('\n') : '(no images wired — text-only prompt)',
@@ -854,27 +906,32 @@ export function buildCanvasScenePrompt(sceneId: string, body: CanvasSuggestReque
     body.userNote ? `## User's extra request\n${body.userNote}` : '',
     '## Task',
     body.target === 'storyboard'
-      ? `Write "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model).look}) with EXACTLY ${layout.panels} panels (${grid}), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model)}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model)} — spread evenly over ${sc.duration}s.${hasMood ? ' Reflect Mood & Tone and character acting.' : ''}${sheetStyle(model).caption ? ' Put captions ONLY in the strip under each picture.' : ' No text or labels anywhere in the image.'} After the Characters line, inspect the attached visual reference(s) (if any) and include ${STORYBOARD_SPATIAL_REQUIREMENT}\nReturn JSON: {"panels": ${layout.panels}, "storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
+      ? `Write "storyboardPrompt": English prompt for ONE storyboard sheet (${sheetStyle(model, scenePick(sc)).look}) with EXACTLY ${layout.panels} panels (${grid}), following storyboard.md. Start with this sentence word for word: "${gridLine(layout, aspect, model, scenePick(sc))}" Then one line per panel, "Panel 1" to "Panel ${layout.panels}", in this form: ${panelFormat(model, scenePick(sc))} — ${panelRule(scenePanelMode(sc), sc.duration)}.${hasMood ? ' Reflect Mood & Tone and character acting.' : ''}${sheetStyle(model, scenePick(sc)).caption ? ' Put captions ONLY in the strip under each picture.' : ' No text or labels anywhere in the image.'} After the Characters line, inspect the attached visual reference(s) (if any) and include ${STORYBOARD_SPATIAL_REQUIREMENT}\nReturn JSON: {"panels": ${layout.panels}, "storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
       : isFrame
         ? `Write "storyboardPrompt": English prompt for ONE single cinematic still frame at the ${body.frameRole === 'last' ? `END (${sc.duration}s)` : 'START (0s)'} of this scene, following frame_image.md. Match the series Visual Style, Mood & Tone, and the wired reference images (keep exact character faces/outfits, location, and props). ${SINGLE_FRAME_SPATIAL_REQUIREMENT} NO storyboard grid, NO split panels, NO text or captions.\nReturn JSON: {"storyboardPrompt": "...", "notes": "<one short Thai sentence>"}`
         : isI2V
-          ? `Write "videoPrompt": English ${videoMode === 'start-end' ? 'Start-to-End' : 'single-image'} Image-to-Video motion prompt (no @img or @Image tags). Apply all 10 production locks from shot_direction.md (duration pacing ${sc.duration}s, ${aspect} framing, sequential action/dialogue timeline, spatial blocking, prop & tabletop inventory locks, 0.5-1s reaction pause, speaker-only lip movement, natural Thai voice direction, and explicit Start/End state) ${videoMode === 'start-end' ? `transitioning smoothly from Start Frame (0s) to End Frame (${sc.duration}s)` : `starting from the locked image over 0-${sc.duration}s`}. End with "No subtitles. No on-screen text."\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+          ? `Write a concise, complete "videoPrompt" for ${videoMode === 'start-end' ? 'Start-to-End' : 'single-image'} Image-to-Video (no @img or @Image tags). The attached frame(s) already define subject, place, and style — describe ONLY motion, one camera move (or static), acting, exact dialogue (or "No dialogue."), and sound ${videoMode === 'start-end' ? `bridging Start Frame (0s) to End Frame (${sc.duration}s)` : `over 0-${sc.duration}s`}. End with "No subtitles. No on-screen text."\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
           : wan
-            ? `Write "videoPrompt" following video_prompt_wan.md exactly for ONLY the wired inputs listed above (cite wired refs as "Image N" in exact order; omit any unwired refs). End timeline beats at ${sc.duration}s or "Generate single shot." Include dialogue verbatim or "No dialogue." and negative list ending with no subtitles.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
-            : magi2
-              ? `Write "videoPrompt" following video_prompt_magi2.md exactly for ONLY the wired inputs listed above (cite wired refs as "@ImageN" in exact order; omit any unwired refs). End Event Script at ${sc.duration}s and Maintain Consistency with "No subtitles. No on-screen text.".\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
-              : gemini
-                ? `Write "videoPrompt" following video_prompt_gemini_omni.md exactly in plain prose referencing ONLY the wired images in words (no @img, no 【】). Include timecodes ending at ${sc.duration}s if multi-shot, plus Audio and exclusions.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
-                : `Write "videoPrompt" following video_prompt_rules.md exactly for ONLY the wired inputs listed above (cite wired refs as "@imgN" in exact order; omit any unwired refs). Headings on their own lines, one asset per line, Event Script whole-second ranges ending at ${sc.duration}s.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`,
+            ? `Write a concise, complete "videoPrompt" following video_prompt_wan.md for ONLY the wired inputs above ("Image N" in exact order; omit unwired refs). End beats at ${sc.duration}s or "Generate a single shot, one continuous take." Include dialogue verbatim or "No dialogue.", sound, and end with "No subtitles. No on-screen text." without padding.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+            : happywan
+              ? `Write a concise, complete "videoPrompt" following video_prompt_happywan.md for ONLY the wired inputs above ("<Image N>" and "<Audio N>" in exact order; omit unwired refs; no 【】 headings). End beats at ${sc.duration}s or "One continuous take, no cuts." Include Sound (dialogue or "No dialogue.") and brief Rules ending with "No subtitles. No on-screen text." without padding.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+              : magi2
+                ? `Write a concise, complete "videoPrompt" following video_prompt_magi2.md for ONLY the wired inputs above ("@ImageN" and "@AudioN" in exact order; omit unwired refs; 1–3 crisp sentences per 【heading】). End Event Script at ${sc.duration}s and Maintain Consistency with "No subtitles. No on-screen text.".\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+                : gemini
+                  ? `Write the "videoPrompt" following video_prompt_gemini_omni.md in plain prose, short (the proven prompt was about 150 words), referencing ONLY wired images in words (no @img, no 【】). Write [a-bs] lines ending at ${sc.duration}s. Add one line of invariants (one copy of each recurring object and where it is, each character once per shot, postures that carry across cuts). Put dialogue inside the shot where it is spoken. End with sound and "No subtitles. No on-screen text.".\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`
+                  : `Write a concise, complete "videoPrompt" following video_prompt_rules.md for ONLY the wired inputs above ("@imgN" in exact order; omit unwired refs; 1–3 crisp sentences per 【heading】). Headings on their own lines, one asset per line, Event Script whole-second ranges ending at ${sc.duration}s.\nReturn JSON: {"videoPrompt": "...", "notes": "<one short Thai sentence>"}`,
+    body.target === 'video' && scenePanelMode(sc) === 'shot' && refs.some((r) => r.kind === 'storyboard')
+      ? `The storyboard is ONE PANEL = ONE SHOT: write exactly as many shots as it has panels (one timecode range per panel, in order); each shot after the first says it is a hard cut to the Nth panel. Never merge two panels into one shot.`
+      : '',
   ]
     .filter(Boolean)
     .join('\n\n')
 
-  return { system, user, sc, refs, visualRefs, model, layout, videoMode }
+  return { system, user, sc, refs, visualRefs, model, layout, videoMode, isMv }
 }
 
 export async function suggestSceneForCanvas(sceneId: string, body: CanvasSuggestRequest): Promise<CanvasSuggestResponse> {
-  const { system, user, sc, refs, visualRefs, model, layout, videoMode } = buildCanvasScenePrompt(sceneId, body)
+  const { system, user, sc, refs, visualRefs, model, layout, videoMode, isMv } = buildCanvasScenePrompt(sceneId, body)
   if (body.target === 'storyboard' || body.target === 'frame') {
     const out = await completeSceneJson<{ panels?: number; storyboardPrompt?: string; notes?: string }>(system, user, visualRefs)
     if (!out.storyboardPrompt?.trim()) throw new Error('AI ไม่ได้เขียน prompt กลับมา')
@@ -888,8 +945,8 @@ export async function suggestSceneForCanvas(sceneId: string, body: CanvasSuggest
 
   const check = (vp: string) =>
     videoMode !== 'reference'
-      ? validateI2VPrompt(vp, sc.duration, videoMode === 'start-end')
-      : validateForModel(model, vp, refs, sc.duration, (sc.audioIds ?? []).length)
+      ? validateI2VPrompt(vp, sc.duration, videoMode === 'start-end', isMv)
+      : validateForModel(model, vp, refs, sc.duration, (sc.audioIds ?? []).length, isMv)
 
   let out = await completeSceneJson<{ videoPrompt?: string; notes?: string }>(system, user, visualRefs)
   let validation = check(out.videoPrompt ?? '')

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { IconButton } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, XIcon } from '@primer/octicons-react'
+import { subscribeLive } from '../live.ts'
 
 /** "image/video finished" event from GET /api/events (server/notify.ts) */
 export interface FinishedEvent {
@@ -90,11 +91,11 @@ export function NotificationsHost() {
   }, [])
 
   useEffect(() => {
-    const es = new EventSource('/api/events')
-    es.onmessage = (m) => {
-      let e: FinishedEvent
-      try { e = JSON.parse(m.data) as FinishedEvent } catch { return }
-      if (e.type !== 'generation') return
+    // one connection shared by every tab (see live.ts)
+    return subscribeLive((m) => {
+      if (m.kind !== 'app') return
+      const e = m.event as FinishedEvent
+      if (!e || e.type !== 'generation') return
       const p = prefRef.current
       const away = document.visibilityState !== 'visible' || !document.hasFocus()
       if (away) {
@@ -106,8 +107,7 @@ export function NotificationsHost() {
         setToasts((cur) => [e, ...cur.filter((x) => x.id !== e.id)].slice(0, 4))
         setTimeout(() => setToasts((cur) => cur.filter((x) => x.id !== e.id)), e.status === 'error' ? TOAST_MS * 2 : TOAST_MS)
       }
-    }
-    return () => es.close()
+    })
   }, [nav])
 
   if (!toasts.length) return null

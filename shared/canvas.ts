@@ -1,8 +1,8 @@
 // Shared Scene Canvas Mode data model, wiring validation, deterministic @img ordering,
 // and initial seeding from existing scene data (1 Canvas = 1 Scene).
 import type { Asset, ImageRef, Scene } from './types.ts'
-import { normalizeLocationImageMode, normalizeVideoMode, type RefItem, type VideoMode } from './validate.ts'
-import { landmarkImage, locationImageKind, mainImage, outfitImage, outfitList, sceneOutfit } from './mainImage.ts'
+import { normalizeVideoMode, type RefItem, type VideoMode } from './validate.ts'
+import { landmarkImage, locationImageKind, mainImage, outfitImage, outfitList, sceneOutfit, locLayerImage, locRefKind, sceneLocSend } from './mainImage.ts'
 import { viz3dAlbum } from './viz3d.ts'
 
 export type CanvasImageSource =
@@ -13,6 +13,8 @@ export type CanvasImageSource =
       outfitId?: string
       landmark?: string
       viz3dPath?: string
+      /** location only: one layer picture (look / isometric / plan); absent = the location's main picture (older boards) */
+      layer?: 'look' | 'iso' | 'plan'
     }
   | { kind: 'prevframe' }
   | { kind: 'storyboard'; path?: string }
@@ -74,7 +76,9 @@ export interface CanvasRefInput {
   path: string | null
   outfit?: string
   outfitByText?: string
-  locationKind?: 'photo' | 'layout' | null
+  locationKind?: 'photo' | 'layout' | 'plan' | null
+  /** location only: which layer picture (absent = look) */
+  layer?: 'iso' | 'plan'
   note?: string
 }
 
@@ -250,6 +254,19 @@ export function resolveImageNodeRef(node: CanvasImageNode, scene: Scene, pools: 
       const lmImg = landmarkImage(asset, src.landmark)
       return { kind: 'landmark', id: asset.id, name: src.landmark, path: lmImg?.path ?? null }
     }
+    if (src.layer) {
+      const img = locLayerImage(asset, src.layer)
+      const lr = src.layer === 'look' ? undefined : src.layer
+      return {
+        kind: 'location',
+        id: asset.id,
+        name: asset.name,
+        path: img?.path ?? null,
+        locationKind: locRefKind(lr),
+        ...(lr ? { layer: lr } : {}),
+      }
+    }
+    // older boards: the location's main picture (look, else isometric), described by its kind
     const locMain = mainImage(asset)
     return {
       kind: 'location',
@@ -397,6 +414,7 @@ export function toRefItems(refs: CanvasRefInput[]): RefItem[] {
     name: r.name,
     ...(r.outfit ? { outfit: r.outfit } : {}),
     ...(r.outfitByText ? { outfitByText: r.outfitByText } : {}),
+    ...(r.kind === 'location' && r.layer ? { layer: r.layer } : {}),
   }))
 }
 
@@ -437,15 +455,19 @@ export function seedCanvasFromScene(scene: Scene, pools: CanvasPools): SceneCanv
 
   if (scene.locationId) {
     const loc = findAsset(pools, 'locations', scene.locationId)
-    const locMode = normalizeLocationImageMode(scene.data.locationImageMode)
     if (loc) {
-      addImage(`img-loc-${loc.id}`, { source: { kind: 'asset', assetKind: 'locations', assetId: loc.id } }, locMode !== 'landmark')
+      // one node per layer picture, wired the way the scene's location section ticks it (same order as sceneRefs)
+      const send = sceneLocSend(scene, loc)
+      addImage(`img-loc-${loc.id}`, { source: { kind: 'asset', assetKind: 'locations', assetId: loc.id, layer: 'look' } }, send.look)
+      for (const layer of ['iso', 'plan'] as const) {
+        if (locLayerImage(loc, layer)) addImage(`img-loc-${loc.id}-${layer}`, { source: { kind: 'asset', assetKind: 'locations', assetId: loc.id, layer } }, send[layer])
+      }
       for (const [idx, lm] of scene.landmarks.entries()) {
         const hasImg = !!landmarkImage(loc, lm)
         addImage(
           `img-lm-${idx}-${loc.id}`,
           { source: { kind: 'asset', assetKind: 'locations', assetId: loc.id, landmark: lm } },
-          locMode !== 'main' && hasImg,
+          hasImg,
         )
       }
     }

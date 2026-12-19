@@ -1,6 +1,7 @@
 import type { Asset, Episode, Scene, Series, SeriesSummary } from '../../shared/types.ts'
 import type { AssetKind } from '../../shared/fields.ts'
 import type { CanvasImageOverride, CanvasRefInput, CanvasVideoOverride, SceneCanvas } from '../../shared/canvas.ts'
+import { subscribeLive } from './live.ts'
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method }
@@ -165,6 +166,8 @@ export const api2 = {
 
   suggestAsset: (id: string, note?: string, mode: 'follow' | 'fresh' = 'follow') => req<AssetSuggestion>('POST', `/api/assets/${id}/suggest`, { note, mode }),
   suggestScene: (id: string, note?: string, mode: 'follow' | 'fresh' = 'follow') => req<SceneSuggestion>('POST', `/api/scenes/${id}/suggest`, { note, mode }),
+  scenePartRefs: (sceneId: string) => req<PartRef[]>('GET', `/api/scenes/${sceneId}/part-refs`),
+  suggestPart: (sceneId: string, body: { target: 'video' | 'storyboard'; note?: string }) => req<CanvasSuggestResponse>('POST', `/api/scenes/${sceneId}/suggest-part`, body),
   suggestCanvas: (sceneId: string, body: CanvasSuggestRequest) => req<CanvasSuggestResponse>('POST', `/api/scenes/${sceneId}/canvas/suggest`, body),
 }
 
@@ -181,6 +184,9 @@ export interface CanvasSuggestRequest {
   storyboardContext?: { prompt?: string; layout?: string }
   userNote?: string
 }
+
+/** One image a scene could attach, with its on/off state (see data.refOff) */
+export interface PartRef extends CanvasRefInput { key: string; on: boolean }
 
 export interface CanvasSuggestResponse {
   storyboardPrompt?: string
@@ -277,7 +283,7 @@ export const api3 = {
     files.forEach((f) => fd.append('files', f))
     return req<Asset>('POST', `/api/assets/${assetId}/landmarks/images`, fd)
   },
-  landmark: (assetId: string, body: { name: string; prompt?: string; moveTo?: string; drop?: boolean; viz3dRef?: string | null }) =>
+  landmark: (assetId: string, body: { name: string; prompt?: string; moveTo?: string; drop?: boolean; viz3dRef?: string | null; renameTo?: string; remove?: boolean}) =>
     req<Asset>('PATCH', `/api/assets/${assetId}/landmarks`, body),
   saveScene3D: (assetId: string, scene3d: unknown) => req<Asset>('PUT', `/api/assets/${assetId}/viz3d`, { scene3d }),
   deleteScene3D: (assetId: string) => req<Asset>('DELETE', `/api/assets/${assetId}/viz3d`),
@@ -452,12 +458,11 @@ export const api5 = {
   permissions: (sid: string) => req<PermissionAsk[]>('GET', `/api/series/${sid}/permissions`),
   answerPermission: (id: string, optionId: string | null) => req<{ ok: boolean }>('POST', `/api/permissions/${id}`, { optionId }),
   /** Live proposal cards from outside agents (MCP). Returns a function that stops listening. */
+  // (one connection shared by every tab: see live.ts)
   listen(sid: string, onEvent: (e: SeriesEvent) => void) {
-    const es = new EventSource(`/api/series/${sid}/events`)
-    es.onmessage = (m) => {
-      try { onEvent(JSON.parse(m.data) as SeriesEvent) } catch { /* ignore malformed */ }
-    }
-    return () => es.close()
+    return subscribeLive((m) => {
+      if (m.kind === 'series' && m.sid === sid) onEvent(m.event as SeriesEvent)
+    })
   },
   /** POST and read the SSE stream. */
   /** upload files for the next chat message; send their {path, name} with it */
@@ -543,11 +548,12 @@ export const api6 = {
 }
 
 // ---------- whole-episode player + export ----------
-export interface ExportJob { episodeId: string; status: 'running' | 'done' | 'error'; progress: number; file: string | null; skipped: string[]; error: string | null; startedAt: string }
+export interface ExportJob { episodeId: string; status: 'running' | 'done' | 'error'; progress: number; file: string | null; masterAudioName?: string | null; skipped: string[]; error: string | null; startedAt: string }
 export interface ExportFile { path: string; name: string; size: number; createdAt: string }
 export const api7 = {
   exports: (eid: string) => req<{ job: ExportJob | null; files: ExportFile[] }>('GET', `/api/episodes/${eid}/export`),
-  startExport: (eid: string) => req<ExportJob>('POST', `/api/episodes/${eid}/export`),
+  startExport: (eid: string, masterAudioId?: string | null) =>
+    req<ExportJob>('POST', `/api/episodes/${eid}/export`, masterAudioId ? { masterAudioId } : undefined),
   deleteExport: (eid: string, path: string) => req<ExportFile[]>('DELETE', `/api/episodes/${eid}/export`, { path }),
 }
 

@@ -1,4 +1,6 @@
-import { landmarkImage, sceneOutfit, outfitImage } from './mainImage.ts'
+import { refKey } from './refsync.ts'
+import { landmarkImage, sceneOutfit, outfitImage, sceneLocSend, locLayerImage } from './mainImage.ts'
+import type { ImageRef } from './types.ts'
 // Code-level checker for Seedance video prompts ("Prompt style — MUST").
 // Runs in the browser (live) and on the server (after the AI writes a prompt).
 
@@ -12,6 +14,8 @@ export interface RefItem {
   /** character only: that outfit has no picture of its own — the main image is attached and the outfit is given in
    *  words (this is its description) */
   outfitByText?: string
+  /** location only: which layer picture (absent = the look picture, Master Image) */
+  layer?: 'iso' | 'plan'
 }
 
 export interface ValidationResult {
@@ -19,11 +23,11 @@ export interface ValidationResult {
   warnings: string[]
 }
 
-/** Shared production-lock checks across all video models (duration budget, lens/focus, lip-sync, stability). */
-export function checkProductionLocks(prompt: string, duration: number, warnings: string[]) {
+/** Shared checks across all video models (dialogue duration fit, multi-speaker control, conciseness). */
+export function checkProductionLocks(prompt: string, duration: number, warnings: string[], mv = false) {
   if (!prompt.trim()) return
 
-  // 1. Duration budget for spoken dialogue + reaction pauses + opening/ending breath (deduplicate repeated quotes)
+  // 1. Duration budget for spoken dialogue + brief reaction pauses + ending breath (deduplicate repeated quotes)
   const seenQuotes = new Set<string>()
   const quotes: string[] = []
   for (const m of prompt.matchAll(/"([^"\n]{2,300})"|“([^”\n]{2,300})”|\{([^}\n]{2,300})\}/g)) {
@@ -34,34 +38,47 @@ export function checkProductionLocks(prompt: string, duration: number, warnings:
     quotes.push(q)
   }
   if (quotes.length > 0) {
-    const speechSec = quotes.reduce((sum, q) => sum + Math.max(0.9, q.replace(/\s+/g, '').length * 0.12), 0)
-    const pauseSec = quotes.length > 1 ? (quotes.length - 1) * 0.5 : 0
-    const est = Math.round((speechSec + pauseSec + 1.5) * 10) / 10
-    if (est > duration + 0.8) {
-      warnings.push(
-        `บทพูด ${quotes.length} ช่วงอาจแน่นเกินไปสำหรับ ${duration} วิ (ประเมินจังหวะธรรมชาติ ~${est} วิ) — แนะนำเพิ่มความยาวซีนเป็น ${Math.ceil(est)} วิขึ้นไป หรือแยกเป็นคลิปละ 1 ประโยค (ไม่แนะนำให้เร่งความเร็วพูดภาษาไทย)`,
-      )
+    if (!mv) {
+      const speechSec = quotes.reduce((sum, q) => sum + Math.max(0.9, q.replace(/\s+/g, '').length * 0.12), 0)
+      const pauseSec = quotes.length > 1 ? (quotes.length - 1) * 0.5 : 0
+      const est = Math.round((speechSec + pauseSec + 1.5) * 10) / 10
+      if (est > duration + 0.8) {
+        warnings.push(
+          `บทพูด ${quotes.length} ช่วงอาจแน่นเกินไปสำหรับ ${duration} วิ (ประเมินจังหวะธรรมชาติ ~${est} วิ) — แนะนำเพิ่มความยาวซีนเป็น ${Math.ceil(est)} วิขึ้นไป หรือแยกเป็นคลิปละ 1 ประโยค (ไม่แนะนำให้เร่งความเร็วพูดภาษาไทย)`,
+        )
+      }
     }
-    if (!/lip[- ]?sync|mouth.*closed|only .*lips move/i.test(prompt)) {
-      warnings.push('มีบทพูด แต่ยังไม่ได้ระบุการคุม lip sync / ห้ามคนฟังขยับปาก')
+    if (
+      quotes.length > 1 &&
+      !/lip[- ]?sync|mouth.*closed|only .*lips move|only .*(speaks?|sings?)|does not speak|do not speak|stays? silent|no other .*speak|no other voice|sings?|singing|vocals?/i.test(prompt)
+    ) {
+      warnings.push('มีบทพูด/ร้องหลายช่วง แต่ยังไม่ได้ระบุว่าใครเป็นคนพูด/ร้องและใครปิดปาก')
     }
   }
 
-  // 2. Camera lens & focus lock
-  if (!/\b\d+\s*mm\b|\blens\b|depth of field|\bfocus\b/i.test(prompt)) {
-    warnings.push('ยังไม่ได้ระบุระยะเลนส์หรือการคุมโฟกัส (เช่น 35mm lens, fixed focus)')
+  // 2. Conciseness check: avoid overly long prompts that confuse video models
+  if (prompt.length > 3500) {
+    warnings.push(`prompt ค่อนข้างยาว (${prompt.length} ตัวอักษร) — ลองตัดคำซ้ำและคงเฉพาะแก่นเรื่อง ช็อต กล้อง เสียง และกฎสำคัญ เพื่อให้โมเดลไม่สับสน`)
   }
+}
 
-  // 3. Temporal / anatomy consistency lock
-  if (!/morph|flicker|warp|anatom|distort|clipping|teleport/i.test(prompt)) {
-    warnings.push('ยังไม่ได้ระบุข้อห้ามด้านความเสถียร/กายวิภาค (เช่น no morphing, flickering, clipping)')
+function checkMvAudioWording(prompt: string, audioCount: number, mv: boolean, audioTagExample: string, warnings: string[]) {
+  if (!mv || audioCount <= 0) return
+  if (
+    /"[^"\n]{2,300}"|“[^”\n]{2,300}”|\{[^}\n]{2,300}\}/.test(prompt) &&
+    /\b(speaks?|spoken|whisper(?:s|ed|ing)?)\b/i.test(prompt) &&
+    !/\b(sings?|singing|lip[- ]?sync(?:s|ing)?|vocals?)\b/i.test(prompt)
+  ) {
+    warnings.push(
+      `โหมด MV มีไฟล์เพลงแนบอยู่ — แนะนำใช้คำว่า "sings / lip-syncs to ${audioTagExample}" แทน "speaks" และล็อกให้เล่นไฟล์เสียงต้นฉบับที่ความเร็วเดิม เพื่อไม่ให้โมเดลเจนเสียงพูดทับเพลง`,
+    )
   }
 }
 
 const REQUIRED = ['Generation Goal', 'Reference Asset Roles', 'Event Script']
 const RECOMMENDED = ['Visual Style', 'Subjects and Relationships', 'Sound', 'Maintain Consistency']
 
-export function validateVideoPrompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+export function validateVideoPrompt(prompt: string, refs: RefItem[], duration: number, mv = false): ValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
   const lines = prompt.replace(/\r/g, '').split('\n')
@@ -143,19 +160,28 @@ export function validateVideoPrompt(prompt: string, refs: RefItem[], duration: n
     if (ranges.length > 5) warnings.push(`มี ${ranges.length} ช่วง — แนะนำราว 3 จังหวะต่อคลิป`)
   }
 
-  checkProductionLocks(prompt, duration, warnings)
+  checkProductionLocks(prompt, duration, warnings, mv)
   return { errors, warnings }
 }
 
-export type LocationImageMode = 'both' | 'main' | 'landmark'
+/** 'both' = send the location's overall picture (plus the ticked spots' pictures); 'landmark' = only the ticked spots'. */
+export type LocationImageMode = 'both' | 'landmark'
 
 export function normalizeLocationImageMode(raw: unknown): LocationImageMode {
-  if (raw === 'main' || raw === 'landmark') return raw
+  if (raw === 'landmark') return raw // the old 'main' (overall only) is 'both' with nothing ticked
   return 'both'
 }
 
-/** Fixed reference order for a scene: storyboard (unless switched off), characters, location, props. */
-export function sceneRefs(
+/** The images the scene attaches to the video, minus the ones the user switched off (data.refOff); numbers follow what is sent. */
+export function sceneRefs(...args: Parameters<typeof sceneRefsAll>): RefItem[] {
+  const off = args[0].data?.refOff
+  const all = sceneRefsAll(...args)
+  if (!Array.isArray(off) || !off.length) return all
+  return all.filter((r) => !off.includes(refKey(r))).map((r, i) => ({ ...r, n: i + 1 }))
+}
+
+/** Fixed reference order for a scene: storyboard (unless switched off), characters, location, props — every candidate. */
+export function sceneRefsAll(
   scene: { characterIds: string[]; locationId: string | null; propIds: string[]; landmarks?: string[]; data?: Record<string, unknown> },
   names: Record<string, string>,
   /** assets by id: with it, the scene's landmarks that have their own picture are attached after the location */
@@ -179,12 +205,16 @@ export function sceneRefs(
     })
   }
   if (scene.locationId) {
-    const locMode = normalizeLocationImageMode(scene.data?.locationImageMode)
-    if (locMode !== 'landmark') {
-      out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name: names[scene.locationId] ?? '?' })
-    }
     const loc = assets?.[scene.locationId]
-    if (loc && locMode !== 'main') {
+    const locAsset = loc ? { images: (loc as { images?: ImageRef[] }).images ?? [], data: loc.data } : undefined
+    const send = sceneLocSend(scene, locAsset)
+    const name = names[scene.locationId] ?? '?'
+    // the look picture keeps the old place and key (location:<id>); isometric and plan follow, only when they have a picture
+    if (send.look) out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name })
+    for (const layer of ['iso', 'plan'] as const) {
+      if (send[layer] && locAsset && locLayerImage(locAsset, layer)) out.push({ n: out.length + 1, kind: 'location', id: scene.locationId, name, layer })
+    }
+    if (loc) {
       for (const lm of scene.landmarks ?? []) if (landmarkImage(loc, lm)) out.push({ n: out.length + 1, kind: 'landmark', id: scene.locationId, name: lm })
     }
   }
@@ -198,7 +228,7 @@ export const GEMINI_OMNI = 'google/gemini-omni-1.2-flash'
  * Checker for Gemini Omni Flash 1.2 prompts (knowledge/video_prompt_gemini_omni.md): plain prose, images named in
  * words (no @img, no 【】), optional [a-bs] timecode lines running 0 → clip length, an audio layer and exclusions.
  */
-export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: number, mv = false): ValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
   const lines = prompt.replace(/\r/g, '').split('\n').map((l) => l.trim())
@@ -252,29 +282,66 @@ export function validateGeminiPrompt(prompt: string, refs: RefItem[], duration: 
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรปิดท้ายด้วย "No subtitles." กันซับขึ้นในภาพ')
   if (!/no on-screen text/i.test(prompt)) warnings.push('ควรปิดท้ายด้วย "No on-screen text."')
 
-  checkProductionLocks(prompt, duration, warnings)
+  const words = prompt.trim().split(/\s+/).length
+  if (words > 250) warnings.push(`prompt ยาว ${words} คำ — Gemini Omni ควรไม่เกิน ~250 คำ (เป้า 120–220): ตัดคำซ้ำและสิ่งที่ภาพอ้างอิงบอกอยู่แล้ว`)
+  if (refs.length > 6) warnings.push(`แนบภาพ ${refs.length} ภาพ — Gemini Omni รับภาพอ้างอิงได้ไม่เกิน 6 ภาพ (ตัวละครละไม่เกิน 3 ภาพ, ไม่เกิน 2 ตัวละคร)`)
+
+  checkProductionLocks(prompt, duration, warnings, mv)
   return { errors, warnings }
 }
 
 export const WAN_30 = 'alibaba/wan-3.0'
 export const MAGI_2 = 'sand-ai/magi-2/reference-to-video'
+export const HAPPY_WAN = 'alibaba/happywan/reference-to-video'
 
-/** How a video model's prompt names the attached images: '@img3' (Seedance), '@Image3' (MAGI-2), 'Image 3' (Wan), or in words (Gemini). */
-export type PromptStyle = 'seedance' | 'wan' | 'gemini' | 'magi2'
+/** How a video model's prompt names the attached images: '@img3' (Seedance), '@Image3' (MAGI-2), '<Image 3>' (HappyWan), 'Image 3' (Wan), or in words (Gemini). */
+export type PromptStyle = 'seedance' | 'wan' | 'gemini' | 'magi2' | 'happywan'
 export const promptStyle = (model: string): PromptStyle =>
-  model === GEMINI_OMNI ? 'gemini' : model === WAN_30 ? 'wan' : model === MAGI_2 ? 'magi2' : 'seedance'
+  model === GEMINI_OMNI
+    ? 'gemini'
+    : model === WAN_30
+      ? 'wan'
+      : model === MAGI_2
+        ? 'magi2'
+        : model === HAPPY_WAN
+          ? 'happywan'
+          : 'seedance'
 /** The tag of image n for a model (null = images are named in words). */
 export const refTag = (model: string, n: number) => {
   const st = promptStyle(model)
-  return st === 'seedance' ? `@img${n}` : st === 'magi2' ? `@Image${n}` : st === 'wan' ? `Image ${n}` : null
+  return st === 'seedance' ? `@img${n}` : st === 'magi2' ? `@Image${n}` : st === 'happywan' ? `<Image ${n}>` : st === 'wan' ? `Image ${n}` : null
+}
+/** The tag of audio clip n for models that accept reference audio files (null = described in words). */
+export const audioRefTag = (model: string, n: number) => {
+  const st = promptStyle(model)
+  return st === 'magi2' ? `@Audio${n}` : st === 'happywan' ? `<Audio ${n}>` : null
+}
+
+/** Parse `[0-4s]`, `(00:00-00:04)`, `0-4s:`, `0–5s |`, and `00:00-00:02 Shot 1,` time ranges cleanly. */
+function extractWanRanges(prompt: string): [number, number][] {
+  const sec = (t: string) => (t.includes(':') ? t.split(':').reduce((a, x) => a * 60 + Number(x), 0) : Number(t))
+  const ranges: [number, number][] = []
+  for (const raw of prompt.replace(/\r/g, '').split('\n')) {
+    const l = raw.trim()
+    if (!l) continue
+    const bracketed = [...l.matchAll(/[[(]\s*(\d+(?::\d+)?(?:\.\d+)?)\s*s?\s*[-–]\s*(\d+(?::\d+)?(?:\.\d+)?)\s*s?\s*[\])]/g)]
+    if (bracketed.length) {
+      for (const m of bracketed) ranges.push([sec(m[1]), sec(m[2])])
+      continue
+    }
+    const bare =
+      l.match(/^(?:shot\s*\d+\s*[,:\-–]?\s*)?(\d+(?::\d+)?(?:\.\d+)?)\s*[-–]\s*(\d+(?::\d+)?(?:\.\d+)?)\s*s(?=\s*[:|,.\-–]|\s|$)/i) ??
+      l.match(/^(?:shot\s*\d+\s*[,:\-–]?\s*)?(\d+:\d+(?:\.\d+)?)\s*[-–]\s*(\d+:\d+(?:\.\d+)?)(?=\s*[:|,.\-–]|\s|$)/i)
+    if (bare) ranges.push([sec(bare[1]), sec(bare[2])])
+  }
+  return ranges
 }
 
 /**
- * Checker for Wan 3.0 prompts (knowledge/video_prompt_wan.md, after Alibaba's wan3.0 prompt guide): images cited as
- * "Image N" in the order they are sent, optional "Shot N [a-bs]" lines running 0 → clip length, an explicit dialogue
- * line or "No dialogue", and a negative list at the end. Up to 20,000 characters.
+ * Checker for Wan 3.0 prompts (knowledge/video_prompt_wan.md, Pika Wan 3.0 guide & Alibaba wan3.0 API): images cited as
+ * "Image N" in send order, optional "Shot N [a-bs]" / "a-bs:" lines running 0 → clip length, and clear audio/exclusions.
  */
-export function validateWanPrompt(prompt: string, refs: RefItem[], duration: number): ValidationResult {
+export function validateWanPrompt(prompt: string, refs: RefItem[], duration: number, mv = false): ValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
   if (/@img\d+/i.test(prompt)) errors.push('Wan 3.0 ไม่ใช้ @img — อ้างถึงภาพด้วย "Image 1", "Image 2" ตามลำดับภาพที่แนบ')
@@ -292,9 +359,7 @@ export function validateWanPrompt(prompt: string, refs: RefItem[], duration: num
   if (refs.some((r) => r.kind === 'prevframe') && !/previous (scene|shot|clip)|last frame|continu/i.test(prompt))
     warnings.push('แนบเฟรมสุดท้ายของซีนก่อนหน้าอยู่ แต่ prompt ไม่ได้บอกให้เริ่มต่อจากภาพนั้น')
 
-  // shots: "Shot 1 [0-3s]" / "Shot 1 (00:00-00:03)" / "[0-3s]" — whole seconds, back to back from 0 to the clip length
-  const sec = (t: string) => (t.includes(':') ? t.split(':').reduce((a, x) => a * 60 + Number(x), 0) : Number(t))
-  const ranges = [...prompt.matchAll(/[[(]\s*(\d+(?::\d+)?(?:\.\d+)?)\s*s?\s*-\s*(\d+(?::\d+)?(?:\.\d+)?)\s*s?\s*[\])]/g)].map((m) => [sec(m[1]), sec(m[2])] as [number, number])
+  const ranges = extractWanRanges(prompt)
   if (ranges.length) {
     if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
     for (let i = 0; i < ranges.length; i++) {
@@ -306,12 +371,12 @@ export function validateWanPrompt(prompt: string, refs: RefItem[], duration: num
     }
     const end = ranges[ranges.length - 1][1]
     if (end !== duration) errors.push(`ช่วงเวลาสุดท้ายจบที่ ${end}s แต่ซีนยาว ${duration}s`)
-  } else if (!/single shot|one continuous shot|continuous shot|no cuts/i.test(prompt))
-    warnings.push('ยังไม่ได้กำหนดช็อต — เขียน "Generate single shot." หรือแบ่ง "Shot 1 [0-3s] …"')
+  } else if (!/single shot|one continuous (shot|take)|continuous shot|one take|no cuts/i.test(prompt))
+    warnings.push('ยังไม่ได้กำหนดช็อต — เขียน "Generate a single shot." หรือแบ่ง "Shot 1 [0-3s]: …" / "0-3s: …"')
 
-  if (!/"[^"]+"|“[^”]+”|no dialogue/i.test(prompt)) warnings.push('ไม่มีบทพูดและไม่ได้เขียน "No dialogue" — Wan จะตัดสินใจเองว่าจะให้ตัวละครพูดไหม')
+  if (!/"[^"]+"|“[^”]+”|no dialogue|no vocals|instrumental only/i.test(prompt)) warnings.push('ไม่มีบทพูดและไม่ได้เขียน "No dialogue" — Wan จะตัดสินใจเองว่าจะให้ตัวละครพูดไหม')
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรมี "No subtitles" ในรายการสิ่งที่ไม่ต้องการ กันซับขึ้นในภาพ')
-  checkProductionLocks(prompt, duration, warnings)
+  checkProductionLocks(prompt, duration, warnings, mv)
   return { errors, warnings }
 }
 
@@ -319,7 +384,7 @@ export function validateWanPrompt(prompt: string, refs: RefItem[], duration: num
  * Checker for MAGI-2 Reference-to-Video prompts: images cited as "@Image1", "@Image2" in send order,
  * structured sections + optional timeline ranges (0-3s) running 0 → duration, up to 15,000 characters.
  */
-export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: number, audioCount = 0): ValidationResult {
+export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: number, audioCount = 0, mv = false): ValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
   if (/@img\d+/i.test(prompt)) errors.push('MAGI-2 ใช้ @Image1, @Image2 (ไม่ใช่ @img) ตามลำดับภาพที่แนบ')
@@ -347,12 +412,7 @@ export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: n
   if (refs.some((r) => r.kind === 'prevframe') && !/previous (scene|shot|clip)|last frame|continu/i.test(prompt))
     warnings.push('แนบเฟรมสุดท้ายของซีนก่อนหน้าอยู่ แต่ prompt ไม่ได้บอกให้เริ่มต่อจากภาพนั้น')
 
-  const lines = prompt.replace(/\r/g, '').split('\n').map((l) => l.trim())
-  const ranges: [number, number][] = []
-  for (const l of lines) {
-    const m = l.match(/^(?:shot\s*\d+\s*)?[[(]?\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*s\s*[\])]?(?:\s*[:\-–]|$)/i)
-    if (m) ranges.push([Number(m[1]), Number(m[2])])
-  }
+  const ranges = extractWanRanges(prompt)
   if (ranges.length) {
     if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
     for (let i = 0; i < ranges.length; i++) {
@@ -366,20 +426,77 @@ export function validateMagi2Prompt(prompt: string, refs: RefItem[], duration: n
   }
 
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรระบุ "No subtitles." กันซับขึ้นในภาพ')
-  checkProductionLocks(prompt, duration, warnings)
+  checkMvAudioWording(prompt, audioCount, mv, '@Audio1', warnings)
+  checkProductionLocks(prompt, duration, warnings, mv)
+  return { errors, warnings }
+}
+
+/**
+ * Checker for HappyWan Reference-to-Video prompts (WaveSpeed `alibaba/happywan/reference-to-video` & Pika HappyWan guide):
+ * plain prose (no 【】 headings), images cited as "<Image 1>" (or "Image 1" / "@Image 1") and audios as "<Audio 1>" (or "Audio 1" / "@Audio 1"),
+ * optional timed beat lines ("0-4s:", "Shot 1 [0-4s]", "00:00-00:04 Shot 1,") running 0 → duration, up to 20,000 characters.
+ */
+export function validateHappyWanPrompt(prompt: string, refs: RefItem[], duration: number, audioCount = 0, mv = false): ValidationResult {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (/@img\d+/i.test(prompt)) errors.push('HappyWan ใช้ "<Image 1>" หรือ "Image 1" ตามลำดับภาพที่แนบ (ไม่ใช่ @img)')
+  if (/【[^】]+】/.test(prompt)) errors.push('HappyWan ไม่ใช้หัวข้อ 【】 (หัวข้อแบบ Seedance) — เขียนเป็นย่อหน้าตามสูตร HappyWan')
+  if (prompt.length > 20000) errors.push(`prompt ยาว ${prompt.length} ตัวอักษร — HappyWan รับได้ไม่เกิน 20,000`)
+
+  const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
+  if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — โมเดลอาจวาดเป็นโลโก้บนภาพ ควรเขียนเป็นคำบรรยายลุคแทน`)
+
+  const cited = new Set([...prompt.matchAll(/@?Image\s*(\d+)\b/gi)].map((m) => Number(m[1])))
+  for (const n of cited) if (n < 1 || n > refs.length) errors.push(`มี "<Image ${n}>" แต่แนบภาพแค่ ${refs.length} ภาพ`)
+  const single = refs.length === 1 && /reference image/i.test(prompt)
+  for (const r of refs) if (!cited.has(r.n) && !single) warnings.push(`ยังไม่ได้บอกว่า <Image ${r.n}> (${r.name}) ใช้ทำอะไร`)
+
+  const audioCited = new Set([...prompt.matchAll(/@?Audio\s*(\d+)\b/gi)].map((m) => Number(m[1])))
+  for (const n of audioCited) if (n < 1 || n > audioCount) errors.push(`มี "<Audio ${n}>" แต่แนบไฟล์เสียงแค่ ${audioCount} ไฟล์`)
+  for (let n = 1; n <= audioCount; n++) {
+    if (!audioCited.has(n)) warnings.push(`แนบไฟล์เสียง <Audio ${n}> ไว้ แต่ยังไม่ได้อ้างถึงใน prompt`)
+  }
+
+  const sb = refs.find((r) => r.kind === 'storyboard')
+  if (sb && !new RegExp(`(storyboard|<?@?Image\\s*${sb.n}>?\\b)[^.]*(only|guidance|guide|panel)|(only|guidance|panel)[^.]*(storyboard|<?@?Image\\s*${sb.n}>?\\b)`, 'i').test(prompt))
+    warnings.push('มี storyboard แนบอยู่ — ควรบอกให้ใช้เป็นแนวทางช็อตเท่านั้น ไม่วาดกรอบหรือสไตล์สเก็ตช์')
+  if (refs.some((r) => r.kind === 'prevframe') && !/previous (scene|shot|clip)|last frame|continu/i.test(prompt))
+    warnings.push('แนบเฟรมสุดท้ายของซีนก่อนหน้าอยู่ แต่ prompt ไม่ได้บอกให้เริ่มต่อจากภาพนั้น')
+
+  const ranges = extractWanRanges(prompt)
+  if (ranges.length) {
+    if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
+    for (let i = 0; i < ranges.length; i++) {
+      const [a, b] = ranges[i]
+      if (!Number.isInteger(a) || !Number.isInteger(b)) errors.push(`ช่วง ${a}-${b}s ต้องเป็นวินาทีเต็ม`)
+      if (b <= a) errors.push(`ช่วง ${a}-${b}s ไม่ถูกต้อง`)
+      if (i > 0 && a !== ranges[i - 1][1]) errors.push(`ช่วงเวลาไม่ต่อกัน: ${ranges[i - 1][1]}s → ${a}s`)
+      if (b - a < 2 || b - a > 6) warnings.push(`ช่วง ${a}-${b}s ยาว ${b - a} วิ — แนะนำช็อตละ 2–6 วิ`)
+    }
+    const end = ranges[ranges.length - 1][1]
+    if (end !== duration) errors.push(`ช่วงเวลาสุดท้ายจบที่ ${end}s แต่ซีนยาว ${duration}s`)
+  } else if (!/single shot|one continuous (shot|take)|continuous shot|one take|no cuts/i.test(prompt))
+    warnings.push('ยังไม่ได้กำหนดช็อต — เขียน "One continuous take, no cuts." หรือแบ่ง "0-4s: …" / "Shot 1 [0-4s]: …"')
+
+  if (!/"[^"]+"|“[^”]+”|no dialogue|no vocals|instrumental only/i.test(prompt)) warnings.push('ไม่มีบทพูดและไม่ได้เขียน "No dialogue" — โมเดลอาจคิดคำพูดขึ้นมาเอง')
+  if (!/no subtitles/i.test(prompt)) warnings.push('ควรมี "No subtitles" ในรายการสิ่งที่ไม่ต้องการ กันซับขึ้นในภาพ')
+  checkMvAudioWording(prompt, audioCount, mv, '<Audio 1>', warnings)
+  checkProductionLocks(prompt, duration, warnings, mv)
   return { errors, warnings }
 }
 
 /** Pick the checker for the video model in Settings. */
-export function validateForModel(model: string, prompt: string, refs: RefItem[], duration: number, audioCount = 0): ValidationResult {
+export function validateForModel(model: string, prompt: string, refs: RefItem[], duration: number, audioCount = 0, mv = false): ValidationResult {
   const st = promptStyle(model)
   return st === 'gemini'
-    ? validateGeminiPrompt(prompt, refs, duration)
+    ? validateGeminiPrompt(prompt, refs, duration, mv)
     : st === 'wan'
-      ? validateWanPrompt(prompt, refs, duration)
-      : st === 'magi2'
-        ? validateMagi2Prompt(prompt, refs, duration, audioCount)
-        : validateVideoPrompt(prompt, refs, duration)
+      ? validateWanPrompt(prompt, refs, duration, mv)
+      : st === 'happywan'
+        ? validateHappyWanPrompt(prompt, refs, duration, audioCount, mv)
+        : st === 'magi2'
+          ? validateMagi2Prompt(prompt, refs, duration, audioCount, mv)
+          : validateVideoPrompt(prompt, refs, duration, mv)
 }
 
 export type VideoMode = 'reference' | 'image' | 'start-end'
@@ -392,7 +509,7 @@ export function normalizeVideoMode(raw: unknown, hasLastFrame = false): VideoMod
 }
 
 /** Checker for Image (1 frame) and Start → End (2 frames) Image-to-Video prompts. */
-export function validateI2VPrompt(prompt: string, duration: number, hasLastFrame = false): ValidationResult {
+export function validateI2VPrompt(prompt: string, duration: number, hasLastFrame = false, mv = false): ValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
 
@@ -413,12 +530,7 @@ export function validateI2VPrompt(prompt: string, duration: number, hasLastFrame
   const brand = prompt.match(/\b(ARRI|Alexa|RED Komodo|RED V-Raptor|Sony Venice|Canon|Nikon|Kodak|Fujifilm|Panavision|Cooke|Zeiss|Leica|Blackmagic)\b/i)
   if (brand) warnings.push(`มีชื่อยี่ห้อ "${brand[1]}" — โมเดลอาจวาดเป็นโลโก้บนภาพ ควรเขียนเป็นคำบรรยายลุคแทน`)
 
-  const lines = prompt.replace(/\r/g, '').split('\n').map((l) => l.trim())
-  const ranges: [number, number][] = []
-  for (const l of lines) {
-    const m = l.match(/^(?:shot\s*\d+\s*)?[[(]?\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*s\s*[\])]?(?:\s*[:\-–]|$)/i)
-    if (m) ranges.push([Number(m[1]), Number(m[2])])
-  }
+  const ranges = extractWanRanges(prompt)
   if (ranges.length) {
     if (ranges[0][0] !== 0) errors.push('ช่วงเวลาแรกต้องเริ่มที่ 0')
     for (let i = 0; i < ranges.length; i++) {
@@ -435,6 +547,6 @@ export function validateI2VPrompt(prompt: string, duration: number, hasLastFrame
     warnings.push('โหมด Start → End มีภาพเฟรมสิ้นสุด — แนะนำให้บรรยายจุดจบการเคลื่อนไหวให้สอดคล้องกับภาพปลายทาง')
   }
   if (!/no subtitles/i.test(prompt)) warnings.push('ควรระบุ "No subtitles." กันซับขึ้นในภาพ')
-  checkProductionLocks(prompt, duration, warnings)
+  checkProductionLocks(prompt, duration, warnings, mv)
   return { errors, warnings }
 }

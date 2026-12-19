@@ -252,3 +252,121 @@ export function reorderScenes(episodeId: string, ids: string[]) {
   ids.forEach((id, i) => st.run(i + 1, id, episodeId))
   return listScenes(episodeId)
 }
+
+/** Every scene of a series (all episodes). */
+export function listSeriesScenes(seriesId: string): Scene[] {
+  return (db.prepare('SELECT s.* FROM scenes s JOIN episodes e ON e.id=s.episode_id WHERE e.series_id=?').all(seriesId) as Row[]).map(toScene)
+}
+
+// One-time move to the simpler location model (idempotent; writes rows directly, without scene hooks, because the
+// images a scene sends stay exactly the same):
+// - a location's "this image is a map / a photo" choice is kept per image (data.imageKinds[path]) instead of one flag;
+// - a scene no longer has the "overall only" mode: its ticked spots were not sent then, so they are unticked;
+// - the sent-images picker no longer keeps its own switch for the location: a switched-off location picture becomes
+//   "do not send the overall picture". (A switched-off spot key, landmark:<id>:<name>, is the scene's "ส่งรูป" box and
+//   stays as it is — an earlier version of this block unticked those spots on every start.)
+{
+  const locs = db.prepare(`SELECT * FROM assets WHERE kind='locations'`).all() as Row[]
+  for (const a of locs.map(toAsset)) {
+    const k = a.data.mainImageKind
+    if (k === undefined) continue
+    const sheets = (a.data.sheets as ImageRef[] | undefined) ?? []
+    const picked = a.data.activeSheet as string | undefined
+    const main =
+      (picked && (sheets.some((v) => v.path === picked) || a.images.some((v) => v.path === picked)) && picked) ||
+      sheets[sheets.length - 1]?.path ||
+      a.images[0]?.path
+    const { mainImageKind: _old, ...rest } = a.data
+    const imageKinds = { ...((rest.imageKinds as Record<string, string> | undefined) ?? {}) }
+    if (main && (k === 'layout' || k === 'photo') && !imageKinds[main]) imageKinds[main] = k
+    db.prepare('UPDATE assets SET data=? WHERE id=?').run(JSON.stringify({ ...rest, imageKinds }), a.id)
+  }
+  const scenes = db.prepare('SELECT * FROM scenes WHERE location_id IS NOT NULL').all() as Row[]
+  for (const s of scenes.map(toScene)) {
+    let landmarks = s.landmarks
+    const data = { ...s.data }
+    let changed = false
+    if (data.locationImageMode === 'main') {
+      data.locationImageMode = 'both'
+      landmarks = []
+      changed = true
+    }
+    const off = Array.isArray(data.refOff) ? (data.refOff as string[]) : []
+    const locOff = off.filter((k) => /^location:[^:]+$/.test(k))
+    if (locOff.length) {
+      if (locOff.includes(`location:${s.locationId}`)) data.locationImageMode = 'landmark'
+      data.refOff = off.filter((k) => !locOff.includes(k))
+      changed = true
+    }
+    if (changed) db.prepare('UPDATE scenes SET landmarks=?, data=? WHERE id=?').run(JSON.stringify(landmarks), JSON.stringify(data), s.id)
+  }
+}
+
+// One-time move to the location layers (look / isometric / plan; idempotent: marked by data.layersV on the location
+// and data.locSend on the scene). Written directly, without hooks, because every scene keeps sending the same picture:
+// - every picture of a location gets its layer written down (data.imageKinds), using the same rule the app used;
+// - the picture that stood for the location becomes the pick of its layer (data.locPicks), its prompt the prompt of that kind;
+// - a scene sends that same layer (data.locSend), or nothing if it sent no overall picture; when that layer is the
+//   isometric one, its remembered image list and its canvas location boxes are relabelled to it, so no prompt is rewritten.
+{
+  const legacyMain = (a: Asset) => {
+    const sheets = (a.data.sheets as ImageRef[] | undefined) ?? []
+    const picked = a.data.activeSheet as string | undefined
+    if (picked && (sheets.some((v) => v.path === picked) || a.images.some((v) => v.path === picked))) return picked
+    return sheets[sheets.length - 1]?.path ?? a.images[0]?.path ?? null
+  }
+  const kindOf = (a: Asset, path: string): string => {
+    const chosen = (a.data.imageKinds as Record<string, string> | undefined)?.[path]
+    if (chosen === 'photo' || chosen === 'layout' || chosen === 'plan') return chosen
+    const made = ((a.data.sheets as (ImageRef & { locKind?: string })[] | undefined) ?? []).find((v) => v.path === path)?.locKind
+    if (made === 'photo' || made === 'layout') return made
+    return a.images.some((i) => i.path === path) ? 'photo' : 'layout'
+  }
+  const mainLayer = new Map<string, 'look' | 'iso' | null>()
+  for (const a of (db.prepare(`SELECT * FROM assets WHERE kind='locations'`).all() as Row[]).map(toAsset)) {
+    const main = legacyMain(a)
+    const layer = main ? (kindOf(a, main) === 'layout' ? 'iso' : 'look') : null
+    mainLayer.set(a.id, layer)
+    if (a.data.layersV === 1) continue
+    const imageKinds: Record<string, string> = { ...((a.data.imageKinds as Record<string, string> | undefined) ?? {}) }
+    for (const p of [...a.images.map((i) => i.path), ...((a.data.sheets as ImageRef[] | undefined) ?? []).map((v) => v.path)]) imageKinds[p] = kindOf(a, p)
+    const locPicks = { ...((a.data.locPicks as Record<string, string> | undefined) ?? {}) }
+    if (main && layer && !locPicks[layer]) locPicks[layer] = main
+    const sheetPrompts = { ...((a.data.sheetPrompts as Record<string, string> | undefined) ?? {}) }
+    const legacyPrompt = typeof a.data.sheetPrompt === 'string' ? a.data.sheetPrompt : ''
+    if (legacyPrompt.trim()) {
+      const pk = a.data.sheetPromptKind === 'photo' || a.data.sheetPromptKind === 'layout' ? a.data.sheetPromptKind : /isometric|cutaway|diorama/i.test(legacyPrompt) ? 'layout' : 'photo'
+      if (sheetPrompts[pk] === undefined) sheetPrompts[pk] = legacyPrompt
+    }
+    const data = { ...a.data, imageKinds, locPicks, sheetPrompts, sheetKind: layer === 'iso' ? 'layout' : 'photo', layersV: 1 }
+    db.prepare('UPDATE assets SET data=? WHERE id=?').run(JSON.stringify(data), a.id)
+  }
+  for (const sc of (db.prepare('SELECT * FROM scenes WHERE location_id IS NOT NULL').all() as Row[]).map(toScene)) {
+    if (sc.data.locSend && typeof sc.data.locSend === 'object') continue
+    const layer = mainLayer.get(sc.locationId!) ?? null
+    const sendsMain = sc.data.locationImageMode !== 'landmark'
+    const data: Data = { ...sc.data, locSend: { look: sendsMain && layer === 'look', iso: sendsMain && layer === 'iso', plan: false } }
+    if (sendsMain && layer === 'iso') {
+      const key = `location:${sc.locationId}`
+      if (Array.isArray(data.videoRefs)) data.videoRefs = (data.videoRefs as { key: string }[]).map((r) => (r.key === key ? { ...r, key: `${key}:iso`, layer: 'iso' } : r))
+      const cv = data.canvas as { nodes?: { data?: { source?: Record<string, unknown> } }[] } | undefined
+      if (cv && Array.isArray(cv.nodes)) {
+        data.canvas = {
+          ...cv,
+          nodes: cv.nodes.map((n) => {
+            const src = n.data?.source
+            return src && src.kind === 'asset' && src.assetKind === 'locations' && src.assetId === sc.locationId && !src.landmark && !src.viz3dPath && !src.layer
+              ? { ...n, data: { ...n.data, source: { ...src, layer: 'iso' } } }
+              : n
+          }),
+        }
+      }
+    }
+    db.prepare('UPDATE scenes SET data=? WHERE id=?').run(JSON.stringify(data), sc.id)
+  }
+}
+
+/** Write a scene's spot list and data without the after-update hooks (for renames that change no image). */
+export function writeSceneSpotsRaw(id: string, landmarks: string[], data: Data) {
+  db.prepare('UPDATE scenes SET landmarks=?, data=?, updated_at=? WHERE id=?').run(JSON.stringify(landmarks), JSON.stringify(data), now(), id)
+}

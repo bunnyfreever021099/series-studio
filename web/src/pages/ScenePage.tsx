@@ -8,6 +8,7 @@ import { LoadError } from '../components/dialogs.tsx'
 import { StoryboardViewer } from '../components/StoryboardViewer.tsx'
 import { api, api3, DATA_CHANGED } from '../api.ts'
 import { useLoad } from '../hooks.ts'
+import { isMvProject } from '../../../shared/fields.ts'
 import type { Scene } from '../../../shared/types.ts'
 
 /** One scene on its own page (opened from the episode's grid view). */
@@ -66,19 +67,19 @@ export default function ScenePage() {
     <div className="page scene-page-wrap">
       <div className="page-head">
         <div className="row-gap">
-          <IconButton icon={ArrowLeftIcon} variant="invisible" aria-label="กลับไปที่ตอน" onClick={() => nav(back)} />
+          <IconButton icon={ArrowLeftIcon} variant="invisible" aria-label={ep ? `กลับไปที่ตอน ${ep.title}` : 'กลับไปที่ตอน'} onClick={() => nav(back)} />
           {ep && <Label variant="accent">EP{String(ep.number).padStart(2, '0')}</Label>}
           <Heading as="h1" variant="medium">
             ซีน {i + 1} · {scene.title || 'ไม่มีชื่อ'}
           </Heading>
-          <Text className="muted">· {scene.duration} วิ</Text>
+          <Text className="muted">· {scene.duration} วินาที</Text>
         </div>
         <nav className="row-gap" aria-label="ซีนอื่นในตอนนี้">
           <Button size="small" leadingVisual={ScreenFullIcon} onClick={() => setSbViewerOpen(true)}>
-            ดู Storyboard
+            Storyboard ทุกซีน
           </Button>
-          <Button size="small" leadingVisual={WorkflowIcon} onClick={() => nav(`${back}/scenes/${scene.id}/canvas`)}>
-            Canvas Mode
+          <Button size="small" variant="invisible" leadingVisual={WorkflowIcon} onClick={() => nav(`${back}/scenes/${scene.id}/canvas`)}>
+            มุมมองกระดาน
           </Button>
           <IconButton
             icon={ChevronLeftIcon}
@@ -86,7 +87,7 @@ export default function ScenePage() {
             disabled={!prev}
             onClick={() => prev && nav(`${back}/scenes/${prev.id}`)}
           />
-          <Text size="small" className="muted">{i + 1}/{scenes.length}</Text>
+          <Text size="small" className="muted scene-pager">ซีน {i + 1}/{scenes.length}</Text>
           <IconButton
             icon={ChevronRightIcon}
             aria-label={next ? `ซีนถัดไป: ${next.title}` : 'ไม่มีซีนถัดไป'}
@@ -95,11 +96,6 @@ export default function ScenePage() {
           />
         </nav>
       </div>
-      {ep && (
-        <Text as="p" size="small" className="muted scene-page-crumb">
-          <Link to={back}>{ep.title}</Link> / ซีน {i + 1}
-        </Text>
-      )}
 
       <section className="box scene-page">
         <div className="box-body">
@@ -109,6 +105,7 @@ export default function ScenePage() {
             scene={scene}
             index={i}
             pools={pools}
+            isMv={isMvProject(series.data)}
             open
             dragging={false}
             onOpenStoryboardViewer={() => setSbViewerOpen(true)}

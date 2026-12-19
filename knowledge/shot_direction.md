@@ -3,24 +3,23 @@
 Directing rules for AI video clips and agent planning, combining acting, continuity, light, sound, and camera grammar adapted from MIT-licensed `cinematic-skills` (`shot-director`, AustinZ21) alongside our existing directing references (`knowledge/sources`).
 The FORMAT of the final prompt always comes from the selected video model's own rules file; this file decides WHAT the clip shows and HOW it is filmed. For deep catalogs on demand, read `camera_and_lighting.md` (22 camera moves, 9 look-alike pairs, templates, lighting setups, color palettes, pacing & cut review) and `acting_and_staging.md` (performance plans, acting repairs & spatial blocking).
 
-## 1. Before writing: diagnose the scene
-- Name the emotional core, the visual core and the single strongest filmable moment (the turn).
-- Turn everything abstract (thoughts, backstory, theme, metaphor) into something the camera sees or hears: behaviour, an object, light, weather, sound. If it has no screen equivalent, leave it out.
-- One clip carries ONE main turn. If the scene holds more, keep the strongest and split the rest into another clip.
-- Duration comes from playable content, not word count: beats + actions + dialogue time with pauses + listener reaction + camera moves + an ending breath. Give time by dramatic weight, never equal slices.
+## 1. Conciseness & Clarity First — Before writing
+- **Keep every prompt concise, complete, and clear.** Long, padded, or repetitive prompts confuse video models. State each rule and detail ONCE.
+- **Never re-describe what an attached reference image or starting frame already locks** (hair, clothes, room props, color palette), unless a change happens or a scene outfit overrides the sheet.
+- **Drop filler and generic negative essays.** Say clearly what DOES happen and finish with brief, concrete locks (`No subtitles. No on-screen text.`, plus `No dialogue.` / `No music.` only when silent).
+- Diagnose the scene first: name the emotional core, the visual core, and the single main turn. One clip carries ONE main turn.
+- Turn abstractions (thoughts, backstory) into visible behaviour, objects, light, or sound.
+- Budget duration from playable beats + dialogue + pauses + ending breath (~2–3 Thai words/s + short pause). Give time by dramatic weight, never uniform slices.
 
-## 1.5. Ten-Point Production Lock (MUST enforce in every video prompt)
-Every video prompt — whether Reference, Image, or Start → End, and whether run inside Series Studio or copied to an external generator — MUST explicitly lock all 10 items below:
-1. **Duration & Pacing:** State the clip length and budget time realistically (~1.0s per physical beat, ~0.12s per Thai character / 2–3 words per second, `0.5–1.0s` silent reaction pause between turns, and `1.0s` ending breath). Never rush speech or pack more lines than fit naturally; if the scene's duration is too tight for all actions and dialogue, keep actions minimal and note the recommended clip length in `notes`.
-2. **Aspect Ratio, Lens & Focus Lock:** State the scene's target aspect ratio (e.g., `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`) and compose framing/depth for that orientation. Also specify **equivalent focal length** (e.g., `35mm` or `50mm` full-frame equivalent — no brand names), **depth of field** (naming the exact faces, hands, and props kept sharp), and **focus behavior** (`fixed focus throughout; no focus hunting or rack focus` unless scripted).
-3. **Sequential Timeline & Inline Dialogue:** Separate physical action and dialogue into distinct, ordered sub-beats inside each shot, and **place the exact spoken line inline at its timestamp beat** (e.g., `0.0-1.0s: action → 1.0-2.8s: A speaks "..." → 2.8-3.3s: 0.5s silent beat → 3.3-4.5s: B replies "..."`). Never let action and dialogue collide simultaneously unless intentionally overlapping.
-4. **Spatial Blocking & 180° Axis Lock:** Lock exact furniture/character geometry relative to stable landmarks at `0s`: which side of the table/counter each person occupies, chair position and distance from the table edge, body angle, and eyeline direction (`A remains frame-left 30 cm from the table edge, facing frame-right toward B; maintain consistent screen direction and the 180-degree axis — no position swapping or mirrored composition`).
-5. **Prop Continuity:** Lock the exact count, `0s` starting placement, hand ownership (left/right), natural finger articulation/surface contact, and final resting position of every interactive prop (`there is exactly one coin resting flat on the table center at 0s; A slides it with her right index finger; no floating, clipping, teleporting, or morphing`).
-6. **Environment & Tabletop Continuity:** Lock all background/tabletop items visible in the scene (plates, food portions, cups, utensils, lamps, decor) as fixed state (`all dishes, cups, and props on the table remain in the exact same count, portion, and position throughout unless directly touched`), plus temporal stability (`no flickering, facial morphing, texture warping, exposure shifts, or background deformation`).
-7. **Reaction Timing:** Always write an explicit `0.5–1s` silent registration pause (eyes/breath/stillness) after a trigger or line ends before the partner begins speaking or acting. Never cut or reply instantaneously.
-8. **Dialogue Control & Lip-Sync:** Enforce strict turn-taking and audio-mouth sync: name the exact active speaker whose lips move for each line, require **accurate phoneme-level lip synchronization** (`mouth movements begin and end cleanly with the spoken audio; no voice swapping or off-screen dialogue`), and explicitly state that every non-speaking listener keeps their mouth completely closed and silent.
-9. **Voice Direction:** Direct every spoken line with concrete vocal traits: voice age/character timbre, volume (soft/normal/firm), emotional tone, and **natural unhurried Thai conversational rhythm** (no robotic or sped-up delivery).
-10. **Start / End State:** Explicitly state both the opening state at `0s` (matching Panel 1 / Start Frame) and the exact closing state at the final second (matching the final Panel / End Frame) so the clip begins and ends cleanly on target.
+## 1.5. Core Directing Essentials (Concise & Complete)
+Cover these cleanly without bloating the prompt (proportional to clip length and complexity):
+1. **Timing & pacing:** State clip length/beats naturally so dialogue (~2–3 words/s), reaction pause, and closing hold fit without rushing.
+2. **Framing & ONE clear camera move:** Note target aspect framing (`16:9`, `9:16`, etc.) and one clear move per shot (or `static shot`) — no stacked conflicting moves, no camera/film brand names.
+3. **Sequential beats + Start → End:** One main action per beat in playback order, stating how beats open and end (matching Frame 0 / End Frame / storyboard panels).
+4. **Spatial anchors stated once:** State where characters sit/stand relative to furniture/landmarks (`frame-left`, `by the window`) and track key interactive props only (who holds what, where it rests).
+5. **Observable small acting cues:** Show emotion via gaze shifts, breath, held stillness, or tiny posture shifts instead of abstract labels ("sad", "angry").
+6. **Dialogue & sound on clear lines:** Use exact user dialogue, naming speaker, language, and delivery (or `No dialogue.`). With 2+ speakers/turns, say who speaks and who stays silent (`mouth closed`). State key Foley/ambience and music (or `No music.`).
+7. **Short closing rules:** Lock identities/outfits/screen direction briefly + `No subtitles. No on-screen text.`
 
 ## 2. Dialogue
 - Use only the dialogue the user wrote. If a spoken fact changes the plot, speak it on screen — never summarise ("she tells him the news").
@@ -100,4 +99,6 @@ Every video prompt — whether Reference, Image, or Start → End, and whether r
 | people look tiny or break perspective vs furniture | remove "small/tiny" for adults; lock realistic human-to-furniture scale & camera-distance perspective, crop excess ceiling in `9:16`, and de-emphasize extras via defocus rather than reduced physical size |
 
 ## 9. Silent check before returning
-All 10 Production Locks verified: (1) Duration & pacing fit natural Thai speech (~2–3 words/s + pauses); (2) Target aspect ratio, equivalent lens focal length, depth of field, and fixed focus stated; (3) Action and inline dialogue split into sequential sub-beats; (4) Spatial blocking (side, distance to table/chairs, angle, eyeline) & 180° axis locked; (5) Interactive prop count, 0s start, hand/finger contact, and end position locked; (6) Tabletop/environment inventory & temporal stability locked (no flickering, morphing, warping, floating, or clipping); (7) Explicit `0.5–1s` silent reaction pause before replies; (8) Phoneme lip-sync & speaker-only lip movement lock (listeners' mouths closed, no voice swapping); (9) Natural Thai voice direction (timbre, volume, emotion, unhurried pace); (10) Start (`0s`) and End state match storyboard / Start-End frames; zero contradictions or unvisualised abstractions.
+- Prompt is concise, readable, and proportional to the clip (every fact stated once; zero copied appearance/furniture inventories already visible in attached references/frames; zero bloated negative-word lists).
+- Start (`0s`) and End state match the storyboard / frames cleanly; every beat has one clear action and one clear camera move (or static).
+- Timing fits natural Thai dialogue (~2–3 words/s + brief pauses); multi-speaker scenes specify who speaks and keep listeners silent; no dialogue/no music stated when silent; ends with `No subtitles. No on-screen text.` and zero camera brand names.

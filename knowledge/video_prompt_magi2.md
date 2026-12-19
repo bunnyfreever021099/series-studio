@@ -11,16 +11,16 @@ For `sand-ai/magi-2/reference-to-video` on WaveSpeed AI (1080p, 4–30 seconds, 
   - **Character**: bind the character's face, hair, body, and outfit to `@ImageN` (or specify the scene outfit in words if the main sheet has different clothes).
   - **Location / Landmark / Prop**: state how `@ImageN` defines the architecture, lighting, spot details, or object shape/material.
 
-## Structure — Seedance-style headings
-Every `【heading】` on its own line, with one blank line between sections, in this order (drop a section only if it has nothing to say):
-- `【Generation Goal】`: one-line summary of the clip, including target clip duration pacing and target aspect ratio (e.g. `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`) framing goal.
-- `【Visual Style】`: look, lighting, equivalent lens focal length (e.g. `35mm`), depth of field, fixed focus (no focus hunting/rack focus), and target aspect ratio orientation (never write camera/film brand names like ARRI, Sony, Canon, Kodak).
-- `【Reference Asset Roles】`: one asset per line starting with `@Image1`, `@Image2`, ...
-- `【Subjects and Relationships】`: map every character to their `@ImageN`, state fixed **Spatial Blocking & 180° Axis** (side, distance to table/chairs, body angle, eyeline, no position swapping), and lock **Prop & Tabletop Continuity** (exact count and `0s` starting placement of every prop, dish, cup, and object in frame).
-- `【Event Script】`: one whole-second range per line (`0-3s - ...`, `3-8s - ...`), continuous and non-overlapping from `0` to the exact clip length. Separate physical actions and inline dialogue into **sequential sub-beats**; explicitly write **Start state (`0s`)**, **0.5–1s silent reaction pauses** before replies, and **End state** (closing frame matching storyboard/End Frame).
-- `【Emotion】`: emotional arc and observable facial/body expression cues.
-- `【Sound】`: exact spoken dialogue in quotes or `{ }` (or state no speech/narration) with **Voice Direction** (timbre, volume, emotion, natural unhurried Thai conversational rhythm) and **Lip-Sync / Dialogue Control** (phoneme-level lip sync beginning and ending with spoken audio; only active speaker's lips move; listeners keep mouths closed; no voice swapping), plus foley, ambient sound, and music mood.
-- `【Maintain Consistency】`: lock identities, outfits, chair/table distances, 180° screen direction, exact prop counts, tabletop/food items, natural hand/finger anatomy, surface contact, and temporal stability (`no flickering, facial morphing, texture warping, floating, clipping, or background deformation`); end with `No subtitles. No on-screen text.`
+## Structure — Seedance-style headings (Concise, Complete, Clear)
+Keep each section to 1–3 crisp sentences (no padding or re-describing outfits/rooms already shown in `@ImageN`). Every `【heading】` on its own line, with one blank line between sections, in this order (drop an optional section if unneeded):
+- `【Generation Goal】`: one-line summary of the clip, duration pacing, and target aspect ratio framing (`16:9`, `9:16`, etc.).
+- `【Visual Style】`: look, key lighting direction, palette, and one lens/depth feel (never write camera/film brand names like ARRI, Sony, Canon, Kodak).
+- `【Reference Asset Roles】`: one asset per line starting with `@Image1`, `@Image2`, … (state what to keep and ignore).
+- `【Subjects and Relationships】`: map every character to `@ImageN`, state fixed screen side/eyeline (180° axis), and list only key interactive props.
+- `【Event Script】`: one whole-second range per line (`0-3s - ...`, `3-8s - ...`), continuous from `0` to exact clip length. Give each beat one main action + one camera move (or static), opening (`0s`) and closing pose, and observable micro-expressions.
+- `【Emotion】`: emotional arc in visible behaviour.
+- `【Sound】`: dialogue once in quotes or `{ }` with natural speaker delivery and `@AudioN` if attached (or state no speech); when 2+ speakers appear, keep listeners' mouths closed; plus Foley, ambience, and music mood.
+- `【Maintain Consistency】`: brief lock for identities, outfits, prop continuity, and screen direction; end with `No subtitles. No on-screen text.`
 - `【Final Tone】`: one short sentence of mood.
 
 ## Limits

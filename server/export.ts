@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { mkdirSync, readdirSync, statSync, existsSync, rmSync, renameSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import * as D from './db.ts'
+import { mainAudio } from '../shared/mainImage.ts'
 import type { ImageRef } from '../shared/types.ts'
 
 const run = promisify(execFile)
@@ -17,6 +18,7 @@ export interface ExportJob {
   /** 0..1 */
   progress: number
   file: string | null
+  masterAudioName?: string | null
   skipped: string[]
   error: string | null
   startedAt: string
@@ -65,26 +67,42 @@ export function deleteExport(episodeId: string, path: string) {
   return listExports(episodeId)
 }
 
-export function startExport(episodeId: string): ExportJob {
+export function startExport(episodeId: string, opts?: { masterAudioId?: string | null }): ExportJob {
   const ep = D.getEpisode(episodeId)
   if (!ep) throw new Error('ไม่พบตอน')
   if (jobs.get(episodeId)?.status === 'running') throw new Error('กำลัง export ตอนนี้อยู่')
   const clips = episodeClips(episodeId)
   const use = clips.filter((c) => c.path && existsSync(resolve(D.DATA_DIR, c.path)))
   if (!use.length) throw new Error('ยังไม่มีซีนไหนมีวิดีโอ')
+
+  let masterAudioAbs: string | null = null
+  let masterAudioName: string | null = null
+  const maId = typeof opts?.masterAudioId === 'string' && opts.masterAudioId.trim() ? opts.masterAudioId.trim() : null
+  if (maId) {
+    const au = D.getAsset(maId)
+    if (!au || au.seriesId !== ep.seriesId || au.kind !== 'audios') throw new Error('ไม่พบไฟล์เสียงที่เลือกสำหรับ export')
+    const file = mainAudio(au)
+    if (!file?.path) throw new Error(`"${au.name}" ยังไม่มีไฟล์เสียง`)
+    const abs = resolve(D.DATA_DIR, file.path)
+    const root = resolve(D.DATA_DIR, 'series', ep.seriesId)
+    if (!abs.startsWith(root) || !existsSync(abs)) throw new Error(`ไม่พบไฟล์เสียง "${au.name}" บนดิสก์`)
+    masterAudioAbs = abs
+    masterAudioName = au.name
+  }
+
   const job: ExportJob = {
-    episodeId, status: 'running', progress: 0, file: null, error: null, startedAt: new Date().toISOString(),
+    episodeId, status: 'running', progress: 0, file: null, masterAudioName, error: null, startedAt: new Date().toISOString(),
     skipped: clips.filter((c) => !use.includes(c)).map((c) => `ซีน ${c.n} ${c.title}`),
   }
   jobs.set(episodeId, job)
-  void build(ep.seriesId, ep.number, use.map((c) => resolve(D.DATA_DIR, c.path!)), job).catch((e: Error) => {
+  void build(ep.seriesId, ep.number, use.map((c) => resolve(D.DATA_DIR, c.path!)), job, masterAudioAbs).catch((e: Error) => {
     job.status = 'error'
     job.error = e.message
   })
   return job
 }
 
-async function build(seriesId: string, epNumber: number, files: string[], job: ExportJob) {
+async function build(seriesId: string, epNumber: number, files: string[], job: ExportJob, masterAudioAbs?: string | null) {
   const info = await Promise.all(files.map(probe))
   // the frame of the largest clip; every clip fits inside it (even sizes for H.264)
   const big = info.reduce((a, b) => (b.w * b.h > a.w * a.h ? b : a))
@@ -94,23 +112,34 @@ async function build(seriesId: string, epNumber: number, files: string[], job: E
 
   const args: string[] = ['-hide_banner', '-y', '-nostats', '-progress', 'pipe:1']
   files.forEach((f) => args.push('-i', f))
-  // silence for clips without sound, as extra inputs
-  const silentIdx: Record<number, number> = {}
-  info.forEach((p, i) => {
-    if (!p.audio) {
-      silentIdx[i] = files.length + Object.keys(silentIdx).length
-      args.push('-f', 'lavfi', '-t', String(p.dur), '-i', 'anullsrc=r=48000:cl=stereo')
-    }
-  })
   const parts: string[] = []
   const tags = 'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709'
-  info.forEach((p, i) => {
-    parts.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=24,format=yuv420p,${tags}[v${i}]`)
-    const a = p.audio ? `${i}:a` : `${silentIdx[i]}:a`
-    // same length as the picture so sound never drifts across cuts
-    parts.push(`[${a}]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${p.dur.toFixed(3)},asetpts=N/SR/TB[a${i}]`)
-  })
-  parts.push(`${info.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${info.length}:v=1:a=1[v][a]`)
+
+  if (masterAudioAbs) {
+    args.push('-i', masterAudioAbs)
+    const maIdx = files.length
+    info.forEach((_, i) => {
+      parts.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=24,format=yuv420p,${tags}[v${i}]`)
+    })
+    parts.push(`${info.map((_, i) => `[v${i}]`).join('')}concat=n=${info.length}:v=1:a=0[v]`)
+    parts.push(`[${maIdx}:a]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${total.toFixed(3)},asetpts=N/SR/TB[a]`)
+  } else {
+    // silence for clips without sound, as extra inputs
+    const silentIdx: Record<number, number> = {}
+    info.forEach((p, i) => {
+      if (!p.audio) {
+        silentIdx[i] = files.length + Object.keys(silentIdx).length
+        args.push('-f', 'lavfi', '-t', String(p.dur), '-i', 'anullsrc=r=48000:cl=stereo')
+      }
+    })
+    info.forEach((p, i) => {
+      parts.push(`[${i}:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=24,format=yuv420p,${tags}[v${i}]`)
+      const a = p.audio ? `${i}:a` : `${silentIdx[i]}:a`
+      // same length as the picture so sound never drifts across cuts
+      parts.push(`[${a}]aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${p.dur.toFixed(3)},asetpts=N/SR/TB[a${i}]`)
+    })
+    parts.push(`${info.map((_, i) => `[v${i}][a${i}]`).join('')}concat=n=${info.length}:v=1:a=1[v][a]`)
+  }
 
   const dir = join(D.DATA_DIR, 'series', seriesId, 'exports')
   mkdirSync(dir, { recursive: true })
@@ -121,7 +150,7 @@ async function build(seriesId: string, epNumber: number, files: string[], job: E
     '-filter_complex', parts.join(';'), '-map', '[v]', '-map', '[a]',
     '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p',
     '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
-    '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', part,
+    '-c:a', 'aac', '-b:a', masterAudioAbs ? '256k' : '192k', '-movflags', '+faststart', part,
   )
 
   await new Promise<void>((ok, fail) => {

@@ -22,6 +22,7 @@ export const VIDEO_MODELS = [
   { id: 'google/gemini-omni-1.2-flash', label: 'Gemini Omni 1.2 Flash', provider: 'openrouter' as VideoProviderId },
   { id: 'alibaba/wan-3.0', label: 'Wan 3.0', provider: 'openrouter' as VideoProviderId },
   { id: 'sand-ai/magi-2/reference-to-video', label: 'MAGI-2 Reference-to-Video', provider: 'wavespeed' as VideoProviderId },
+  { id: 'alibaba/happywan/reference-to-video', label: 'HappyWan Reference-to-Video', provider: 'wavespeed' as VideoProviderId },
 ] as const
 
 export const imageProviderOf = (modelId: string): ImageProviderId =>

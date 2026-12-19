@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Dialog, Flash, IconButton, Label, Select, Text, TextInput } from '@primer/react'
-import { ChevronDownIcon, ChevronRightIcon, DeviceCameraIcon, ImageIcon, PlusIcon, SparklesFillIcon, TrashIcon, UploadIcon, XIcon } from '@primer/octicons-react'
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, DeviceCameraIcon, ImageIcon, PencilIcon, PlusIcon, SparklesFillIcon, TrashIcon, UploadIcon, XIcon } from '@primer/octicons-react'
 import { Link } from 'react-router-dom'
 import { defaultLandmarkPrompt, landmarkImage, landmarkViews, type LandmarkView } from '../../../shared/mainImage.ts'
-import { viz3dAlbum } from '../../../shared/viz3d.ts'
+import { viz3dAlbum, locationScene3D } from '../../../shared/viz3d.ts'
 import { api, api3, landmarkTarget, thumbProps, type VersionRef } from '../api.ts'
 import { ConfirmDelete } from './dialogs.tsx'
 import { GenerateImageDialog, VersionGallery } from './generate.tsx'
 import { PromptBox } from './suggest.tsx'
+import { SpotCameraDialog, NoScene3D } from './SpotCameraDialog.tsx'
 import type { Asset } from '../../../shared/types.ts'
 
 /**
@@ -30,6 +31,9 @@ export function LandmarkViews({
   const orphans = Object.keys(views).filter((n) => !names.includes(n) && ((views[n].images ?? []).length || (views[n].versions ?? []).length))
   const [open, setOpen] = useState<string | null>(null)
   const [newName, setNewName] = useState('')
+  const [removing, setRemoving] = useState<string | null>(null)
+  const shots = viz3dAlbum(asset).length
+  const has3d = !!locationScene3D(asset)
   const submitAdd = (e: React.FormEvent) => {
     e.preventDefault()
     const clean = newName.trim()
@@ -42,18 +46,20 @@ export function LandmarkViews({
   return (
     <section className="box" id="landmarks">
       <div className="box-header row-between">
-        <span>ภาพ Landmark <span className="muted">(ไม่บังคับ)</span></span>
-        <Text size="small" className="muted">{names.filter((n) => landmarkImage(asset, n)).length}/{names.length} จุดมีภาพ</Text>
+        <span>จุดในสถานที่{names.length > 0 && <span className="muted"> · {names.filter((n) => landmarkImage(asset, n)).length}/{names.length} มีภาพ</span>}</span>
+        <Link to="3d">
+          <Button size="small" leadingVisual={DeviceCameraIcon}>เปิด 3D Viz Studio</Button>
+        </Link>
       </div>
       <div className="box-body">
         <Text as="p" size="small" className="muted box-note">
-          ภาพของจุดใดจุดหนึ่งในสถานที่ ใช้เมื่อฉากต้องการให้เห็นจุดนั้นชัดๆ ซีนที่เลือก landmark นี้จะแนบภาพนี้ไปตอนสร้าง storyboard และวิดีโอด้วย จุดไหนไม่มีภาพก็ใช้ภาพหลักของสถานที่ตามเดิม
+          ใส่จุดเมื่อซีนต้องเห็นจุดนั้นชัดๆ ซีนที่ติ๊กจุดไหน จะส่งภาพของจุดนั้นไปด้วย ถ้าไม่ใส่ ซีนจะใช้ภาพของสถานที่ที่ติ๊กส่งไว้ (หน้าตา ทรง ผัง)
         </Text>
         <Text as="p" size="small" className="muted box-note">
-          ถ้าซีนที่ใช้จุดนี้มี prompt วิดีโออยู่แล้ว ให้สร้าง prompt ใหม่หลังเพิ่มภาพ เพราะลำดับภาพที่แนบ (@img) จะเลื่อนไป
+          {!has3d ? '3D Viz: ยังไม่ได้สร้าง (ไม่ต้องใช้ก็ได้)' : shots ? `3D Viz: บันทึกมุมกล้องไว้ ${shots} มุม ใช้เป็นมุมตั้งต้นตอนสร้างภาพจุดได้` : '3D Viz: มีฉาก 3D แล้ว แต่ยังไม่ได้บันทึกมุมกล้อง'}
         </Text>
         {names.length === 0 ? (
-          <Text size="small" className="muted">ยังไม่มี landmark — เพิ่มชื่อจุดด้านล่าง หรือจัดการรายการทั้งหมดในแท็บ "1. ข้อมูลสถานที่"</Text>
+          <Text size="small" className="muted">ยังไม่มีจุด — เพิ่มชื่อจุดด้านล่าง</Text>
         ) : (
           <ul className="lm-list">
             {names.map((n) => (
@@ -61,22 +67,38 @@ export function LandmarkViews({
                 key={n}
                 asset={asset}
                 name={n}
+                names={names}
                 view={views[n] ?? {}}
                 open={open === n}
                 onToggle={() => setOpen(open === n ? null : n)}
+                onRenamed={(to) => { if (open === n) setOpen(to) }}
+                onRemove={() => setRemoving(n)}
                 onAsset={onAsset}
                 beforeGenerate={beforeGenerate}
               />
             ))}
           </ul>
         )}
+        {removing && (
+          <ConfirmDelete
+            what={`จุด "${removing}"`}
+            detail="ภาพของจุดนี้ (ทั้งที่อัปโหลดและที่สร้าง) จะถูกลบถาวร ซีนที่ติ๊กจุดนี้ไว้จะไม่ส่งภาพของจุดนี้อีก และกล่องภาพของจุดนี้ในกระดาน (canvas) ของซีนจะไม่มีภาพ"
+            onClose={() => setRemoving(null)}
+            onConfirm={async () => {
+              await beforeGenerate()
+              onAsset(await api3.landmark(asset.id, { name: removing, remove: true }))
+              if (open === removing) setOpen(null)
+              setRemoving(null)
+            }}
+          />
+        )}
         {onAddLandmark && (
           <form className="lm-quick-add" onSubmit={submitAdd}>
             <TextInput
               size="small"
-              aria-label="เพิ่มชื่อจุด Landmark ใหม่"
+              aria-label="ชื่อจุดใหม่"
               value={newName}
-              placeholder="เพิ่มชื่อจุด Landmark ใหม่ เช่น โซฟาติดหน้าต่าง"
+              placeholder="ชื่อจุดใหม่ เช่น โซฟาติดหน้าต่าง"
               onChange={(e) => setNewName(e.target.value)}
             />
             <Button type="submit" size="small" leadingVisual={PlusIcon} disabled={!newName.trim()}>
@@ -91,16 +113,37 @@ export function LandmarkViews({
 }
 
 function LandmarkRow({
-  asset, name, view, open, onToggle, onAsset, beforeGenerate,
+  asset, name, names, view, open, onToggle, onRenamed, onRemove, onAsset, beforeGenerate,
 }: {
   asset: Asset
   name: string
+  names: string[]
   view: LandmarkView
   open: boolean
   onToggle: () => void
+  onRenamed: (to: string) => void
+  onRemove: () => void
   onAsset: (a: Asset) => void
   beforeGenerate: () => Promise<void>
 }) {
+  const [renaming, setRenaming] = useState<string | null>(null)
+  const [renameErr, setRenameErr] = useState<string | null>(null)
+  const renameClean = renaming?.trim() ?? ''
+  const renameProblem = renaming === null ? null : !renameClean ? 'ชื่อว่างไม่ได้' : renameClean !== name && names.includes(renameClean) ? 'มีจุดชื่อนี้แล้ว' : null
+  const submitRename = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (renaming === null || renameProblem) return
+    if (renameClean === name) { setRenaming(null); return }
+    setRenameErr(null)
+    try {
+      await beforeGenerate()
+      onAsset(await api3.landmark(asset.id, { name, renameTo: renameClean }))
+      onRenamed(renameClean)
+      setRenaming(null)
+    } catch (x) {
+      setRenameErr((x as Error).message)
+    }
+  }
   const main = landmarkImage(asset, name)
   const target = landmarkTarget(asset.id, name)
   const uploads = view.images ?? []
@@ -109,6 +152,8 @@ function LandmarkRow({
   const [busy, setBusy] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [picking3d, setPicking3d] = useState(false)
+  const [placing, setPlacing] = useState(false)
+  const scene3d = locationScene3D(asset)
   const [dragOver, setDragOver] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const album = viz3dAlbum(asset)
@@ -148,12 +193,34 @@ function LandmarkRow({
 
   return (
     <li className={`lm-row${open ? ' open' : ''}`}>
-      <button type="button" className="lm-head" onClick={onToggle} aria-expanded={open}>
-        {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
-        <span className="lm-thumb">{main ? <img {...thumbProps(main.path, 160)} alt="" /> : <ImageIcon size={16} />}</span>
-        <span className="lm-name">{name}</span>
-        <span className="muted small">{main ? (main.source === 'upload' ? 'ใช้ภาพที่อัปโหลด' : 'ใช้ภาพที่สร้าง') : 'ยังไม่มีภาพ'}</span>
-      </button>
+      {renaming !== null ? (
+        <form className="lm-head lm-rename" onSubmit={submitRename}>
+          <span className="lm-thumb">{main ? <img {...thumbProps(main.path, 160)} alt="" /> : <ImageIcon size={16} />}</span>
+          <TextInput
+            size="small"
+            autoFocus
+            aria-label={`ชื่อใหม่ของ ${name}`}
+            value={renaming}
+            validationStatus={renameProblem ? 'error' : undefined}
+            onChange={(e) => setRenaming(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setRenaming(null) }}
+          />
+          <IconButton type="submit" size="small" icon={CheckIcon} aria-label="บันทึกชื่อ" disabled={!!renameProblem} />
+          <IconButton size="small" variant="invisible" icon={XIcon} aria-label="ยกเลิก" onClick={() => { setRenaming(null); setRenameErr(null) }} />
+          {(renameProblem || renameErr) && <Text size="small" className="attention">{renameProblem ?? renameErr}</Text>}
+        </form>
+      ) : (
+        <div className="lm-headrow">
+          <button type="button" className="lm-head" onClick={onToggle} aria-expanded={open}>
+            {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+            <span className="lm-thumb">{main ? <img {...thumbProps(main.path, 160)} alt="" /> : <ImageIcon size={16} />}</span>
+            <span className="lm-name">{name}</span>
+            <span className="muted small">{main ? 'มีภาพ' : 'ยังไม่มีภาพ'}</span>
+          </button>
+          <IconButton size="small" variant="invisible" icon={PencilIcon} aria-label={`เปลี่ยนชื่อ ${name}`} onClick={() => setRenaming(name)} />
+          <IconButton size="small" variant="invisible" icon={TrashIcon} aria-label={`ลบจุด ${name}`} onClick={onRemove} />
+        </div>
+      )}
       {open && (
         <div
           className={`lm-body dropzone${dragOver ? ' over' : ''}`}
@@ -166,8 +233,8 @@ function LandmarkRow({
             <Button size="small" leadingVisual={UploadIcon} disabled={busy} onClick={() => fileInput.current?.click()}>
               อัปโหลดภาพจุดนี้
             </Button>
-            <Button size="small" leadingVisual={DeviceCameraIcon} disabled={busy} onClick={() => setPicking3d(true)}>
-              {linked3d ? 'เปลี่ยนมุม 3D Viz' : 'เลือกมุมจากอัลบั้ม 3D Viz'}
+            <Button size="small" leadingVisual={DeviceCameraIcon} disabled={busy} onClick={async () => { await beforeGenerate(); setPlacing(true) }}>
+              {linked3d ? 'เปลี่ยนมุมกล้อง' : 'วางกล้องบนผัง'}
             </Button>
             <Button
               size="small"
@@ -179,16 +246,26 @@ function LandmarkRow({
                 setGenerating(true)
               }}
             >
-              สร้างภาพ landmark
+              สร้างภาพจุดนี้
             </Button>
             <Text size="small" className="muted">หรือลากรูปมาวางในกรอบนี้</Text>
           </div>
+          {album.length > 0 && (
+            <Button size="small" variant="invisible" className="lm-album-link" disabled={busy} onClick={() => setPicking3d(true)}>
+              หรือเลือกมุมกล้องจากอัลบั้ม 3D ({album.length} ภาพ)
+            </Button>
+          )}
+          {placing && (scene3d ? (
+            <SpotCameraDialog asset={asset} spot={name} scene3d={scene3d} linked={view.viz3dRef} onAsset={onAsset} onClose={() => setPlacing(false)} />
+          ) : (
+            <NoScene3D onClose={() => setPlacing(false)} />
+          ))}
           {linked3d && (
             <div className="lm-viz3d-chip">
               <img {...thumbProps(linked3d.path, 160)} alt={linked3d.name} />
               <div className="grow">
-                <Text size="small" weight="semibold">มุมกล้อง 3D ที่ผูกไว้: {linked3d.name}</Text>
-                <Text as="div" size="small" className="muted">ตอนกดสร้างภาพ landmark จะแนบภาพ 3D นี้เพื่อให้มุมกล้องและตำแหน่งตรงกัน</Text>
+                <Text size="small" weight="semibold">มุมกล้องของจุดนี้: {linked3d.name}</Text>
+                <Text as="div" size="small" className="muted">ตอนกดสร้างภาพจุดนี้ จะแนบภาพ 3D นี้เพื่อให้มุมกล้องและตำแหน่งตรงกัน</Text>
               </div>
               <IconButton
                 size="small"
@@ -201,7 +278,7 @@ function LandmarkRow({
           )}
           <input ref={fileInput} type="file" accept="image/*" multiple hidden onChange={(e) => { upload([...(e.target.files ?? [])]); e.target.value = '' }} />
           <PromptBox
-            label="Prompt ภาษาอังกฤษสำหรับสร้างภาพจุดนี้ (เว้นว่าง = ใช้ prompt ตั้งต้นที่เห็นจาง ๆ)"
+            label="Prompt ภาษาอังกฤษสำหรับสร้างภาพจุดนี้ (เว้นว่าง = ใช้ prompt ตั้งต้นที่เห็นจางๆ)"
             value={prompt}
             rows={5}
             placeholder={defaultLandmarkPrompt(asset, name)}
@@ -211,7 +288,7 @@ function LandmarkRow({
               timer.current = setTimeout(() => void savePrompt(v), 700)
             }}
           />
-          <Text as="p" size="small" className="muted">ตอนสร้างจะแนบภาพหลักของสถานที่ และภาพที่อัปโหลดของจุดนี้ไปด้วย เพื่อให้หน้าตาเข้ากับสถานที่เดิม</Text>
+          <Text as="p" size="small" className="muted">ตอนสร้างจะแนบภาพหน้าตาของสถานที่ (ถ้าไม่มี ใช้ภาพทรง) และภาพที่อัปโหลดของจุดนี้ไปด้วย เพื่อให้หน้าตาเข้ากับสถานที่เดิม</Text>
           <VersionGallery
             versions={all}
             active={main?.path}
@@ -285,8 +362,8 @@ function Orphans({ asset, orphans, names, onAsset }: { asset: Asset; orphans: st
   const free = names.filter((n) => !landmarkImage(asset, n))
   return (
     <div className="lm-orphans">
-      <Text as="div" weight="semibold" size="small">ภาพของ landmark ที่ไม่อยู่ในรายการแล้ว</Text>
-      <Text as="p" size="small" className="muted">ถ้าเปลี่ยนชื่อ landmark ให้ย้ายภาพไปที่ชื่อใหม่ ถ้าไม่ใช้แล้วลบได้</Text>
+      <Text as="div" weight="semibold" size="small">ภาพของจุดที่ไม่อยู่ในรายการแล้ว</Text>
+      <Text as="p" size="small" className="muted">ย้ายภาพไปที่จุดที่ยังไม่มีภาพ หรือลบถ้าไม่ใช้แล้ว</Text>
       {err && <Flash variant="danger">{err}</Flash>}
       {orphans.map((o) => {
         const m = landmarkImage(asset, o)

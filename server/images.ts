@@ -10,12 +10,12 @@ import { secrets } from './secrets.ts'
 import { getSettings, imageProviderOf, type ImageProviderId } from './settings.ts'
 import { placeholderPng } from './png.ts'
 import type { ImageRef, Scene } from '../shared/types.ts'
-import { normalizeLocationImageMode, normalizeVideoMode } from '../shared/validate.ts'
-import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, castImage, sceneOutfit, defaultOutfitPrompt } from '../shared/mainImage.ts'
+import { normalizeVideoMode } from '../shared/validate.ts'
+import { mainImage, landmarkImage, landmarkViews, defaultLandmarkPrompt, locationImageKind, locationSheetKind, castImage, sceneOutfit, defaultOutfitPrompt, sceneLocSend, locLayerImage, locLayerPrompt, locImageKind, LOC_LAYERS, isGenLocKind } from '../shared/mainImage.ts'
 import { parseSceneCanvas, type CanvasImageOverride, type CanvasRefInput, type SceneCanvas } from '../shared/canvas.ts'
 import { viz3dAlbum } from '../shared/viz3d.ts'
 import * as OF from './outfits.ts'
-import { sceneLayout, sheetStyle } from '../shared/storyboardLayout.ts'
+import { sceneLayout, sheetStyle, scenePick } from '../shared/storyboardLayout.ts'
 import { stripCaptions } from './stripCaptions.ts'
 import * as LM from './landmarks.ts'
 import { CHATGPT_IMAGE, CHATGPT_MAX_REFS, generateChatGPTImage } from './chatgpt-image.ts'
@@ -111,24 +111,28 @@ function collectSceneAssetRefs(sc: Scene, warnings: string[]) {
   const refs: { path: string; name: string }[] = []
   const legend: string[] = []
   const KIND = { characters: 'character', locations: 'location', props: 'prop', audios: 'audio' } as const
-  const locMode = normalizeLocationImageMode(sc.data.locationImageMode)
   for (const a of scAssets) {
     if (a.kind === 'locations') {
-      if (locMode !== 'landmark') {
-        const m = mainImage(a)
+      // the layer pictures the scene sends (ticked in the scene's location section), in fixed order: look, isometric, plan
+      const send = sceneLocSend(sc, a)
+      for (const layer of LOC_LAYERS) {
+        if (!send[layer]) continue
+        const m = locLayerImage(a, layer)
         if (!m) {
-          warnings.push(`${a.name} ยังไม่มีภาพหลัก — จะวาดจากคำบรรยายอย่างเดียว`)
-        } else {
-          refs.push({ path: m.path, name: a.name })
-          legend.push(
-            locationImageKind(a) === 'layout'
-              ? `Image ${refs.length}: location "${a.name}" (isometric layout map — preserve exact geometry and object placement, not the camera view)`
-              : `Image ${refs.length}: location "${a.name}" (preserve exact layout, object contact, and relative scale; do not mirror)`,
-          )
+          if (layer === 'look') warnings.push(`${a.name} ยังไม่มีภาพหน้าตา — จะวาดจากคำบรรยายอย่างเดียว`)
+          continue
         }
+        refs.push({ path: m.path, name: layer === 'look' ? a.name : `${a.name} · ${layer === 'iso' ? 'ภาพทรง' : 'ผัง'}` })
+        legend.push(
+          layer === 'iso'
+            ? `Image ${refs.length}: location "${a.name}" (isometric layout map — preserve exact geometry and object placement, not the camera view)`
+            : layer === 'plan'
+              ? `Image ${refs.length}: location "${a.name}" (top-down plan seen from directly above — where things are and which way they face, not the camera view)`
+              : `Image ${refs.length}: location "${a.name}" (preserve exact layout, object contact, and relative scale; do not mirror)`,
+        )
       }
       let attachedLandmarks = 0
-      if (locMode !== 'main') {
+      {
         for (const lm of sc.landmarks) {
           const p = landmarkImage(a, lm)
           if (!p) continue
@@ -139,8 +143,8 @@ function collectSceneAssetRefs(sc: Scene, warnings: string[]) {
           )
         }
       }
-      if (locMode === 'landmark' && attachedLandmarks === 0) {
-        warnings.push(`${a.name}: เลือกใช้ภาพ Landmark อย่างเดียว แต่ยังไม่ได้เลือก Landmark ที่มีภาพ`)
+      if (!LOC_LAYERS.some((l) => send[l]) && attachedLandmarks === 0) {
+        warnings.push(`${a.name}: ไม่ได้ส่งภาพของสถานที่เลย (ไม่ได้ติ๊กส่งภาพชั้นไหน และไม่มีจุดที่ส่งรูป)`)
       }
       continue
     }
@@ -195,6 +199,7 @@ function lastActual(model: string, key: string) {
 }
 
 // ---------- what to generate for a target ----------
+
 export interface ImagePlan {
   targetKind: Target
   targetId: string
@@ -208,6 +213,8 @@ export interface ImagePlan {
   aspect: string
   quality?: string
   resolution?: string
+  /** location picture: made as a map ('layout') or an atmosphere picture ('photo') */
+  locKind?: 'layout' | 'photo'
   refs: { path: string; name: string }[]
   droppedRefs: number
   /** non-blocking notes, e.g. scene assets with no main image */
@@ -278,7 +285,9 @@ function buildCanvasStoryboardRefs(
       legend.push(
         r.locationKind === 'layout'
           ? `Image ${n}: location "${r.name}" (isometric layout map — preserve exact geometry and object placement, not the camera view)`
-          : `Image ${n}: location "${r.name}" (preserve exact layout, object contact, and relative scale; do not mirror)`,
+          : r.locationKind === 'plan'
+            ? `Image ${n}: location "${r.name}" (top-down plan seen from directly above — where things are and which way they face, not the camera view)`
+            : `Image ${n}: location "${r.name}" (preserve exact layout, object contact, and relative scale; do not mirror)`,
       )
     } else if (r.kind === 'landmark') {
       legend.push(
@@ -305,6 +314,7 @@ export function planImage(targetKind: Target, targetId: string, canvas?: CanvasI
   const warnings: string[] = []
   let seriesId: string, prompt: string, title: string, purpose: ImagePlan['purpose'], refs: { path: string; name: string }[]
   let aspect = '16:9'
+  let locKind: 'layout' | 'photo' | null = null
 
   if (targetKind === 'landmark') {
     const { asset: a, name } = LM.parseLandmarkTarget(targetId)
@@ -365,6 +375,14 @@ export function planImage(targetKind: Target, targetId: string, canvas?: CanvasI
     title = `${a.kind === 'characters' ? 'sheet ตัวละคร' : a.kind === 'locations' ? 'location sheet' : 'sheet พร็อพ'} · ${a.name}`
     prompt = String(a.data.sheetPrompt ?? '').trim()
     refs = a.images.map((i) => ({ path: i.path, name: i.name })) // user-uploaded reference photos
+    if (a.kind === 'locations') {
+      // the layer being made (look or isometric, set by the tab the user generates from) has its own prompt;
+      // the uploads stay its reference photos as before (plan uploads are not photos of the place, so they are left out)
+      locKind = locationSheetKind(a)
+      title = `${locKind === 'layout' ? 'ภาพทรง (isometric)' : 'ภาพหน้าตา'} · ${a.name}`
+      prompt = locLayerPrompt(a, locKind).trim()
+      refs = a.images.filter((i) => locImageKind(a, i.path) !== 'plan').map((i) => ({ path: i.path, name: i.name }))
+    }
   } else if (targetKind === 'frame') {
     const { scene: sc, slot } = parseFrameTarget(targetId)
     const ep = D.getEpisode(sc.episodeId)!
@@ -423,7 +441,7 @@ export function planImage(targetKind: Target, targetId: string, canvas?: CanvasI
     aspect = String(D.getSeries(seriesId)?.data.aspect ?? '16:9')
     if (!isCanvasFrame) {
       // the grid this scene's storyboard should have; a prompt with another number of panels gets a warning (not blocked)
-      const layoutScene = canvas ? { duration: sc.duration, data: { storyboardLayout: canvas.layout || undefined } } : sc
+      const layoutScene = canvas ? { duration: sc.duration, data: { storyboardLayout: canvas.layout || undefined, shotCount: sc.data.shotCount } } : sc
       const { layout, note } = sceneLayout(layoutScene, s.videoModel)
       if (note) warnings.push(note)
       const written = Math.max(0, ...[...prompt.matchAll(/^\s*panel\s+(\d+)\s*[:.]/gim)].map((m) => Number(m[1])))
@@ -451,7 +469,7 @@ export function planImage(targetKind: Target, targetId: string, canvas?: CanvasI
       prompt = [
         isCanvasFrame
           ? 'Reference images (copy each character\'s exact face, hair, and outfit from their character image; preserve exact spatial layout, object contact, and relative scale from the location/landmark image — adjust only the camera, never move, resize, or mirror the layout; crop distant room/environment edges out of frame in medium/close-up shots so the background stays at true 1:1 scale; render as ONE single cinematic still frame matching the series visual style — NO storyboard grid, NO split panels, NO text or captions):'
-          : `Reference images (copy each character's shapes, proportions, hairstyle, and outfit silhouette; preserve exact spatial layout, object contact, and relative scale from the location/landmark image — adjust only the camera, never move, resize, or mirror the layout; still draw everything as ${sheetStyle(s.videoModel).look}):`,
+          : `Reference images (copy each character's shapes, proportions, hairstyle, and outfit silhouette; preserve exact spatial layout, object contact, and relative scale from the location/landmark image — adjust only the camera, never move, resize, or mirror the layout; still render everything as ${sheetStyle(s.videoModel, scenePick(sc)).look}):`,
         ...legend,
         '',
         prompt,
@@ -479,7 +497,7 @@ export function planImage(targetKind: Target, targetId: string, canvas?: CanvasI
   }
   return {
     targetKind, targetId, seriesId, purpose, title, provider, model: s.imageModel,
-    modelLabel: s.imageModel, prompt, aspect, quality, resolution, refs: usable, droppedRefs,
+    modelLabel: s.imageModel, prompt, aspect, quality, resolution, ...(locKind ? { locKind } : {}), refs: usable, droppedRefs,
     estimate: { usd, basis }, mock: s.mockGeneration, hasKey, problems, warnings,
   }
 }
@@ -495,6 +513,7 @@ export function startImage(targetKind: Target, targetId: string, confirmedPrompt
   const params: Record<string, unknown> = { aspect: plan.aspect }
   if (plan.quality) params.quality = plan.quality
   if (plan.resolution) params.resolution = plan.resolution
+  if (plan.locKind) params.locKind = plan.locKind
   if (targetKind === 'scene') {
     if (!canvas) params.promptVersion = H.versionForGeneration(targetId, 'storyboardPrompt')
     else params.canvasNodeId = canvas.nodeId
@@ -504,8 +523,8 @@ export function startImage(targetKind: Target, targetId: string, confirmedPrompt
     } else {
       // the sheet's style (from the video model) and grid: captioned sheets get a no-text copy for the video model
       const sc = D.getScene(targetId)!
-      const layoutScene = canvas ? { duration: sc.duration, data: { storyboardLayout: canvas.layout || undefined } } : sc
-      params.caption = sheetStyle(getSettings().videoModel).caption
+      const layoutScene = canvas ? { duration: sc.duration, data: { storyboardLayout: canvas.layout || undefined, shotCount: sc.data.shotCount } } : sc
+      params.caption = sheetStyle(getSettings().videoModel, scenePick(sc)).caption
       params.gridRows = sceneLayout(layoutScene, getSettings().videoModel).layout.rows
     }
   }
@@ -656,6 +675,8 @@ async function run(id: string, plan: ImagePlan) {
     mock: plan.mock,
     ...(canvasNodeId ? { canvasNodeId } : {}),
     ...(plan.targetKind === 'scene' ? { promptVersion: (gp.promptVersion as number | null | undefined) ?? null } : {}),
+    // a location picture remembers what it was made as (map or atmosphere picture), chosen before generating
+    ...(plan.targetKind === 'asset' && isGenLocKind(gp.locKind) ? { locKind: gp.locKind } : {}),
   }
   // a storyboard with caption strips: also save a copy without them; the video model gets that one
   if (plan.targetKind === 'scene' && gp.caption && !plan.mock) {

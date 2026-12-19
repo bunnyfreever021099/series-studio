@@ -1,8 +1,8 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Button, Checkbox, Dialog, Flash, FormControl, Spinner, Text, Textarea } from '@primer/react'
 import { CopyIcon, CheckIcon, AlertIcon, XCircleFillIcon, CheckCircleFillIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { Link } from 'react-router-dom'
-import { api2, type AssetSuggestion, type SceneSuggestion } from '../api.ts'
+import { api2, thumbProps, type AssetSuggestion, type SceneSuggestion, type PartRef, type CanvasSuggestResponse } from '../api.ts'
 import { ASSET_META, type AssetKind } from '../../../shared/fields.ts'
 import { normalizeVideoMode, refTag, type ValidationResult } from '../../../shared/validate.ts'
 import type { Data } from '../../../shared/types.ts'
@@ -65,7 +65,8 @@ export function SuggestAssetDialog({
   }
 
   const apply = () => {
-    const patch: Data = { sheetPrompt: prompt }
+    // a location whose picture kind is not chosen yet gets no prompt from the AI: keep the one already there
+    const patch: Data = prompt.trim() ? { sheetPrompt: prompt } : {}
     for (const [k, on] of Object.entries(pick)) if (on && res) patch[k] = res.fields[k]
     const newLm = Object.entries(landmarks).filter(([, on]) => on).map(([l]) => l)
     // follow: add to the user's landmarks · fresh: the ticked set replaces them
@@ -165,7 +166,7 @@ export function SuggestAssetDialog({
               </section>
             )}
             <FormControl>
-              <FormControl.Label>Prompt สำหรับสร้าง sheet (แก้ได้)</FormControl.Label>
+              <FormControl.Label>{kind === 'locations' ? `Prompt สำหรับสร้างภาพ${current.sheetKind === 'layout' ? 'ทรง (Isometric)' : 'หน้าตา (Master Image)'} · แก้ได้` : 'Prompt สำหรับสร้าง sheet (แก้ได้)'}</FormControl.Label>
               <Textarea block rows={10} className="mono-area" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
             </FormControl>
           </>
@@ -404,15 +405,125 @@ export function SuggestSceneDialog({
   )
 }
 
+const PART_KIND: Record<string, string> = {
+  storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของซีนก่อน', character: 'ตัวละคร', location: 'ภาพหน้าตาสถานที่', landmark: 'จุด', prop: 'พร็อพ', custom: 'ภาพอื่น',
+}
+const partKind = (r: { kind: string; layer?: string }) =>
+  r.kind === 'location' && r.layer ? (r.layer === 'iso' ? 'ภาพทรงสถานที่' : 'ผังสถานที่') : (PART_KIND[r.kind] ?? r.kind)
+
+/**
+ * Write ONE prompt of the scene (video or storyboard) on its own. The user picks which images the AI looks at and
+ * writes about; the images switched off are saved on the scene (data.refOff) so the clip is made with the same set.
+ */
+export function SuggestPartDialog({
+  sceneId, target, onSetOff, onApply, onClose,
+}: {
+  sceneId: string
+  target: 'video' | 'storyboard'
+  /** save the keys of the images switched off (before the AI is asked) */
+  onSetOff: (off: string[]) => Promise<void>
+  onApply: (prompt: string) => void
+  onClose: () => void
+}) {
+  const [refs, setRefs] = useState<PartRef[] | null>(null)
+  const [on, setOn] = useState<Record<string, boolean>>({})
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [res, setRes] = useState<CanvasSuggestResponse | null>(null)
+  const [text, setText] = useState('')
+  const title = target === 'video' ? 'วิดีโอ' : 'storyboard'
+
+  useEffect(() => {
+    let live = true
+    api2.scenePartRefs(sceneId)
+      .then((r) => {
+        if (!live) return
+        setRefs(r)
+        setOn(Object.fromEntries(r.map((x) => [x.key, x.on])))
+      })
+      .catch((e: Error) => live && setErr(e.message))
+    return () => { live = false }
+  }, [sceneId])
+
+  const shown = (refs ?? []).filter((r) => !(target === 'storyboard' && r.kind === 'storyboard'))
+  const usedCount = shown.filter((r) => on[r.key]).length
+
+  const run = async () => {
+    if (!refs) return
+    setBusy(true)
+    setErr(null)
+    setRes(null)
+    try {
+      await onSetOff(refs.filter((r) => !on[r.key]).map((r) => r.key))
+      const r = await api2.suggestPart(sceneId, { target, note: note.trim() || undefined })
+      setRes(r)
+      setText((target === 'video' ? r.videoPrompt : r.storyboardPrompt) ?? '')
+    } catch (e) {
+      setErr((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog title={`ให้ AI เขียน prompt ${title} อย่างเดียว`} width="large" onClose={onClose} footerButtons={[
+      { buttonType: 'default', content: 'ปิด', onClick: onClose },
+      { buttonType: 'default', content: 'บันทึกภาพที่เลือก', disabled: busy || !refs, onClick: async () => { if (!refs) return; await onSetOff(refs.filter((r) => !on[r.key]).map((r) => r.key)); onClose() } },
+      { buttonType: 'default', content: res ? 'เขียนใหม่' : 'ให้ AI เขียน', disabled: busy || !refs, onClick: () => void run() },
+      ...(res ? [{ buttonType: 'primary' as const, content: 'ใช้ prompt นี้', disabled: !text.trim(), onClick: () => { onApply(text.trim()); onClose() } }] : []),
+    ]}>
+      <div className="suggest-body">
+        <Text as="p" className="muted">
+          เขียนเฉพาะ prompt {title} (ไม่แตะ Mood, การแสดง และ prompt ส่วนอื่น) · เลือกภาพที่ AI จะดูและเขียนถึง
+        </Text>
+        <fieldset className="suggest-fieldset">
+          <legend className="small">ภาพที่ใช้ ({usedCount}/{shown.length})</legend>
+          {!refs && !err && <Text className="muted"><Spinner size="small" /> กำลังโหลดภาพ…</Text>}
+          {shown.map((r) => (
+            <label key={r.key} className="suggest-row">
+              <Checkbox checked={!!on[r.key]} onChange={(e) => setOn({ ...on, [r.key]: e.target.checked })} />
+              <span className="chip-thumb">{r.path ? <img {...thumbProps(r.path, 160)} alt="" /> : null}</span>
+              <span className="suggest-key">{partKind(r)}{r.kind !== 'storyboard' && r.kind !== 'prevframe' ? ` · ${r.name}` : ''}</span>
+              {!r.path && <Text size="small" className="muted">ไม่มีภาพ — ใช้แค่ชื่อ</Text>}
+            </label>
+          ))}
+        </fieldset>
+        <Text as="p" size="small" className="muted">
+          ภาพที่ไม่ติ๊กจะไม่ถูกส่งให้ AI และไม่ถูกแนบตอนสร้างวิดีโอของซีนนี้ · ภาพของสถานที่ (หน้าตา ทรง ผัง) และรูปของจุด คือช่องเดียวกับช่อง “ส่ง…” ในส่วนสถานที่ของแท็บ 1 (เอาติ๊กรูปจุดออก จุดนั้นยังอยู่ในซีน) · กด “บันทึกภาพที่เลือก” เพื่อเปลี่ยนเฉพาะภาพ โดยไม่ให้ AI เขียน prompt ใหม่
+        </Text>
+        <FormControl>
+          <FormControl.Label>บอก AI เพิ่ม (ไม่บังคับ)</FormControl.Label>
+          <Textarea block rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="เช่น เปิดด้วยช็อตกว้าง จบที่ close-up · ตัดให้สั้นลง" />
+        </FormControl>
+        {busy && <Text className="muted"><Spinner size="small" /> กำลังถาม AI และตรวจ prompt… (ราว 20–60 วินาที)</Text>}
+        {err && <AiError message={err} />}
+        {res && (
+          <>
+            {res.notes && <Text as="p" className="muted">{res.notes}</Text>}
+            <PromptBox
+              label={target === 'video' ? `Prompt วิดีโอ (${text.trim() ? text.trim().split(/\s+/).length : 0} คำ)` : `Prompt storyboard${res.panels ? ` (${res.panels} ช่อง)` : ''}`}
+              value={text}
+              onChange={setText}
+              rows={target === 'video' ? 12 : 8}
+            />
+            {res.validation && <ValidationView v={res.validation} />}
+          </>
+        )}
+      </div>
+    </Dialog>
+  )
+}
+
 /** model: the video model in Settings — decides how the prompt names each image (@img3 / Image 3 / in words) */
-export function RefList({ refs, model = '' }: { refs: { n: number; kind: string; name: string }[]; model?: string }) {
-  const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหลักสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ', custom: 'ภาพอ้างอิงเพิ่มเติม' }
+export function RefList({ refs, model = '' }: { refs: { n: number; kind: string; name: string; layer?: string }[]; model?: string }) {
+  const kindTh: Record<string, string> = { storyboard: 'storyboard', prevframe: 'เฟรมสุดท้ายของ', character: 'ภาพหลักตัวละคร', location: 'ภาพหน้าตาสถานที่', landmark: 'ภาพ landmark', prop: 'ภาพหลักพร็อพ', custom: 'ภาพอ้างอิงเพิ่มเติม' }
   return (
     <div className="ref-list">
-      <Text size="small" weight="semibold">ไฟล์ที่จะแนบตอนเจน (ตามลำดับ):</Text>
+      <Text size="small" weight="semibold">ภาพที่ส่งไป:</Text>
       {refs.map((r) => (
         <span key={r.n} className="ref-chip">
-          <b>{refTag(model, r.n) ?? `ภาพที่ ${r.n}`}</b> {kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
+          <b>{refTag(model, r.n) ?? `ภาพที่ ${r.n}`}</b> {r.kind === 'location' && r.layer ? (r.layer === 'iso' ? 'ภาพทรงสถานที่' : 'ผังสถานที่') : kindTh[r.kind]}{r.kind === 'prevframe' ? ` ${r.name}` : r.kind !== 'storyboard' ? ` · ${r.name}` : ''}
         </span>
       ))}
     </div>
@@ -453,7 +564,7 @@ export function ValidationView({ v }: { v: ValidationResult }) {
   if (!v.errors.length && !v.warnings.length)
     return (
       <Text className="success" size="small">
-        <CheckCircleFillIcon /> ตัวตรวจ prompt: ผ่านกฎ MUST ทุกข้อ
+        <CheckCircleFillIcon /> prompt ผ่านการตรวจครบ
       </Text>
     )
   return (

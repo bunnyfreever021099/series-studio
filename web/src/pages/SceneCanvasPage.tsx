@@ -49,6 +49,7 @@ import {
   type CanvasVideoNode,
   type SceneCanvas,
 } from '../../../shared/canvas.ts'
+import { isMvProject, sceneHasSongAudio } from '../../../shared/fields.ts'
 import { normalizeVideoMode } from '../../../shared/validate.ts'
 import type { Scene } from '../../../shared/types.ts'
 
@@ -123,6 +124,7 @@ function SceneCanvasInner() {
     [series.id],
   )
   const { data: videoModel } = useLoad(() => api2.settings().then((r) => r.settings.videoModel), [])
+  const { data: audioAssets } = useLoad(() => api.listAssets(series.id, 'audios'), [series.id])
   const [gens, setGens] = useState<(Generation & { params: Record<string, unknown> })[]>([])
   const reloadGens = useCallback(
     () => api4.sceneGenerations(scid).then(setGens).catch(() => undefined),
@@ -397,12 +399,18 @@ function SceneCanvasInner() {
     }
   }
 
+  const isMv = useMemo(() => {
+    const audioById = Object.fromEntries((audioAssets ?? []).map((a) => [a.id, a]))
+    return isMvProject(series.data) || (scene ? sceneHasSongAudio(scene.audioIds, audioById) : false)
+  }, [series.data, audioAssets, scene])
+
   const actions = useMemo<CanvasActions | null>(() => {
     if (!scene || !pools) return null
     return {
       seriesId: series.id,
       scene,
       pools,
+      isMv,
       videoModel: videoModel ?? '',
       canvas,
       runningGens,
@@ -461,7 +469,7 @@ function SceneCanvasInner() {
         window.dispatchEvent(new Event(DATA_CHANGED))
       },
     }
-  }, [series.id, scene, pools, videoModel, canvas, runningGens, updateCanvas, save, setScenes])
+  }, [series.id, scene, pools, isMv, videoModel, canvas, runningGens, updateCanvas, save, setScenes])
 
   const err = scErr ?? poolErr
   if (err) {

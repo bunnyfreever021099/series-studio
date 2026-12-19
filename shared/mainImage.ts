@@ -5,7 +5,9 @@ import type { Asset, AudioRef, ImageRef } from './types.ts'
  * The user picks it (data.activeSheet) from either the uploaded reference images or the generated sheets.
  * Without a pick: the newest generated sheet, else the first uploaded image, else none.
  */
-export function mainImage(a: Pick<Asset, 'images' | 'data'>): { path: string; source: 'upload' | 'sheet' } | null {
+export function mainImage(a: Pick<Asset, 'images' | 'data'> & { kind?: string }): { path: string; source: 'upload' | 'sheet' } | null {
+  // a location is shown by its look picture (Master), else its isometric picture — see the layers below
+  if (a.kind === 'locations') return locLayerImage(a, 'look') ?? locLayerImage(a, 'iso')
   const sheets = (a.data.sheets as ImageRef[] | undefined) ?? []
   const picked = a.data.activeSheet as string | undefined
   if (picked && sheets.some((v) => v.path === picked)) return { path: picked, source: 'sheet' }
@@ -15,18 +17,89 @@ export function mainImage(a: Pick<Asset, 'images' | 'data'>): { path: string; so
   return null
 }
 
-/**
- * What a location's main image is: 'layout' = an isometric location sheet (a map of the place, never a background),
- * 'photo' = a normal picture of the place (its real look; may be used as it is, landmarks optional).
- * The user can set it (data.mainImageKind); otherwise uploads count as photos and generated sheets as layouts.
- */
-export function locationImageKind(a: Pick<Asset, 'images' | 'data'>): 'layout' | 'photo' | null {
-  const m = mainImage(a)
-  if (!m) return null
-  const set = a.data.mainImageKind
-  if (set === 'layout' || set === 'photo') return set
-  return m.source === 'upload' ? 'photo' : 'layout'
+// ---------------------------------------------------------------- location layers
+// A location has three picture layers (plus the spot cameras):
+//   look = Master Image: what it looks like — materials, colours, light ('photo' pictures)
+//   iso  = Isometric: shapes, heights, how things relate in space ('layout' pictures)
+//   plan = Spatial Map: positions, distances, directions seen from above ('plan' pictures; uploaded or drawn from the 3D scene)
+// Every picture of the location (uploads in a.images, generated ones in data.sheets) belongs to one layer:
+// data.imageKinds[path] (the user's / the tab's choice), else the kind a generated one was made as (its locKind),
+// else the old guess (uploads = photo, generated = layout). Each layer has its own picked picture (data.locPicks).
+
+export type LocationImageKind = 'layout' | 'photo' | 'plan'
+export type LocLayer = 'look' | 'iso' | 'plan'
+export const LOC_LAYERS: LocLayer[] = ['look', 'iso', 'plan']
+export const LAYER_KIND: Record<LocLayer, LocationImageKind> = { look: 'photo', iso: 'layout', plan: 'plan' }
+export const KIND_LAYER: Record<LocationImageKind, LocLayer> = { photo: 'look', layout: 'iso', plan: 'plan' }
+const isLocKind = (v: unknown): v is LocationImageKind => v === 'layout' || v === 'photo' || v === 'plan'
+/** the kinds a picture can be generated as (a plan is uploaded or drawn from 3D, never generated) */
+export const isGenLocKind = (v: unknown): v is 'layout' | 'photo' => v === 'layout' || v === 'photo'
+
+/** Which layer one picture of a location belongs to (as its kind). */
+export function locImageKind(a: Pick<Asset, 'images' | 'data'>, path: string): LocationImageKind {
+  const chosen = (a.data.imageKinds as Record<string, unknown> | undefined)?.[path]
+  if (isLocKind(chosen)) return chosen
+  const made = ((a.data.sheets as (ImageRef & { locKind?: unknown })[] | undefined) ?? []).find((v) => v.path === path)?.locKind
+  if (isLocKind(made)) return made
+  return a.images.some((i) => i.path === path) ? 'photo' : 'layout'
 }
+
+/** The pictures of one layer: uploads and generated ones. */
+export function locLayerImages(a: Pick<Asset, 'images' | 'data'>, layer: LocLayer): { uploads: ImageRef[]; sheets: ImageRef[] } {
+  const k = LAYER_KIND[layer]
+  const sheets = ((a.data.sheets as ImageRef[] | undefined) ?? []).filter((v) => locImageKind(a, v.path) === k)
+  const uploads = a.images.filter((v) => locImageKind(a, v.path) === k)
+  return { uploads, sheets }
+}
+
+/** The picture that stands for one layer: its pick, else the newest generated one, else the first upload, else none. */
+export function locLayerImage(a: Pick<Asset, 'images' | 'data'>, layer: LocLayer): { path: string; source: 'upload' | 'sheet' } | null {
+  const { uploads, sheets } = locLayerImages(a, layer)
+  const picks = (a.data.locPicks as Partial<Record<LocLayer, string>> | undefined) ?? {}
+  // older data: one pick for the whole location (activeSheet) — it still counts for the layer it belongs to
+  for (const picked of [picks[layer], a.data.activeSheet as string | undefined]) {
+    if (picked && sheets.some((v) => v.path === picked)) return { path: picked, source: 'sheet' }
+    if (picked && uploads.some((v) => v.path === picked)) return { path: picked, source: 'upload' }
+  }
+  if (sheets.length) return { path: sheets[sheets.length - 1].path, source: 'sheet' }
+  if (uploads.length) return { path: uploads[0].path, source: 'upload' }
+  return null
+}
+
+/** The layer of the picture that stands for the location (look, else iso), or null without one. */
+export function locationMainLayer(a: Pick<Asset, 'images' | 'data'>): LocLayer | null {
+  return locLayerImage(a, 'look') ? 'look' : locLayerImage(a, 'iso') ? 'iso' : null
+}
+
+/** The kind of the picture that stands for the location: 'photo' (look) or 'layout' (isometric). */
+export function locationImageKind(a: Pick<Asset, 'images' | 'data'>): 'photo' | 'layout' | null {
+  const l = locationMainLayer(a)
+  return l === 'look' ? 'photo' : l === 'iso' ? 'layout' : null
+}
+
+/** Which layer pictures a scene sends with its storyboard and video. Unset (new scene): the location's main layer. */
+export function sceneLocSend(scene: { data?: Record<string, unknown> }, loc?: Pick<Asset, 'images' | 'data'>): Record<LocLayer, boolean> {
+  const raw = scene.data?.locSend as Partial<Record<LocLayer, unknown>> | undefined
+  if (raw && typeof raw === 'object') return { look: raw.look === true, iso: raw.iso === true, plan: raw.plan === true }
+  if (scene.data?.locationImageMode === 'landmark') return { look: false, iso: false, plan: false }
+  const main = loc ? locationMainLayer(loc) : 'look'
+  return { look: main === 'look', iso: main === 'iso', plan: false }
+}
+
+/** The prompt for generating one layer's picture (older data: one prompt, sheetPrompt, for the kind it was written for). */
+export function locLayerPrompt(a: Pick<Asset, 'data'>, kind: 'photo' | 'layout'): string {
+  const own = (a.data.sheetPrompts as Partial<Record<string, string>> | undefined)?.[kind]
+  if (typeof own === 'string') return own
+  const legacy = typeof a.data.sheetPrompt === 'string' ? a.data.sheetPrompt : ''
+  if (!legacy.trim()) return ''
+  const k = a.data.sheetPromptKind === 'photo' || a.data.sheetPromptKind === 'layout'
+    ? a.data.sheetPromptKind
+    : /isometric|cutaway|diorama/i.test(legacy) ? 'layout' : 'photo'
+  return k === kind ? legacy : ''
+}
+
+/** The layer "generate" and the AI prompt writer work on (set by the tab the user is in). */
+export const locationSheetKind = (a: Pick<Asset, 'data'>): 'photo' | 'layout' => (a.data.sheetKind === 'layout' ? 'layout' : 'photo')
 
 /** Pictures of one landmark (a spot inside a location), stored on the location under data.landmarkViews[name]. */
 export interface LandmarkView {
@@ -164,3 +237,8 @@ export function mainAudio(a: Pick<Asset, 'data'>): AudioRef | null {
   }
   return list[list.length - 1]
 }
+
+/** The picture a scene's location reference stands for (layer absent = the look picture). */
+export const locRefImage = (a: Pick<Asset, 'images' | 'data'>, layer?: 'iso' | 'plan') => locLayerImage(a, layer ?? 'look')
+/** The kind of picture a scene's location reference is. */
+export const locRefKind = (layer?: 'iso' | 'plan'): LocationImageKind => (layer === 'iso' ? 'layout' : layer === 'plan' ? 'plan' : 'photo')

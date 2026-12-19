@@ -45,6 +45,7 @@ export interface CanvasActions {
   seriesId: string
   scene: Scene
   pools: CanvasPools
+  isMv: boolean
   videoModel: string
   canvas: SceneCanvas
   runningGens: Generation[]
@@ -359,7 +360,7 @@ const StoryboardNodeInner = ({ id, data, selected }: NodeProps<FlowStoryboardNod
   const isActive = !isFrame && !!outPath && activeSb === outPath
   const sbEntry = !isFrame && outPath ? ((scene.data.storyboards as VersionRef[] | undefined) ?? []).find((v) => v.path === outPath) : undefined
   const isRunning = runningGens.some((g) => g.media === 'image' && g.params?.canvasNodeId === id)
-  const auto = sceneLayout({ duration: scene.duration, data: {} }, videoModel).layout
+  const auto = sceneLayout({ duration: scene.duration, data: { shotCount: scene.data.shotCount } }, videoModel).layout
   const layouts = layoutsFor(videoModel)
 
   return (
@@ -510,6 +511,7 @@ const VideoNodeInner = ({ id, data, selected }: NodeProps<FlowVideoNode>) => {
     onOpenSuggest,
     onOpenGenVideo,
     onSetActiveTake,
+    isMv,
   } = useCanvasActions()
   const [busyStar, setBusyStar] = useState(false)
   const updateNodeInternals = useUpdateNodeInternals()
@@ -524,15 +526,16 @@ const VideoNodeInner = ({ id, data, selected }: NodeProps<FlowVideoNode>) => {
   const refItems = toRefItems(refs)
   const validation =
     videoMode === 'reference'
-      ? validateForModel(videoModel, data.prompt, refItems, scene.duration)
-      : validateI2VPrompt(data.prompt, scene.duration, videoMode === 'start-end')
+      ? validateForModel(videoModel, data.prompt, refItems, scene.duration, (scene.audioIds ?? []).length, isMv)
+      : validateI2VPrompt(data.prompt, scene.duration, videoMode === 'start-end', isMv)
   const outPath = resolveNodeOutput(nodeObj, scene)
   const activeTake = scene.data.activeTake as string | undefined
   const isActive = !!outPath && activeTake === outPath
   const isRunningThis = runningGens.some((g) => g.media === 'video' && g.params?.canvasNodeId === id)
   const isAnyVideoRunning = runningGens.some((g) => g.media === 'video')
   const reviewLink = `/series/${seriesId}/episodes/${scene.episodeId}/scenes/${scene.id}#sc-review`
-  const shortModel = videoModel.split('/').pop() ?? videoModel
+  const modelParts = videoModel.split('/')
+  const shortModel = modelParts.length >= 3 ? modelParts[1] : (modelParts[modelParts.length - 1] ?? videoModel)
 
   const setMode = (next: VideoMode) => {
     onUpdateNode(id, (cur) => (cur.type === 'video' ? { ...cur, data: { ...cur.data, videoMode: next } } : cur))

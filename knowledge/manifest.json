@@ -16,7 +16,9 @@
       "usedBy": [
         "prompt วิดีโอ (เมื่อเลือก Gemini Omni)"
       ],
-      "sources": []
+      "sources": [
+        "google-omni-official-notes.md"
+      ]
     },
     {
       "name": "video_prompt_wan.md",
@@ -31,6 +33,22 @@
       "title": "กฎ prompt วิดีโอ (MAGI-2 Reference-to-Video)",
       "usedBy": [
         "prompt วิดีโอ (เมื่อเลือก MAGI-2)"
+      ],
+      "sources": []
+    },
+    {
+      "name": "video_prompt_happywan.md",
+      "title": "กฎ prompt วิดีโอ (HappyWan Reference-to-Video)",
+      "usedBy": [
+        "prompt วิดีโอ (เมื่อเลือก HappyWan)"
+      ],
+      "sources": []
+    },
+    {
+      "name": "mv_music_video.md",
+      "title": "กฎ prompt มิวสิกวิดีโอ (MV · เพลงและลิปซิงก์)",
+      "usedBy": [
+        "prompt วิดีโอ (โหมด MV หรือซีนที่แนบเพลงมาสเตอร์)"
       ],
       "sources": []
     },

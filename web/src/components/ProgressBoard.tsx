@@ -2,8 +2,9 @@ import { useMemo, useState, type ReactElement } from 'react'
 import { Link } from 'react-router-dom'
 import { Checkbox, Label, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, CircleIcon, DashIcon } from '@primer/octicons-react'
-import { mainImage, castImage, landmarkImage } from '../../../shared/mainImage.ts'
-import { normalizeLocationImageMode, normalizeVideoMode, sceneRefs, validateForModel, validateI2VPrompt } from '../../../shared/validate.ts'
+import { mainImage, castImage, landmarkImage, sceneLocSend, locLayerImage, LOC_LAYERS } from '../../../shared/mainImage.ts'
+import { sceneHasSongAudio } from '../../../shared/fields.ts'
+import { normalizeVideoMode, sceneRefs, validateForModel, validateI2VPrompt } from '../../../shared/validate.ts'
 import { thumbProps, type TakeRef, type VersionRef } from '../api.ts'
 import { BatchQueue } from './BatchQueue.tsx'
 import { BudgetCard } from './Budget.tsx'
@@ -11,7 +12,7 @@ import type { Asset, Scene } from '../../../shared/types.ts'
 
 type State = 'done' | 'warn' | 'todo' | 'skip'
 interface Cell { state: State; text: string; detail?: string; thumb?: string; anchor: string }
-interface Pools { characters: Asset[]; locations: Asset[]; props: Asset[] }
+interface Pools { characters: Asset[]; locations: Asset[]; props: Asset[]; audios?: Asset[] }
 
 const COLS = [
   { key: 'assets', label: 'ภาพหลัก', hint: 'ตัวละคร สถานที่ และพร็อพในซีนมีภาพหลักครบ' },
@@ -24,14 +25,16 @@ const COLS = [
 type ColKey = (typeof COLS)[number]['key']
 
 /** What each scene still needs, step by step. A scene is "ready" when every step is done (or skipped). */
-function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Record<string, string>, model: string): Record<ColKey, Cell> {
+function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Record<string, string>, model: string, audioById: Record<string, Asset>, isMvProject = false): Record<ColKey, Cell> {
   const assets = [...sc.characterIds, ...(sc.locationId ? [sc.locationId] : []), ...sc.propIds].map((id) => byId[id]).filter(Boolean)
-  const locMode = normalizeLocationImageMode(sc.data.locationImageMode)
   // a character in a scene outfit uses the outfit picture, or the main image when the outfit has none
   const missing = assets
     .filter((a) => {
       if (a.kind === 'characters') return !castImage(sc, a)
-      if (a.kind === 'locations' && locMode === 'landmark') return !sc.landmarks.some((m) => !!landmarkImage(a, m))
+      if (a.kind === 'locations') {
+        const send = sceneLocSend(sc, a)
+        return !LOC_LAYERS.some((l) => send[l] && locLayerImage(a, l)) && !sc.landmarks.some((m) => !!landmarkImage(a, m))
+      }
       return !mainImage(a)
     })
     .map((a) => a.name)
@@ -44,11 +47,12 @@ function rowFor(sc: Scene, _pools: Pools, byId: Record<string, Asset>, names: Re
   const firstFramePrompt = String(sc.data.firstFramePrompt ?? '').trim()
   const lastFramePrompt = String(sc.data.lastFramePrompt ?? '').trim()
   const vp = String(sc.data.videoPrompt ?? '').trim()
+  const mv = isMvProject || sceneHasSongAudio(sc.audioIds, audioById)
   const check =
     vp && model
       ? videoMode === 'reference'
-        ? validateForModel(model, vp, sceneRefs(sc, names, byId), sc.duration, (sc.audioIds ?? []).length)
-        : validateI2VPrompt(vp, sc.duration, videoMode === 'start-end')
+        ? validateForModel(model, vp, sceneRefs(sc, names, byId), sc.duration, (sc.audioIds ?? []).length, mv)
+        : validateI2VPrompt(vp, sc.duration, videoMode === 'start-end', mv)
       : null
   const takes = (sc.data.takes as TakeRef[] | undefined) ?? []
   const active = sc.data.activeTake as string | undefined
@@ -124,11 +128,12 @@ const ICON: Record<State, ReactElement> = {
 }
 const STATE_LABEL: Record<State, string> = { done: 'เสร็จ', warn: 'ต้องแก้', todo: 'ยังไม่ทำ', skip: 'ไม่ใช้' }
 
-export function ProgressBoard({ scenes, pools, videoModel, episodeId, onChanged }: { scenes: Scene[]; pools: Pools; videoModel: string; episodeId: string; onChanged: () => void }) {
+export function ProgressBoard({ scenes, pools, videoModel, episodeId, isMv = false, onChanged }: { scenes: Scene[]; pools: Pools; videoModel: string; episodeId: string; isMv?: boolean; onChanged: () => void }) {
   const [onlyOpen, setOnlyOpen] = useState(false)
   const byId = useMemo(() => Object.fromEntries([...pools.characters, ...pools.locations, ...pools.props].map((a) => [a.id, a])), [pools])
+  const audioById = useMemo(() => Object.fromEntries((pools.audios ?? []).map((a) => [a.id, a])), [pools.audios])
   const names = useMemo(() => Object.fromEntries(Object.values(byId).map((a) => [a.id, a.name])), [byId])
-  const rows = useMemo(() => scenes.map((sc) => ({ sc, cells: rowFor(sc, pools, byId, names, videoModel) })), [scenes, pools, byId, names, videoModel])
+  const rows = useMemo(() => scenes.map((sc) => ({ sc, cells: rowFor(sc, pools, byId, names, videoModel, audioById, isMv) })), [scenes, pools, byId, names, videoModel, audioById, isMv])
   const ready = (cells: Record<ColKey, Cell>) => COLS.every((c) => cells[c.key].state === 'done' || cells[c.key].state === 'skip')
   const readyCount = rows.filter((r) => ready(r.cells)).length
   const shown = onlyOpen ? rows.filter((r) => !ready(r.cells)) : rows

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { LocationScene3D, MaterialKind, Scene3DObject, Vec3 } from '../../../shared/viz3d.ts'
@@ -15,7 +15,14 @@ interface Props {
   fov: number
   wireframe: boolean
   showGrid: boolean
+  /** false = view only: no mouse orbit and no W A S D keys (the camera is set from outside with setCamera) */
+  interactive?: boolean
+  /** called once when this browser cannot draw 3D (WebGL off), so the page can switch off what needs it */
+  onUnavailable?: () => void
 }
+
+/** Shown when the browser cannot create a WebGL context (e.g. graphics acceleration is off in Chrome's settings). */
+export const NO_WEBGL_TITLE = 'เบราว์เซอร์นี้แสดงภาพ 3D ไม่ได้ (WebGL ปิดอยู่)'
 
 const ASPECT_DIMS: Record<string, [number, number]> = {
   '16:9': [1280, 720],
@@ -192,9 +199,10 @@ function buildObjectMesh(obj: Scene3DObject, wireframe: boolean): THREE.Group {
 }
 
 export const Scene3DViewport = forwardRef<Scene3DHandle, Props>(function Scene3DViewport(
-  { scene3d, aspect, fov, wireframe, showGrid },
+  { scene3d, aspect, fov, wireframe, showGrid, interactive = true, onUnavailable },
   ref,
 ) {
+  const [noGl, setNoGl] = useState(false)
   const hostRef = useRef<HTMLDivElement>(null)
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
   const sceneRef = useRef<THREE.Scene | null>(null)
@@ -229,7 +237,7 @@ export const Scene3DViewport = forwardRef<Scene3DHandle, Props>(function Scene3D
       const renderer = rendererRef.current
       const scene = sceneRef.current
       const cam = cameraRef.current
-      if (!renderer || !scene || !cam) throw new Error('3D viewport ยังไม่พร้อม')
+      if (!renderer || !scene || !cam) throw new Error(noGl ? NO_WEBGL_TITLE : '3D viewport ยังไม่พร้อม')
       const [w, h] = ASPECT_DIMS[as] ?? [1280, 720]
       const prevSize = new THREE.Vector2()
       renderer.getSize(prevSize)
@@ -259,7 +267,15 @@ export const Scene3DViewport = forwardRef<Scene3DHandle, Props>(function Scene3D
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
-    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+    // a browser with WebGL off throws here: show a message in place of the 3D view instead of taking the page down
+    let renderer: THREE.WebGLRenderer
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+    } catch {
+      setNoGl(true)
+      onUnavailable?.()
+      return
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFSoftShadowMap
@@ -278,8 +294,9 @@ export const Scene3DViewport = forwardRef<Scene3DHandle, Props>(function Scene3D
     }
 
     const controls = new OrbitControls(cam, renderer.domElement)
-    controls.enableDamping = true
+    controls.enableDamping = interactive
     controls.dampingFactor = 0.08
+    controls.enabled = interactive
     if (firstCam) controls.target.set(...firstCam.target)
     else controls.target.set(0, 1, 0)
     controls.update()
@@ -305,8 +322,10 @@ export const Scene3DViewport = forwardRef<Scene3DHandle, Props>(function Scene3D
       keysRef.current.add(e.key.toLowerCase())
     }
     const onKeyUp = (e: KeyboardEvent) => keysRef.current.delete(e.key.toLowerCase())
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
+    if (interactive) {
+      window.addEventListener('keydown', onKeyDown)
+      window.addEventListener('keyup', onKeyUp)
+    }
 
     let raf = 0
     const forward = new THREE.Vector3()
@@ -424,6 +443,15 @@ export const Scene3DViewport = forwardRef<Scene3DHandle, Props>(function Scene3D
   return (
     <div className="viz3d-stage">
       <div ref={hostRef} className="viz3d-canvas" />
+      {noGl && (
+        <div className="viz3d-nogl" role="alert">
+          <b>{NO_WEBGL_TITLE}</b>
+          <span>
+            Chrome: เปิด <code>chrome://settings/system</code> → เปิด “Use graphics acceleration when available” → กด Relaunch
+          </span>
+          <span className="muted">ส่วนอื่นของหน้านี้ยังใช้ได้ตามปกติ</span>
+        </div>
+      )}
       <div className="viz3d-frame-overlay" aria-hidden="true">
         <div className="viz3d-frame-guide" style={{ aspectRatio: `${aw} / ${ah}` }}>
           <span>กรอบภาพ {aspect}</span>

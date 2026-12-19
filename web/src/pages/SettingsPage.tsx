@@ -10,6 +10,7 @@ import TopBar from '../components/TopBar.tsx'
 import KnowledgePanel from '../components/KnowledgePanel.tsx'
 import { api2, api5, type AgentInfo, type Catalog, type LoginStatus, type SettingsResponse } from '../api.ts'
 import { PromptBox } from '../components/suggest.tsx'
+import { HAPPY_WAN, MAGI_2 } from '../../../shared/validate.ts'
 import { readNotifyPref, writeNotifyPref, systemPermission, showSystemNotification, type NotifyPref } from '../components/Notifications.tsx'
 
 type Tab = 'models' | 'providers' | 'chat' | 'general' | 'knowledge'
@@ -44,7 +45,7 @@ export default function SettingsPage() {
   const s = data?.settings
   const imageLabel = s ? (data.imageModels.find((m) => m.id === s.imageModel)?.label ?? s.imageModel.split('/').pop() ?? s.imageModel) : ''
   const videoLabel = s ? (data.videoModels.find((m) => m.id === s.videoModel)?.label ?? s.videoModel.split('/').pop() ?? s.videoModel) : ''
-  const videoRes = s ? (s.videoModel === 'sand-ai/magi-2/reference-to-video' ? '1080p' : s.videoResolution) : ''
+  const videoRes = s ? (s.videoModel === MAGI_2 ? '1080p' : s.videoResolution) : ''
   const aiLabel = s
     ? s.chatAgent === 'builtin'
       ? (data.chat[s.chatProvider]?.signedIn ? 'ChatGPT ✓' : 'ChatGPT (ยังไม่ล็อกอิน)')
@@ -174,7 +175,9 @@ function ModelsTab({ data, onChange, onGoTab }: { data: SettingsResponse; onChan
   const videoModelsForProvider = data.videoModels.filter((m) => m.provider === s.videoProvider)
   const video = cat?.video.find((v) => v.id === s.videoModel)
   const image = cat?.image.find((v) => v.id === s.imageModel)
-  const isMagi2 = s.videoModel === 'sand-ai/magi-2/reference-to-video'
+  const isMagi2 = s.videoModel === MAGI_2
+  const isHappyWan = s.videoModel === HAPPY_WAN
+  const videoResolutions = isHappyWan ? ['480p', '720p', '1080p'] : (video?.resolutions.length ? video.resolutions : ['480p', '720p', '1080p'])
   const missingImageKey = !s.mockGeneration && s.imageProvider === 'openrouter' && !data.openrouterKey
   const missingVideoKey =
     !s.mockGeneration &&
@@ -303,6 +306,10 @@ function ModelsTab({ data, onChange, onGoTab }: { data: SettingsResponse; onChan
                 <FormControl.Caption>
                   ยาว 4–30 วิ · 1080p คงที่ · สัดส่วน 16:9 9:16 1:1 4:3 3:4 21:9 · ราคา: $0.08/วิ (รวมเสียงและภาพอ้างอิง)
                 </FormControl.Caption>
+              ) : isHappyWan ? (
+                <FormControl.Caption>
+                  ยาว 2–45 วิ · 480p / 720p / 1080p · สัดส่วน 16:9 9:16 1:1 4:3 3:4 21:9 · สูงสุด 50 ภาพ + 10 เสียง · ราคา: 480p $0.0475/วิ · 720p $0.095/วิ · 1080p $0.19/วิ (ไม่คิดค่าเสียงและภาพอ้างอิงเพิ่ม)
+                </FormControl.Caption>
               ) : (
                 video && (
                   <FormControl.Caption>
@@ -333,14 +340,14 @@ function ModelsTab({ data, onChange, onGoTab }: { data: SettingsResponse; onChan
                 ) : (
                   <>
                     <Select block value={s.videoResolution} onChange={(e) => void set({ videoResolution: e.target.value })}>
-                      {(video?.resolutions.length ? video.resolutions : ['480p', '720p', '1080p']).map((r) => (
+                      {videoResolutions.map((r) => (
                         <Select.Option key={r} value={r}>
                           {r}
                           {r === '480p' ? ' (draft — แนะนำ)' : ''}
                         </Select.Option>
                       ))}
                     </Select>
-                    {video && !video.resolutions.includes(s.videoResolution) && (
+                    {(video || isHappyWan) && !videoResolutions.includes(s.videoResolution) && (
                       <FormControl.Validation variant="error">โมเดลนี้ไม่รองรับ {s.videoResolution}</FormControl.Validation>
                     )}
                   </>
@@ -470,7 +477,7 @@ function ProvidersTab({ data, onChange, onGoTab, initHash }: {
           </div>
           <div className="box-body">
             <FormControl>
-              <FormControl.Label>คีย์สำหรับโมเดลวิดีโอบน WaveSpeed AI (เช่น MAGI-2)</FormControl.Label>
+              <FormControl.Label>คีย์สำหรับโมเดลวิดีโอบน WaveSpeed AI (เช่น MAGI-2, HappyWan)</FormControl.Label>
               <div className="row-gap wrap">
                 <TextInput
                   type="password"

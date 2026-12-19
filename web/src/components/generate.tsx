@@ -193,7 +193,7 @@ export function VersionGallery({
           title="คลิกเพื่อดูเต็มจอและกดเปลี่ยนซีน"
         >
           <img src={thumbUrl(cur.path, 1280)} decoding="async" alt={cur.name} />
-          <span className="version-main-hint"><ScreenFullIcon size={12} /> ดูเต็มจอ / เปลี่ยนซีน</span>
+          <span className="version-main-hint"><ScreenFullIcon size={12} /> ดูเต็มจอ</span>
         </button>
       ) : (
         <a href={fileUrl(cur.path)} target="_blank" rel="noreferrer" className="version-main">
@@ -211,7 +211,7 @@ export function VersionGallery({
                   {on ? <StarFillIcon size={12} /> : <StarIcon size={12} />}
                 </button>
                 <span title={v.originalName ?? v.name}>{v.name}</span>
-                {v.source === 'upload' ? <Label size="small">อัปโหลด</Label> : v.mock ? <Label size="small">ทดสอบ</Label> : v.cost != null && <span className="muted">{usd(v.cost)}</span>}
+                {v.source === 'upload' ? <Label size="small">อัปโหลด</Label> : v.mock ? <Label size="small">ทดสอบ</Label> : v.cost ? <span className="muted">{usd(v.cost)}</span> : null}
                 {onDelete && (
                   <button type="button" className="star del" onClick={() => { setErr(null); setConfirm(v) }} aria-label={`ลบ ${v.name}`} title={`ลบ ${v.name}`}>
                     <TrashIcon size={12} />

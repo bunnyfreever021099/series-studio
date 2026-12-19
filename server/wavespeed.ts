@@ -1,4 +1,4 @@
-// WaveSpeed AI REST v3 client: balance check, 2-step media upload, MAGI-2 Reference-to-Video submission, and polling.
+// WaveSpeed AI REST v3 client: balance check, 2-step media upload, MAGI-2 & HappyWan video submission, and polling.
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import { secrets } from './secrets.ts'
@@ -148,6 +148,58 @@ export async function submitMagi2I2V(o: {
     generate_audio: o.audio,
   }
   return submitPrediction('sand-ai/magi-2/image-to-video', body)
+}
+
+/** Submit a HappyWan Reference-to-Video task (`alibaba/happywan/reference-to-video`) and return its prediction id. */
+export async function submitHappyWan(o: {
+  prompt: string
+  imageAbsPaths: string[]
+  audioAbsPaths?: string[]
+  resolution: string
+  duration: number
+  aspect: string
+  audio: boolean
+}): Promise<{ jobId: string }> {
+  const [reference_images, reference_audios] = await Promise.all([
+    Promise.all(o.imageAbsPaths.map((p) => uploadMedia(p))),
+    Promise.all((o.audioAbsPaths ?? []).map((p) => uploadMedia(p))),
+  ])
+  const body: Record<string, unknown> = {
+    prompt: o.prompt,
+    resolution: o.resolution,
+    duration: o.duration,
+    aspect_ratio: o.aspect,
+    generate_audio: o.audio,
+  }
+  if (reference_images.length) body.reference_images = reference_images
+  if (reference_audios.length) body.reference_audios = reference_audios
+  return submitPrediction('alibaba/happywan/reference-to-video', body)
+}
+
+/** Submit a HappyWan Image-to-Video task (`alibaba/happywan/image-to-video`) and return its prediction id. */
+export async function submitHappyWanI2V(o: {
+  prompt: string
+  firstImageAbsPath: string
+  lastImageAbsPath?: string
+  resolution: string
+  duration: number
+  aspect: string
+  audio: boolean
+}): Promise<{ jobId: string }> {
+  const [image, lastImage] = await Promise.all([
+    uploadMedia(o.firstImageAbsPath),
+    o.lastImageAbsPath ? uploadMedia(o.lastImageAbsPath) : Promise.resolve(undefined),
+  ])
+  const body: Record<string, unknown> = {
+    image,
+    ...(lastImage ? { last_image: lastImage } : {}),
+    prompt: o.prompt,
+    resolution: o.resolution,
+    duration: o.duration,
+    aspect_ratio: o.aspect,
+    generate_audio: o.audio,
+  }
+  return submitPrediction('alibaba/happywan/image-to-video', body)
 }
 
 const TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504])

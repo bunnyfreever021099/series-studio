@@ -5,7 +5,7 @@ import { Button, Dialog, Flash, Label, Spinner, Text } from '@primer/react'
 import { AlertIcon, CheckCircleFillIcon, ColumnsIcon, NoteIcon, PlayIcon, StarFillIcon, StarIcon, SparklesFillIcon } from '@primer/octicons-react'
 import { api4, fileUrl, thumbProps, type Generation, type TakeNote, type TakeRef, type TakeReviewResult, type VideoPlan } from '../api.ts'
 import { TakeReview, TakeReviewBar } from './TakeReview.tsx'
-import { refTag } from '../../../shared/validate.ts'
+import { audioRefTag, refTag } from '../../../shared/validate.ts'
 import type { CanvasVideoOverride } from '../../../shared/canvas.ts'
 import { SceneBudgetNote } from './Budget.tsx'
 import { ValidationView } from './suggest.tsx'
@@ -155,7 +155,7 @@ export function GenerateVideoDialog({ sceneId, canvasOverride, onStarted, onClos
                       {plan.audioRefs!.map((ar) => (
                         <div key={ar.id} className="audio-row">
                           <div className="audio-meta">
-                            <b>{plan.model === 'sand-ai/magi-2/reference-to-video' ? `@Audio${ar.n}` : `เสียง ${ar.n}`}</b>{' '}
+                            <b>{audioRefTag(plan.model, ar.n) ?? `เสียง ${ar.n}`}</b>{' '}
                             <span>{ar.name}</span>
                             {ar.duration != null && <Label size="small">{ar.duration}s</Label>}
                           </div>
@@ -213,7 +213,7 @@ export function TakesGallery({
   onOpenReview?: (path: string) => void
 }) {
   const [comparing, setComparing] = useState(false)
-  if (!takes.length) return <Text size="small" className="muted">ยังไม่มีวิดีโอ</Text>
+  if (!takes.length) return <div className="empty-takes"><Text className="muted">ยังไม่มีวิดีโอของซีนนี้ — กด “สร้างวิดีโอ” หรือ “นำเข้าวิดีโอ”</Text></div>
   const cur = takes.find((t) => t.path === active) ?? takes[takes.length - 1]
   return (
     <div className="versions">

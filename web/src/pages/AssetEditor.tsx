@@ -1,9 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Button, Flash, FormControl, Heading, IconButton, Label, Spinner, Text, TextInput, Textarea } from '@primer/react'
-import { ArrowLeftIcon, TrashIcon, UploadIcon, XIcon, SparklesFillIcon, ImageIcon, StarIcon, StarFillIcon, DuplicateIcon, CheckCircleFillIcon, DeviceCameraIcon, UnmuteIcon } from '@primer/octicons-react'
-import { mainImage, locationImageKind, landmarkImage, outfitImage, outfitList, audioFiles, mainAudio } from '../../../shared/mainImage.ts'
-import { locationScene3D, viz3dAlbum } from '../../../shared/viz3d.ts'
+import { ArrowLeftIcon, TrashIcon, UploadIcon, XIcon, SparklesFillIcon, ImageIcon, StarIcon, StarFillIcon, DuplicateIcon, CheckCircleFillIcon, UnmuteIcon } from '@primer/octicons-react'
+import { mainImage, locationSheetKind, landmarkImage, outfitImage, outfitList, audioFiles, mainAudio, locLayerImage, locLayerPrompt, type LocLayer } from '../../../shared/mainImage.ts'
 import { useSeries } from './SeriesLayout.tsx'
 import { FieldForm, SaveIndicator } from '../components/inputs.tsx'
 import { GenerateImageDialog, VersionGallery } from '../components/generate.tsx'
@@ -11,7 +10,7 @@ import { GenerateAudioDialog } from '../components/GenerateAudioDialog.tsx'
 import { api3, type VersionRef, DATA_CHANGED } from '../api.ts'
 import { ConfirmDelete, LoadError, NameDialog } from '../components/dialogs.tsx'
 import { SuggestAssetDialog, PromptBox } from '../components/suggest.tsx'
-import { LandmarkViews } from '../components/LandmarkViews.tsx'
+import { LocationLayerPanel, LocationCameraPanel, LAYER_INFO } from '../components/LocationLayers.tsx'
 import { Outfits } from '../components/Outfits.tsx'
 import { api, fileUrl, thumbProps } from '../api.ts'
 import { useAutosave, useLoad } from '../hooks.ts'
@@ -20,18 +19,26 @@ import type { Asset, Data } from '../../../shared/types.ts'
 
 const SHEET_LABEL: Record<AssetKind, string> = {
   characters: 'สร้าง sheet ตัวละคร',
-  locations: 'สร้าง location sheet',
+  locations: 'สร้างภาพรวม',
   props: 'สร้าง sheet พร็อพ',
   audios: '',
 }
 
-type AssetTab = 'details' | 'visuals' | 'extras'
+// a location has one tab per reference layer: look (Master), iso (Isometric), plan (Spatial Map), camera (Camera Map)
+type AssetTab = 'details' | 'visuals' | 'extras' | LocLayer | 'camera'
+const LOC_TABS: (LocLayer | 'camera')[] = ['look', 'iso', 'plan', 'camera']
 const tabsForKind = (k: AssetKind | null): AssetTab[] =>
-  k === 'props' || k === 'audios' ? ['details', 'visuals'] : ['details', 'visuals', 'extras']
+  k === 'locations' ? ['details', ...LOC_TABS] : k === 'props' || k === 'audios' ? ['details', 'visuals'] : ['details', 'visuals', 'extras']
 const tabFromHash = (h: string, k: AssetKind | null): AssetTab => {
+  if (k === 'locations') {
+    if (h === '#look' || h === '#visuals' || h === '#sheet') return 'look'
+    if (h === '#iso') return 'iso'
+    if (h === '#plan') return 'plan'
+    if (h === '#camera' || h === '#landmarks' || h === '#3d') return 'camera'
+    return 'details'
+  }
   if (h === '#visuals' || h === '#sheet') return 'visuals'
   if (k === 'characters' && h === '#outfits') return 'extras'
-  if (k === 'locations' && (h === '#landmarks' || h === '#3d')) return 'extras'
   return 'details'
 }
 
@@ -43,7 +50,7 @@ export default function AssetEditor() {
   const kindParam: AssetKind | null = (ASSET_KINDS as string[]).includes(kind) ? (kind as AssetKind) : null
   const tabUid = useId()
   const [tab, setTab] = useState<AssetTab>(() => tabFromHash(hash, kindParam))
-  const tabRefs = useRef<Record<AssetTab, HTMLButtonElement | null>>({ details: null, visuals: null, extras: null })
+  const tabRefs = useRef<Partial<Record<AssetTab, HTMLButtonElement | null>>>({})
   useEffect(() => {
     setTab(tabFromHash(hash, kindParam))
   }, [aid, hash, kindParam])
@@ -80,7 +87,8 @@ export default function AssetEditor() {
     setData({ ...asset, data: { ...asset.data, activeSheet: path } } as Asset)
   }
   const patch = (p: { name?: string; data?: Data }) => {
-    setData({ ...asset, name: p.name ?? asset.name, data: { ...asset.data, ...p.data } } as Asset)
+    // from the latest state (not this render's copy), so an upload that just changed the image list is kept
+    setData((cur) => (cur ? ({ ...cur, name: p.name ?? cur.name, data: { ...cur.data, ...p.data } } as Asset) : cur))
     save.queue(p)
   }
   const upload = async (files: File[]) => {
@@ -107,9 +115,21 @@ export default function AssetEditor() {
   const outfitsWithImg = outfits.filter((o) => !!outfitImage(asset, o.id)).length
   const landmarks = k === 'locations' ? ((asset.data.landmarks as string[] | undefined)?.filter((n) => n.trim()) ?? []) : []
   const landmarksWithImg = landmarks.filter((n) => !!landmarkImage(asset, n)).length
-  const s3d = k === 'locations' ? locationScene3D(asset) : null
-  const vizShots = k === 'locations' ? viz3dAlbum(asset) : []
-  const mainGroups = meta.fields.filter((g) => !(g.fields.length === 1 && g.fields[0].key === 'notes'))
+  // the layer the generate dialog and the AI prompt writer work on (look unless the user is in the isometric tab)
+  const sheetKind = k === 'locations' ? locationSheetKind(asset) : null
+  const tabKind: 'photo' | 'layout' = activeTab === 'iso' ? 'layout' : 'photo'
+  const hasPrompt = k === 'locations' ? !!locLayerPrompt(asset, tabKind).trim() : !!sheetPrompt.trim()
+  /** make the look / isometric layer the one generate and the AI helper work on, then run */
+  const forKind = async (kind: 'photo' | 'layout', then: () => void) => {
+    if (sheetKind !== kind) patch({ data: { sheetKind: kind } })
+    await save.flush()
+    then()
+  }
+  const setFromServer = (a: Asset) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, landmarks: a.data.landmarks, landmarkViews: a.data.landmarkViews, scene3d: a.data.scene3d, viz3dAlbum: a.data.viz3dAlbum } } as Asset) : a))
+  // a location's spots (landmarks) are listed, named and pictured together in tab 3, not in this form
+  const mainGroups = meta.fields
+    .filter((g) => !(g.fields.length === 1 && g.fields[0].key === 'notes'))
+    .map((g) => (k === 'locations' ? { ...g, fields: g.fields.filter((f) => f.key !== 'landmarks') } : g))
   const hasNotes = meta.fields.some((g) => g.fields.some((f) => f.key === 'notes'))
   const filledCount = mainGroups.flatMap((g) => g.fields).filter((f) => {
     const v = asset.data[f.key]
@@ -176,7 +196,7 @@ export default function AssetEditor() {
             <button
               type="button"
               className="asset-topbar-thumb"
-              onClick={() => switchTab('visuals')}
+              onClick={() => switchTab(k === 'locations' ? 'look' : 'visuals')}
               title={k === 'audios' ? 'ดูไฟล์เสียง' : 'ดูภาพหลักและ Sheet'}
             >
               {k === 'audios' ? <UnmuteIcon size={18} /> : main ? <img {...thumbProps(main.path, 160)} alt="" /> : <ImageIcon size={18} />}
@@ -190,28 +210,30 @@ export default function AssetEditor() {
                 ) : (
                   <Text size="small" className="muted">ยังไม่มีไฟล์เสียง — อัปโหลดในแท็บ 2. ไฟล์เสียง</Text>
                 )
+              ) : k === 'locations' ? (
+                (['look', 'iso', 'plan'] as const).map((l) => (
+                  <Label key={l} variant={locLayerImage(asset, l) ? 'success' : 'secondary'}>
+                    {LAYER_INFO[l].tab} {locLayerImage(asset, l) ? '✓' : '—'}
+                  </Label>
+                ))
               ) : main ? (
                 <Label variant="success">มีภาพหลัก</Label>
               ) : (
                 <Label variant="attention">ขาดภาพหลัก</Label>
               )}
-              {k === 'locations' && main && (
-                <Label variant="secondary">{locationImageKind(asset) === 'layout' ? 'ผัง isometric' : 'ภาพสถานที่จริง'}</Label>
-              )}
               {k === 'characters' && outfits.length > 0 && <Label>{outfits.length + 1} ชุด</Label>}
-              {k === 'locations' && landmarks.length > 0 && <Label>{landmarks.length} Landmark</Label>}
-              {k === 'locations' && s3d && <Label variant="accent">3D พร้อม</Label>}
+              {k === 'locations' && landmarks.length > 0 && <Label>{landmarks.length} จุด</Label>}
             </div>
           </div>
           <div className="scene-topbar-actions">
             <Button
               size="small"
-              variant={sheetPrompt ? 'default' : 'primary'}
+              variant={hasPrompt ? 'default' : 'primary'}
               leadingVisual={SparklesFillIcon}
-              title="ให้ AI ช่วยเติมรายละเอียดที่ยังว่างและเขียน prompt สำหรับสร้าง sheet"
-              onClick={async () => { await save.flush(); setSuggesting(true) }}
+              title={k === 'locations' ? `ให้ AI ช่วยเติมรายละเอียดที่ยังว่างและเขียน prompt ภาพ${tabKind === 'layout' ? 'ทรง' : 'หน้าตา'}` : 'ให้ AI ช่วยเติมรายละเอียดที่ยังว่างและเขียน prompt สำหรับสร้าง sheet'}
+              onClick={() => void (k === 'locations' ? forKind(tabKind, () => setSuggesting(true)) : save.flush().then(() => setSuggesting(true)))}
             >
-              {sheetPrompt ? 'ให้ AI ช่วยใหม่' : 'ให้ AI ช่วยกรอก & เขียน prompt'}
+              {hasPrompt ? 'ให้ AI ช่วยใหม่' : 'ให้ AI ช่วยกรอก & เขียน prompt'}
             </Button>
           </div>
         </div>
@@ -232,56 +254,81 @@ export default function AssetEditor() {
               <span className="scene-tab-badge ok" aria-label="มีข้อมูลแล้ว"><CheckCircleFillIcon size={12} /></span>
             )}
           </button>
+          {k === 'locations' ? (
+            LOC_TABS.map((t, i) => {
+              const done = t === 'camera' ? null : !!locLayerImage(asset, t)
+              return (
+                <button
+                  key={t}
+                  ref={(el) => { tabRefs.current[t] = el }}
+                  type="button"
+                  role="tab"
+                  id={`${tabUid}-${t}`}
+                  className="scene-tab"
+                  aria-selected={activeTab === t}
+                  tabIndex={activeTab === t ? 0 : -1}
+                  onClick={() => switchTab(t)}
+                  title={`${LAYER_INFO[t].name} — ${LAYER_INFO[t].uses}`}
+                >
+                  {i + 2}. {LAYER_INFO[t].tab} <span className="muted small">{LAYER_INFO[t].name}</span>
+                  {t === 'camera' ? (
+                    landmarks.length > 0 && <span className="scene-tab-badge">{landmarksWithImg}/{landmarks.length} จุดมีภาพ</span>
+                  ) : done ? (
+                    <span className="scene-tab-badge ok" aria-label="มีภาพแล้ว"><CheckCircleFillIcon size={12} /></span>
+                  ) : (
+                    <span className="scene-tab-badge">ยังไม่มี</span>
+                  )}
+                </button>
+              )
+            })
+          ) : (
+            <>
           <button
-            ref={(el) => { tabRefs.current.visuals = el }}
-            type="button"
-            role="tab"
-            id={`${tabUid}-visuals`}
-            className="scene-tab"
-            aria-selected={activeTab === 'visuals'}
-            tabIndex={activeTab === 'visuals' ? 0 : -1}
-            onClick={() => switchTab('visuals')}
-          >
-            {k === 'audios' ? (
-              <>
-                2. ไฟล์เสียง
-                {!pickedAudio ? (
-                  <span className="scene-tab-badge warn">ยังไม่มีไฟล์</span>
-                ) : (
-                  <span className="scene-tab-badge ok">{audioList.length} ไฟล์ ✓</span>
-                )}
-              </>
-            ) : (
-              <>
-                2. ภาพหลัก &amp; Sheet
-                {!main ? (
-                  <span className="scene-tab-badge warn">ขาดภาพหลัก</span>
-                ) : (
-                  <span className="scene-tab-badge ok">{totalImages} ภาพ ✓</span>
-                )}
-              </>
-            )}
-          </button>
-          {k !== 'props' && k !== 'audios' && (
-            <button
-              ref={(el) => { tabRefs.current.extras = el }}
+              ref={(el) => { tabRefs.current.visuals = el }}
               type="button"
               role="tab"
-              id={`${tabUid}-extras`}
+              id={`${tabUid}-visuals`}
               className="scene-tab"
-              aria-selected={activeTab === 'extras'}
-              tabIndex={activeTab === 'extras' ? 0 : -1}
-              onClick={() => switchTab('extras')}
+              aria-selected={activeTab === 'visuals'}
+              tabIndex={activeTab === 'visuals' ? 0 : -1}
+              onClick={() => switchTab('visuals')}
             >
-              {k === 'characters' ? '3. ชุดเพิ่มเติม' : '3. Landmark & 3D'}
-              {k === 'characters' && outfits.length > 0 ? (
-                <span className="scene-tab-badge">{outfitsWithImg}/{outfits.length} ชุด</span>
-              ) : k === 'locations' && landmarks.length > 0 ? (
-                <span className="scene-tab-badge">{landmarksWithImg}/{landmarks.length} จุด</span>
-              ) : k === 'locations' && s3d ? (
-                <span className="scene-tab-badge ok">3D</span>
-              ) : null}
+              {k === 'audios' ? (
+                <>
+                  2. ไฟล์เสียง
+                  {!pickedAudio ? (
+                    <span className="scene-tab-badge warn">ยังไม่มีไฟล์</span>
+                  ) : (
+                    <span className="scene-tab-badge ok">{audioList.length} ไฟล์ ✓</span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <>2. ภาพหลัก &amp; Sheet</>
+                  {!main ? (
+                    <span className="scene-tab-badge warn">ขาดภาพหลัก</span>
+                  ) : (
+                    <span className="scene-tab-badge ok">{totalImages} ภาพ ✓</span>
+                  )}
+                </>
+              )}
             </button>
+            {k !== 'props' && k !== 'audios' && (
+              <button
+                ref={(el) => { tabRefs.current.extras = el }}
+                type="button"
+                role="tab"
+                id={`${tabUid}-extras`}
+                className="scene-tab"
+                aria-selected={activeTab === 'extras'}
+                tabIndex={activeTab === 'extras' ? 0 : -1}
+                onClick={() => switchTab('extras')}
+              >
+                3. ชุดเพิ่มเติม
+                {outfits.length > 0 && <span className="scene-tab-badge">{outfitsWithImg}/{outfits.length} ชุด</span>}
+              </button>
+            )}
+            </>
           )}
         </div>
 
@@ -420,25 +467,10 @@ export default function AssetEditor() {
                   <Text as="div" weight="semibold">ภาพหลัก</Text>
                   <Text as="p" size="small" className="muted">
                     {main
-                      ? `ใช้ภาพ${main.source === 'upload' ? 'อ้างอิงที่อัปโหลด' : ' sheet ที่สร้าง'} — แนบให้ตอนสร้าง storyboard และวิดีโอ`
+                      ? `ใช้ภาพ${main.source === 'upload' ? 'ที่อัปโหลด' : 'ที่สร้าง'} — แนบให้ตอนสร้าง storyboard และวิดีโอ`
                       : 'ยังไม่มี — อัปโหลดภาพที่มีอยู่แล้ว หรือสร้าง sheet ใหม่ แล้วจะใช้ภาพนั้นตอนสร้าง storyboard และวิดีโอ'}
                   </Text>
                   <Text as="p" size="small" className="muted">เปลี่ยนได้โดยกดดาว ☆ ที่ภาพอ้างอิงหรือ sheet ภาพใดก็ได้</Text>
-                  {k === 'locations' && main && (
-                    <fieldset className="loc-kind">
-                      <legend>ภาพนี้คือ</legend>
-                      {([
-                        ['photo', 'ภาพสถานที่จริง', 'ใช้หน้าตาของที่นี่ตรงๆ เป็นฉากได้'],
-                        ['layout', 'ผังสถานที่ (isometric)', 'ใช้ดูผังและตำแหน่ง ไม่ใช่ฉากหลัง'],
-                      ] as const).map(([v, t, d]) => (
-                        <label key={v} className={`check-chip small-chip${locationImageKind(asset) === v ? ' on' : ''}`} title={d}>
-                          <input type="radio" name="loc-kind" checked={locationImageKind(asset) === v} onChange={() => patch({ data: { mainImageKind: v } })} />
-                          {t}
-                        </label>
-                      ))}
-                      {asset.data.mainImageKind == null && <Text size="small" className="muted">(เลือกให้อัตโนมัติจากที่มาของภาพ)</Text>}
-                    </fieldset>
-                  )}
                 </div>
               </div>
             </section>
@@ -448,14 +480,19 @@ export default function AssetEditor() {
                 <section className="box" id="sheet">
                   <div className="box-header row-between">
                     <span>{SHEET_LABEL[k].replace('สร้าง ', '')}</span>
-                    <Button size="small" variant="primary" leadingVisual={SparklesFillIcon} onClick={async () => { await save.flush(); setGenerating(true) }}>
+                    <Button
+                      size="small"
+                      variant="primary"
+                      leadingVisual={SparklesFillIcon}
+                      onClick={async () => { await save.flush(); setGenerating(true) }}
+                    >
                       {SHEET_LABEL[k]}
                     </Button>
                   </div>
                   <div className="box-body">
                     <Text as="p" size="small" className="muted box-note">ไม่จำเป็นต้องสร้าง — ถ้ามีภาพอ้างอิงที่ใช้ได้อยู่แล้ว กดดาวที่ภาพนั้นเป็นภาพหลักแทน</Text>
                     <PromptBox
-                      label="ภาษาอังกฤษ · ส่งให้โมเดลภาพตอนกดสร้าง sheet (หรือคัดลอกไปใช้ที่อื่นได้)"
+                      label={`Prompt ภาษาอังกฤษ · ส่งให้โมเดลภาพตอนกด "${SHEET_LABEL[k]}" (หรือคัดลอกไปใช้ที่อื่นได้)`}
                       value={sheetPrompt}
                       rows={8}
                       placeholder='พิมพ์ prompt เอง (ภาษาอังกฤษ) — หรือกด "ให้ AI ช่วยกรอก & เขียน prompt" ด้านบน'
@@ -571,40 +608,35 @@ export default function AssetEditor() {
               />
             )}
 
-            {k === 'locations' && (
-              <>
-                <section className="box" id="3d">
-                  <div className="box-header row-between">
-                    <span>3D Viz Studio <span className="muted">(ไม่บังคับ · ใช้แทน/เสริมผัง isometric เพื่อหามุมกล้อง landmark)</span></span>
-                    <Link to="3d">
-                      <Button size="small" leadingVisual={DeviceCameraIcon}>เปิดหน้า 3D Viz Studio</Button>
-                    </Link>
-                  </div>
-                  <div className="box-body">
-                    <Text size="small" className="muted">
-                      {s3d
-                        ? `มีฉาก 3D แล้ว (${s3d.objects.length} วัตถุ, ${s3d.cameras.length} มุมกล้อง) · อัลบั้ม 3D มี ${vizShots.length} ภาพ — เปิดหน้า 3D เพื่อหมุนกล้องและแคปมุมเพิ่ม แล้วเลือกใช้ใน Landmark ด้านล่างได้`
-                        : 'ยังไม่ได้สร้างฉาก 3D — เปิดหน้า 3D Viz Studio เพื่อสร้างฉาก 3D blockout จากภาพอ้างอิงและแคปมุมกล้องไว้ใช้สร้าง landmark'}
-                    </Text>
-                  </div>
-                </section>
-
-                <LandmarkViews
-                  asset={asset}
-                  beforeGenerate={() => save.flush()}
-                  // only the landmark pictures come from the server here; keep any field edits still being typed
-                  onAsset={(a) => setData((cur) => (cur ? ({ ...cur, data: { ...cur.data, landmarkViews: a.data.landmarkViews } } as Asset) : a))}
-                  onAddLandmark={(name) => {
-                    const clean = name.trim()
-                    const cur = ((asset.data.landmarks as string[] | undefined) ?? []).map((x) => x.trim()).filter(Boolean)
-                    if (!clean || cur.includes(clean)) return
-                    patch({ data: { landmarks: [...cur, clean] } })
-                    void save.flush()
-                  }}
-                />
-              </>
-            )}
           </div>
+        )}
+
+        {k === 'locations' && (activeTab === 'look' || activeTab === 'iso' || activeTab === 'plan') && (
+          <LocationLayerPanel
+            key={activeTab}
+            asset={asset}
+            layer={activeTab}
+            patch={patch}
+            setAsset={(f) => setData((cur) => (cur ? f(cur) : cur))}
+            flush={() => save.flush()}
+            onGenerate={() => void forKind(activeTab === 'iso' ? 'layout' : 'photo', () => setGenerating(true))}
+            onSuggest={() => void forKind(activeTab === 'iso' ? 'layout' : 'photo', () => setSuggesting(true))}
+          />
+        )}
+        {k === 'locations' && activeTab === 'camera' && (
+          <LocationCameraPanel
+            asset={asset}
+            flush={() => save.flush()}
+            // only the spots (names, pictures, 3D labels) come from the server here; keep any field edits still being typed
+            onAsset={setFromServer}
+            onAddLandmark={(name) => {
+              const clean = name.trim()
+              const cur = ((asset.data.landmarks as string[] | undefined) ?? []).map((x) => x.trim()).filter(Boolean)
+              if (!clean || cur.includes(clean)) return
+              patch({ data: { landmarks: [...cur, clean] } })
+              void save.flush()
+            }}
+          />
         )}
       </div>
 
@@ -638,7 +670,11 @@ export default function AssetEditor() {
           current={asset.data}
           onClose={() => setSuggesting(false)}
           onApply={(d) => {
-            patch({ data: d })
+            // a location's prompt belongs to the layer it was written for (look or isometric)
+            if (k === 'locations' && typeof d.sheetPrompt === 'string') {
+              const { sheetPrompt: p, ...rest } = d
+              patch({ data: { ...rest, sheetPrompts: { ...((asset.data.sheetPrompts as Data | undefined) ?? {}), [sheetKind ?? 'photo']: p } } })
+            } else patch({ data: d })
             void save.flush()
           }}
         />
